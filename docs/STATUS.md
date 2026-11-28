@@ -444,8 +444,16 @@ between steps, and an implementation that already exists, checked against its de
 | ADR-0060: cross invariants checked not enforced, operations, the joint model, observers, attaching, CI report | ✅ | |
 | Attach an implementation (`--surface`, `PureSurface`, mutants that wrap it); `--ci` writes one JSON report (cells, exploration, mutants, TLC with its replay); pinned install documented; a test runs it with sockets closed | ✅ | #281 |
 | Operations (`operations:`, `Execution.run_operation`, steps taken by `system`) and cross invariants checked, not guarded (`within`); a joint, breadth-first exploration with parity per move on an attached level; the `two-stores` example | ✅ | #282 |
-| The joint model in the TLA+ export (every object in one state, `runs`, `lag`, `Can_`/`Do_` gates, `referrers()` and the quantifiers) and its replay with the explorer's moves; `two-stores` and its `within: 1` variant as seeded breaks in the `tla` job, found by TLC as the same shortest flows and reproduced | ✅ | |
-| Reactions and timers as moves; `within: N` | ⬜ | |
+| The joint model in the TLA+ export (every object in one state, `runs`, `lag`, `Can_`/`Do_` gates, `referrers()` and the quantifiers) and its replay with the explorer's moves; `two-stores` and its `within: 1` variant as seeded breaks in the `tla` job, found by TLC as the same shortest flows and reproduced | ✅ | #283 |
+| Reactions queued and delivered as their own moves (late, in any order; a second delivery is a no-op by its key), timers firing once per entry, in the joint exploration; `within: N` in the explorer and TLC (#283); TLC names reactions and timers as left out | ✅ | |
+
+Left in this umbrella's scope, named so they are not taken as done:
+- TLC does not model reactions and timers yet: the joint export names them as left out, and only
+  the explorer delivers them.
+- Handoffs between domains (a composition): their delivery order, delay and duplication are not
+  explored (ADR-0060 §4, later work).
+- The harness has no boundary value at a precondition's threshold. An attached refunds
+  implementation that is off by one at 7 days passes (#281).
 
 ## M0b, M2 to M5
 

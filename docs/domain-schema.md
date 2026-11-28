@@ -483,6 +483,13 @@ invariants:
 
 With `enforced_by` (a reservation), a cross invariant stays M0b.
 
+In that joint model a **reaction** is queued when its `when` becomes true, and delivering it is
+its own move, so a reader can be late, and deliveries can come in any order. A second delivery is
+not a move, because its key makes it a no-op. A **timer** fires as a move once per entry of an
+object into its `in_state`. The `within` of a cross invariant states how late a reader may be.
+An observer is an object holding the copy it read, refreshed by a reaction or a timer (see
+`tests/joint/late-view.domain.yaml`). TLC does not model reactions or timers yet, and names them.
+
 The harness explores a declaration with operations or cross invariants as one joint model,
 breadth-first (ADR-0060 §3): its report's `exploration` gives the depth, the distinct states and
 the shortest counterexample. See `examples/two-stores/`.

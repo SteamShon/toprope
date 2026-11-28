@@ -88,6 +88,12 @@ def flow_story(d: Domain, flow: dict[str, Any]) -> str:
             given = ", ".join(f"{k} {v}" for k, v in sorted((s.get("params") or {}).items()))
             lines.append(f"{i}. {_who(d, s['actor'])} {verb} {s['operation']}" + (f" ({given})" if given else "") + ".")
             continue
+        if s.get("reaction") or s.get("timer"):                   # the system, late (ADR-0060 §4)
+            why = f"the reaction {s['reaction']}, delivered late" if s.get("reaction") else f"the timer {s['timer']}"
+            done = "and it is done" if s.get("outcome") in ("delivered", "fired") else _result(s.get("outcome"))
+            lines.append(f"{i}. By {why}, the system asks to {_did(d, s['action'])} on {s['target']}, {done}.")
+            last = None
+            continue
         if s.get("operation"):
             o = s.get("outcome")
             what = {"written": "and it is written", "stopped": "it is written, and then the worker stops",

@@ -470,6 +470,11 @@ def export(d: Domain, name: str | None = None, bound: int = BOUND) -> Export:
         lines += [s for _, s in steps]
         out.steps += [op for op, _ in steps if op]
 
+    if joint:       # the explorer delivers them as their own moves (ADR-0060 §4); TLC does not yet
+        for rid in sorted(d.reactions):
+            out.left_out[f"reaction {rid}"] = "delivered late as its own move by the explorer, not by TLC yet"
+        for tid in sorted(d.timers):
+            out.left_out[f"timer {tid}"] = "fired as its own move by the explorer, not by TLC yet"
     for op_name, op in sorted(d.operations.items()):
         try:
             steps = _operation(d, op_name, op, actors, ids, lines, lag_keys)

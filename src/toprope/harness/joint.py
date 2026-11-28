@@ -7,7 +7,13 @@ state holds every object and every operation's run. A move is one of:
 - starting an operation, with each value its params can take;
 - the next step of a running run, with each outcome: `written`, `failed` (the write did not
   happen; tried again while `retries` allows), or `stopped` (written, then the worker stops);
-- resuming a stopped run, when the operation allows it.
+- resuming a stopped run, when the operation allows it;
+- delivering a queued reaction (ADR-0060 §4): a change that makes a reaction's `when` true queues
+  its action for each object it reaches, and delivering one is a move of its own, so it can come
+  late and in any order. A second delivery of the same one is not a move: its idempotency key
+  makes it a no-op;
+- firing a timer, once per entry of an object into its `in_state`. Time is abstract here: a timer
+  may fire in any state where its object is in that state.
 
 Cross invariants are checked in every settled state (no run running); `within: N` tolerates N
 consecutive settled states that break one. The search is bounded by depth and by a number of
@@ -54,6 +60,8 @@ class State:
     objects: tuple[tuple[str, str, str], ...]     # (id, type, sorted JSON of the state)
     runs: tuple[tuple[str, Run], ...]
     lag: tuple[tuple[str, int], ...] = ()          # (invariant:object, consecutive broken states)
+    pending: tuple[tuple[str, str], ...] = ()      # queued reactions: (reaction, object)
+    fired: tuple[tuple[str, str], ...] = ()        # timers fired for the object's current entry
 
     def data(self) -> dict[str, tuple[str, dict[str, Any]]]:
         return {oid: (obj, json.loads(s)) for oid, obj, s in self.objects}
@@ -104,6 +112,58 @@ class Joint:
 
     # -- moves -----------------------------------------------------------------------------------
     def moves(self, st: State) -> list[tuple[dict[str, Any], State]]:
+        """Every move from `st`, each with the reactions it queues and the timers it re-arms."""
+        return [(mv, self._after_move(st, nxt)) for mv, nxt in self._moves(st)]
+
+    def _after_move(self, st: State, nxt: State) -> State:
+        if not self.d.reactions and not self.d.timers:
+            return nxt
+        before, after = st.data(), nxt.data()
+        queued = set(nxt.pending)
+        for oid, (obj, new) in after.items():
+            old = before.get(oid, (obj, None))[1]
+            if old == new:
+                continue
+            for rid, r in self.d.reactions.items():
+                if r.on == obj and self._when(r, new, old, after) and not self._when(r, old, old, after):
+                    queued |= {(rid, x) for x in self._reached(r, new, after)}
+        fired = tuple(sorted((tid, oid) for tid, oid in nxt.fired
+                             if oid in after and self._in_state(self.d.timers[tid], after[oid][1])))
+        return replace(nxt, pending=tuple(sorted(queued)), fired=fired)
+
+    def _in_state(self, t: Any, data: dict[str, Any]) -> bool:
+        tr = self.d.transitions.get(t.on)
+        return tr is not None and data.get(tr.field) == t.in_state
+
+    def _views(self, objects: dict[str, tuple[str, dict[str, Any]]]):
+        from ..semantics.interpreter import ObjectView
+        lookup = lambda oid: objects.get(oid)                                   # noqa: E731
+        self.interp.scan = lambda t: [(oid, s) for oid, (obj, s) in objects.items() if obj == t]
+        return lambda obj, data: ObjectView(self.d, obj, data, lookup)
+
+    def _when(self, r: Any, new: dict[str, Any] | None, old: dict[str, Any] | None, objects: dict) -> bool:
+        if new is None:
+            return False
+        from ..expr import Env
+        view = self._views(objects)
+        nv, ov = view(r.on, new), (view(r.on, old) if old is not None else None)
+        env = Env({"new": nv, "old": ov, "target": nv, "actor": None, "params": {}}, clock=self.h.clock,
+                  functions={"referrers": self.interp._referrers(nv)})
+        try:
+            return evaluate(parse(r.when), env) is True
+        except EvalError:
+            return False                                       # fail closed: no reaction
+
+    def _reached(self, r: Any, new: dict[str, Any], objects: dict) -> list[str]:
+        import re
+        view = self._views(objects)(r.on, new)
+        m = re.fullmatch(r"""referrers\(\s*['"]([A-Za-z_][A-Za-z0-9_]*)['"]\s*\)""", r.to.strip())
+        if m:
+            return sorted(v["id"] for v in self.interp._referrers(view)(m.group(1)))
+        v = new.get(r.to.strip())
+        return [x for x in (v if isinstance(v, list) else [v]) if isinstance(x, str)]
+
+    def _moves(self, st: State) -> list[tuple[dict[str, Any], State]]:
         d, out = self.d, []
         objects = st.data()
         for oid, (obj, data) in sorted(objects.items()):
@@ -136,6 +196,22 @@ class Joint:
             elif run.status == "stopped" and op.resume:
                 out.append(({"actor": "system", "action": op_name, "operation": op_name, "target": "-",
                              "outcome": "resumed"}, self._with_run(st, op_name, replace(run, status="running"))))
+        for rid, oid in st.pending:                             # a queued reaction, delivered now
+            r = d.reactions[rid]
+            rest = tuple(x for x in st.pending if x != (rid, oid))
+            o, after = self._do(st, SYSTEM, r.do, oid, {}, f"reaction:{rid}:{oid}", f"reaction {rid} {oid}")
+            nxt = replace(st, pending=rest, objects=_freeze(after) if o.get("status") == "ok" else st.objects)
+            out.append(({"actor": "system", "action": r.do, "target": oid, "reaction": rid,
+                         "outcome": "delivered" if o.get("status") == "ok" else o.get("code") or o.get("status")}, nxt))
+        for tid, t in sorted(d.timers.items()):                 # a due timer, once per entry
+            for oid, (obj, data) in sorted(objects.items()):
+                if obj != t.on or not self._in_state(t, data) or (tid, oid) in st.fired:
+                    continue
+                o, after = self._do(st, SYSTEM, t.do, oid, {}, f"timer:{tid}:{oid}", f"timer {tid} {oid}")
+                fired = tuple(sorted({*st.fired, (tid, oid)}))
+                nxt = replace(st, fired=fired, objects=_freeze(after) if o.get("status") == "ok" else st.objects)
+                out.append(({"actor": "system", "action": t.do, "target": oid, "timer": tid,
+                             "outcome": "fired" if o.get("status") == "ok" else o.get("code") or o.get("status")}, nxt))
         return out
 
     def _with_run(self, st: State, op: str, run: Run) -> State:
