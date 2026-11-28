@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from ..decl.models import ActorRule, Deny, Domain, Target
+from ..errors import fixed
 
 
 @dataclass(frozen=True)
@@ -111,4 +112,98 @@ def run_mutants(d: Domain, *, limit: int | None = None, **harness_kw: Any) -> di
             "score": round(len(killed) / total, 3) if total else None}
 
 
-__all__ = ["Mutant", "mutants", "run_mutants"]
+# -- an attached implementation (ADR-0060 §5) ------------------------------------------------------
+REFUSED = {"status": "denied", "code": "matrix",
+           "reason": fixed("Refused by a mutant.", "nothing to fix here: the harness must report this seeded break")}
+
+
+class _Mutated:
+    """An attached level with one seeded break in what it answers. Its code cannot be edited, so
+    the break wraps its surface: an admitted command refused, a refused one reported admitted, or
+    the state after a write changed."""
+
+    def __init__(self, inner: Any, op: str, action: str, field: str | None = None, other: Any = None):
+        self.inner, self.op, self.action, self.field, self.other = inner, op, action, field, other
+        self.name, self.compares = inner.name, inner.compares
+        self._over: dict[str, dict[str, Any]] = {}
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.inner, name)
+
+    def _bend(self, st: dict[str, Any]) -> dict[str, Any]:
+        st = dict(st)
+        if self.op == "drop-effect":
+            st.pop(self.field, None)
+        else:
+            st[self.field] = self.other
+        return st
+
+    def do(self, actor: Any, action: str, target: str, params: dict[str, Any], key: str) -> dict[str, Any]:
+        if action != self.action:
+            return self.inner.do(actor, action, target, params, key)
+        if self.op == "refuse":
+            return dict(REFUSED)
+        o = self.inner.do(actor, action, target, params, key)
+        if self.op == "admit":
+            return o if o.get("status") == "ok" else {"status": "ok", "state": self.inner.state(target)}
+        if o.get("status") == "ok" and isinstance(o.get("state"), dict):
+            self._over[target] = self._bend(o["state"])
+            return {**o, "state": self._over[target]}
+        return o
+
+    def state(self, oid: str) -> Any:
+        return self._over.get(oid) or self.inner.state(oid)
+
+    def lookup(self, oid: str) -> Any:
+        found = self.inner.lookup(oid)
+        return (found[0], self._over[oid]) if found and oid in self._over else found
+
+
+def surface_mutants(d: Domain) -> Iterator[tuple[str, str, dict[str, Any]]]:
+    """(id, the break in domain words, the wrapper's arguments), in a fixed order."""
+    for name, a in d.actions.items():
+        if a.target is None:
+            continue
+        yield f"refuse:{name}", f"{name} is always refused", {"op": "refuse", "action": name}
+        yield f"admit:{name}", f"{name} is reported done when it was refused", {"op": "admit", "action": name}
+        tr = d.transitions.get(a.target)
+        if tr is not None:
+            targets = {_to(c) for cells in tr.matrix.values() for an, c in cells.items() if an == name} - {None}
+            for to in sorted(targets):
+                other = next((st for st in tr.matrix if st != to), None)
+                if other is not None:
+                    yield (f"wrong-state:{name}.{to}", f"{name} leaves the {a.target} {other}, not {to}",
+                           {"op": "wrong-state", "action": name, "field": tr.field, "other": other})
+                    break
+        for e in a.effects:
+            for key in e.set or {}:
+                f = key.split(".", 1)[1] if key.startswith("target.") else key
+                yield (f"drop-effect:{name}.{f}", f"{name} does not set {f}",
+                       {"op": "drop-effect", "action": name, "field": f})
+
+
+def run_surface_mutants(d: Domain, level: str, factory: Any, *, limit: int | None = None,
+                        **harness_kw: Any) -> dict[str, Any]:
+    """Run the harness on the model and the attached level once per seeded break of that level,
+    and report which it killed, with the kinds of finding that killed each."""
+    from .run import Harness
+    killed, survived = [], []
+    for k, (mid, text, kw) in enumerate(surface_mutants(d)):
+        if limit is not None and k >= limit:
+            break
+        def make(dd: Domain, clock: Any, kw: dict[str, Any] = kw) -> Any:
+            return _Mutated(factory(dd, clock), **kw)
+        r = Harness(d, levels=("model", level), attached={level: make}, **harness_kw).run(
+            explore_examples=0, races=False)
+        row = {"mutant": mid, "break": text}
+        if r.ok:
+            survived.append(row)
+        else:
+            row["caught_by"] = sorted({f.kind for f in r.findings})
+            killed.append(row)
+    total = len(killed) + len(survived)
+    return {"total": total, "killed": killed, "survived": survived,
+            "score": round(len(killed) / total, 3) if total else None}
+
+
+__all__ = ["Mutant", "mutants", "run_mutants", "run_surface_mutants", "surface_mutants"]
