@@ -52,7 +52,7 @@ links (read as they are now), `referrers()` and the quantifiers (ADR-0059). Its 
 operations:
   place_booking:
     description: Hold the seat, then confirm the booking.
-    actor: [worker]                # who starts it; every step runs as that actor
+    actor: [customer]              # who may start it; every step is taken by `system`, its worker
     params: {booking: {ref: Booking}, seat: {ref: Seat}}
     steps:
       - do: hold_seat              # a declared action
@@ -64,7 +64,10 @@ operations:
     resume: true                   # a stopped run may be taken up again (default false)
 ```
 - **Steps.** Each step is an ordinary command: its own aggregate, the whole gate, its own events.
-  ADR-0015 holds, and nothing is rolled back.
+  ADR-0015 holds, and nothing is rolled back. The steps are taken by `system`, the operation's
+  worker, so a step's action names `system`. In exploration, `system` takes no action on its
+  own, so a step's action is reached only through its operation. Otherwise the shortest
+  counterexample would be the action alone, not the failure between steps.
 - **Runs.** A run of an operation has an id. Step k is sent with the idempotency key
   `op:<run>:<k>`. Taking a run up again re-sends the same keys: a written step returns its stored
   outcome and is not applied twice.
@@ -81,12 +84,15 @@ operations:
   between "A written" and "B written" is visible to every cross invariant.
 - **Validation:**
   - each step's action exists and acts on an existing object (not `creates`);
-  - the operation's roles are admitted by every step's actor rule;
+  - every step's action names `system` in its actor rule;
   - `target` and the step's params are expressions over `params` and `actor`;
   - the operation's params are declared as an action's are.
-- **Execution.** `Execution.run_operation(name, actor, params, run_id)` sends the steps in order
-  with those keys and returns each step's outcome. Calling it again with the same `run_id`
-  resumes the run.
+- **Execution.** `Execution.run_operation(credentials, name, params, run_id)` checks that the
+  caller may start the operation. It then sends the steps in order as `system`, with those
+  keys, and returns each step's outcome. Calling it again with the same `run_id` resumes the
+  run. It is not a durable engine: whatever runs the operation calls it again after a stop.
+  That can be a worker, a scheduler, or a Runtime or Scheduler adapter such as Temporal
+  (ADR-0017 §5).
 
 ### 3. The joint model: the harness and TLC see objects together
 When a declaration has operations or cross invariants, its exploration and its TLA+ export are

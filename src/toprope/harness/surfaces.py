@@ -130,6 +130,8 @@ class ExecutionSurface(Surface):
     def do(self, actor, action, target, params, key):
         if actor.id == KERNEL:   # a kernel reply never comes through credentials (ADR-0028)
             return observed(self.ex.receive_kernel_reply(key, action, target, dict(params)))
+        if actor.kind == "system":   # an operation's worker: no credentials either (ADR-0060 §2)
+            return observed(self.ex._as_system(action, target, key, params=dict(params)))
         return observed(self.ex.submit(self.ids.add(actor), action, target, dict(params), key))
 
     def do_as(self, caller, action, target, params, key):
@@ -195,7 +197,7 @@ class MCPSurface(ExecutionSurface):
         return sc if sc is not None else json.loads(res.content[0].text)
 
     def do(self, actor, action, target, params, key):
-        if actor.id == KERNEL:   # the kernel is not an MCP caller: its replies go to Execution
+        if actor.kind == "system":   # the kernel and an operation's worker are not MCP callers
             return super().do(actor, action, target, params, key)
         spec = self.ex.d.actions[action]
         arg = "new_id" if spec.creates else "target_id"
@@ -208,7 +210,7 @@ class MCPSurface(ExecutionSurface):
         return self._tool(caller.actor, action, {arg: target, "idempotency_key": key, **params})
 
     def allowed(self, actor, oid):
-        if actor.id == KERNEL:
+        if actor.kind == "system":
             return super().allowed(actor, oid)
         return self._tool(actor, "allowed_actions", {"object_id": oid})
 

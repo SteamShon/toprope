@@ -1,0 +1,63 @@
+domain: two-stores
+version: 1
+purpose:
+  problem: >-
+    A booking is written to two stores: the seat inventory and the bookings table. A worker holds
+    the seat, then confirms the booking. If it stops between the two writes, a seat stays held with
+    no confirmed booking. This declaration shows that flow being found (ADR-0060).
+roles: [customer]
+objects:
+  Seat:
+    description: A seat in the inventory store.
+    properties:
+      status: {enum: [free, held]}
+  Booking:
+    description: A booking in the bookings store.
+    properties:
+      status: {enum: [draft, confirmed]}
+links:
+  seat: {from: Booking, to: Seat, cardinality: many-to-one, required: true}
+actions:
+  hold_seat:
+    description: Hold a seat in the inventory store.
+    actor: [system]
+    target: Seat
+  confirm_booking:
+    description: Confirm a booking in the bookings store.
+    actor: [system]
+    target: Booking
+transitions:
+  Seat:
+    field: status
+    matrix:
+      free: {hold_seat: held}
+      held: {hold_seat: {deny: The seat is already held.}}
+  Booking:
+    field: status
+    matrix:
+      draft: {confirm_booking: confirmed}
+      confirmed: {confirm_booking: {deny: The booking is already confirmed.}}
+operations:
+  place_booking:
+    description: Hold the seat, then confirm the booking.
+    actor: [customer]
+    params:
+      seat: {ref: Seat}
+      booking: {ref: Booking}
+    steps:
+      - do: hold_seat
+        target: params.seat
+      - do: confirm_booking
+        target: params.booking
+    retries: 1
+    resume: true
+invariants:
+  - id: held-seat-is-booked
+    on: Seat
+    scope: cross
+    check: "target.status != 'held' or any(referrers('seat'), b, b.status == 'confirmed')"
+    reason: A held seat has a confirmed booking.
+world:
+  fixtures:
+    - Seat: {id: S-1, status: free}
+    - Booking: {id: B-1, status: draft, seat: S-1}

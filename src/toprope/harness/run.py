@@ -338,7 +338,18 @@ class Harness:
         flows = {lv: self.flows(lv) for lv in self.levels}
 
         from .explore import explore
-        minimal = explore(self, examples=explore_examples, depth=explore_depth) if explore_examples else None
+        from .joint import explore_joint, is_joint
+        exploration: dict[str, Any] = {"mode": "sampled", "examples": explore_examples, "depth": explore_depth}
+        if is_joint(self.d) and explore_examples:
+            # Objects together, breadth-first (ADR-0060 §3); each move also on an attached level.
+            impl = next((self.attached[lv] for lv in self.levels if lv in self.attached), None)
+            exploration, differ = explore_joint(self, depth=explore_depth, attached=impl)
+            minimal = exploration["counterexample"]
+            lv = next((lv for lv in self.levels if lv in self.attached), "model")
+            for dif in differ:
+                self.findings.append(Finding("parity", lv, f"explore:{dif['move']}", dif))
+        else:
+            minimal = explore(self, examples=explore_examples, depth=explore_depth) if explore_examples else None
         if minimal is not None:
             self.findings.append(Finding("exploration", "model", "explore", minimal))
 
@@ -349,8 +360,7 @@ class Harness:
         stories = [flow_story(self.d, minimal)] if minimal else []
         stories += case_stories(self.d, self.findings)
         stories += [inductive_story(self.d, w.case, w.detail) for w in self.warnings if w.kind == "inductive"][:5]
-        exploration = {"mode": "sampled", "examples": explore_examples, "depth": explore_depth,
-                       "counterexample": minimal}
+        exploration = {**exploration, "counterexample": minimal}
         return Report(self.levels, self.findings, coverage, [minimal] if minimal else [], self.warnings, stories,
                       exploration)
 
