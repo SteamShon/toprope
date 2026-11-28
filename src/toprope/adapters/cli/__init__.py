@@ -239,6 +239,11 @@ def build_parser(d: Domain) -> argparse.ArgumentParser:
     for r in reads:                              # who you are may follow a read too (ADR-0049, A4)
         r.add_argument("--token", default=argparse.SUPPRESS, help="your credential, as before the command")
         r.add_argument("--identity", default=argparse.SUPPRESS, help="as before the command")
+    if "tick" not in d.actions and d.timers:   # the system's timers (ADR-0059)
+        t = sub.add_parser("tick", help="fire the timers that are due, as `system` (once, or --every SECONDS)")
+        t.add_argument("--every", type=float, default=None, help="tick again every SECONDS until stopped")
+        t.add_argument("--token", default=argparse.SUPPRESS, help="as before the command")
+        t.add_argument("--identity", default=argparse.SUPPRESS, help="as before the command")
     if "review" not in d.actions:            # a domain's own action named `review` keeps its name
         sub.add_parser("review", help="the proposed elements of the authoring workspace, as one diff to "
                        "confirm from (needs --workspace)")
@@ -516,6 +521,16 @@ def _main(argv: list[str]) -> None:
         from ...worldmap.guide import build_domain_guide
         print(build_domain_guide(d), end="")
         return
+    if args.cmd == "tick" and "tick" not in d.actions:
+        if not args.identity and not args.token:
+            args.identity = "static:/dev/null"            # the system acts: no caller is needed
+        ex = _execution(args, d)
+        while True:
+            print(json.dumps({"at": str(ex.clock()), "fired": ex.tick()}, ensure_ascii=False, default=str), flush=True)
+            if args.every is None:
+                return
+            import time
+            time.sleep(max(args.every, 1))
     ex = _execution(args, d)
     token = args.token or os.environ.get("TOPROPE_TOKEN")
     if args.cmd in READS:

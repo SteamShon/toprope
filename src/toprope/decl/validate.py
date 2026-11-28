@@ -70,12 +70,80 @@ def _resolve(d: Domain, obj: str, attrs: tuple[str, ...]) -> str | None:
     return None
 
 
+def _item_type(d: Domain, node, obj: str | None, scope: dict[str, str | None]) -> str | None:
+    """The object type a quantifier's list holds, when the declaration says it: a many-link
+    (`target.sources`, `x.sources`) or `referrers('L')` (ADR-0059). None when unknown."""
+    from ..expr.ast import Call, Literal
+    if isinstance(node, Call) and node.name == "referrers" and node.args and isinstance(node.args[0], Literal):
+        link = d.links.get(node.args[0].value)
+        return link.from_ if link else None
+    if isinstance(node, Path) and node.attrs:
+        cur = obj if node.root in ("target", "new") else scope.get(node.root)
+        for a in node.attrs:
+            link = d.links.get(a)
+            if cur is None or link is None or link.from_ != cur:
+                return None
+            cur = link.to
+        return cur
+    return None
+
+
+def _primitives(d: Domain, node, where: str, obj: str | None) -> list[Issue]:
+    """The checks ADR-0059's functions need: bound names, paths from a bound item, and
+    `referrers()` naming a link that points to the object the check is about."""
+    from ..expr.ast import Arith, Call, Compare, ListLit, Literal, Logical, Neg, Not
+    from ..expr.eval import QUANTIFIERS, ROOT_NAMES, bound_name
+    out: list[Issue] = []
+
+    def walk(n, scope: dict[str, str | None]) -> None:
+        match n:
+            case Path() if n.root in scope and n.attrs and scope[n.root]:
+                msg = _resolve(d, scope[n.root], n.attrs)
+                if msg:
+                    out.append(Issue("unknown-path", where, f"{n.dotted()}: {msg}"))
+            case Call(name, args) if name in ("all", "any") or (name in QUANTIFIERS and len(args) == 3):
+                b = bound_name(n)
+                if len(args) != 3 or b is None:
+                    out.append(Issue("bad-quantifier", where, f"{name}() takes (LIST, name, PREDICATE), with a bare "
+                                     "name second"))
+                    return
+                if b in ROOT_NAMES or b in scope:
+                    out.append(Issue("bad-quantifier", where, f"{name}(): {b!r} is already a name here; bind another"))
+                walk(args[0], scope)
+                walk(args[2], {**scope, b: _item_type(d, args[0], obj, scope)})
+            case Call("referrers", args):
+                link = d.links.get(args[0].value) if len(args) == 1 and isinstance(args[0], Literal) else None
+                if link is None:
+                    out.append(Issue("unknown-link", where, "referrers() takes one declared link's name, in quotes"))
+                elif obj and link.to != obj:
+                    out.append(Issue("unknown-link", where, f"referrers('{args[0].value}'): that link points to "
+                                     f"{link.to}, not {obj}"))
+                if where.startswith("invariants"):
+                    out.append(Issue("referrers-in-invariant", where, "an invariant may not read referrers(): "
+                                     "other objects can change without it being checked; use a precondition, or a "
+                                     "cross invariant with a reservation (ADR-0015)"))
+            case Call(_, args):
+                for a in args:
+                    walk(a, scope)
+            case ListLit(items):
+                for i in items:
+                    walk(i, scope)
+            case Not(o) | Neg(o):
+                walk(o, scope)
+            case Logical(_, a, b) | Compare(_, a, b) | Arith(_, a, b):
+                walk(a, scope)
+                walk(b, scope)
+
+    walk(node, {})
+    return out
+
+
 def _check_expr(d: Domain, src: str, where: str, obj: str | None, params: set[str]) -> list[Issue]:
     try:
         node = parse(src)
     except ParseError as e:
         return [Issue("parse-error", where, str(e))]
-    out = []
+    out = _primitives(d, node, where, obj)
     for p in paths_read(node):
         if p.root not in ROOTS:
             out.append(Issue("unknown-root", where, f"unknown root '{p.root}' in {src!r}"))
@@ -272,8 +340,76 @@ def validate_domain(d: Domain) -> list[Issue]:
         issues += _check_expr(d, h.target, f"{where}.target", obj, set(a.params))
         for p, src in h.params.items():
             issues += _check_expr(d, src, f"{where}.params.{p}", obj, set(a.params))
-
+    issues += _system_actions(d)
     return issues
+
+
+def _system_action(d: Domain, do: str, obj: str | None, where: str) -> list[Issue]:
+    """What a timer's or a reaction's action must be: declared, on the object it reaches, taken by
+    `system`, and with no param it would have to make up (ADR-0059)."""
+    a = d.actions.get(do)
+    if a is None:
+        return [Issue("unknown-action", f"{where}.do", f"unknown action '{do}'")]
+    out = []
+    if obj and a.object_type != obj:
+        out.append(Issue("wrong-object", f"{where}.do", f"{do} acts on {a.object_type}, not {obj}"))
+    if a.creates:
+        out.append(Issue("wrong-object", f"{where}.do", f"{do} creates an object; a timer or reaction acts on one"))
+    if not any((r.role if isinstance(r, ActorRule) else r) == "system" for r in a.actor):
+        out.append(Issue("not-system", f"{where}.do", f"{do} does not name `system` in its actor rule, so "
+                         "the system could never take it"))
+    required = [n for n, p in a.params.items() if not p.optional]
+    if required:
+        out.append(Issue("needs-params", f"{where}.do", f"{do} needs {', '.join(required)}, which nobody gives "
+                         "the system"))
+    return out
+
+
+def _system_actions(d: Domain) -> list[Issue]:
+    out: list[Issue] = []
+    for tid, t in d.timers.items():
+        where = f"timers.{tid}"
+        tr = d.transitions.get(t.on)
+        if t.on not in d.objects or tr is None:
+            out.append(Issue("unknown-object", where, f"a timer is on an object with stages; '{t.on}' has none"))
+            continue
+        stages = set(tr.matrix) | ({tr.initial} if tr.initial else set())
+        if t.in_state not in stages:
+            out.append(Issue("unknown-state", f"{where}.in_state", f"{t.on} has no stage '{t.in_state}'"))
+        out += _system_action(d, t.do, t.on, where)
+        cell = tr.matrix.get(t.in_state, {}).get(t.do)
+        if t.do in d.actions and cell in (None, "n/a"):
+            out.append(Issue("timer-never-fires", f"{where}.do", f"{t.do} is not applicable in {t.in_state}, so the "
+                             "timer could never fire"))
+        if t.after.field is not None:
+            prop = d.objects[t.on].properties.get(t.after.field)
+            if prop is None or prop.type not in ("number", "integer"):
+                out.append(Issue("unknown-path", f"{where}.after", f"{t.on}.{t.after.field} is not a number property"))
+    for rid, r in d.reactions.items():
+        where = f"reactions.{rid}"
+        if r.on not in d.objects:
+            out.append(Issue("unknown-object", where, f"unknown object '{r.on}'"))
+            continue
+        out += [i for i in _check_expr(d, r.when, f"{where}.when", r.on, set())    # `old`: only here
+                if not (i.code == "unknown-root" and "'old'" in i.message)]
+        reached = None
+        m = re.fullmatch(r"""referrers\(\s*['"]([A-Za-z_][A-Za-z0-9_]*)['"]\s*\)""", r.to.strip())
+        if m:
+            link = d.links.get(m.group(1))
+            if link is None or link.to != r.on:
+                out.append(Issue("unknown-link", f"{where}.to", f"referrers('{m.group(1)}') needs a link that points "
+                                 f"to {r.on}"))
+            else:
+                reached = link.from_
+        else:
+            link = d.links.get(r.to.strip())
+            if link is None or link.from_ != r.on:
+                out.append(Issue("unknown-link", f"{where}.to", f"`to` is referrers('LINK') or a link of {r.on}; "
+                                 f"'{r.to}' is neither"))
+            else:
+                reached = link.to
+        out += _system_action(d, r.do, reached, where)
+    return out
 
 
 def check_handoffs(sender: Domain, published: dict[str, tuple[Domain, int]]) -> list[Issue]:

@@ -297,7 +297,53 @@ class Rule(Provenance):
     reason: str
 
 
-NOT_YET = {"reservations": "M0b", "timers": "M0b", "functions": "M0b", "external": "M0b"}
+NOT_YET = {"reservations": "M0b", "functions": "M0b", "external": "M0b"}
+
+
+class TimerAfter(Strict):
+    """How long an object stays in a state before its timer fires: one of `days`, `hours` or
+    `minutes`, or a property of the object (`field`) read in `unit` (ADR-0015, ADR-0059)."""
+    days: float | None = None
+    hours: float | None = None
+    minutes: float | None = None
+    field: str | None = None
+    unit: Literal["days", "hours", "minutes"] | None = None
+
+    @model_validator(mode="after")
+    def _one_form(self) -> TimerAfter:
+        fixed_ = [x for x in (self.days, self.hours, self.minutes) if x is not None]
+        if (len(fixed_) == 1) == bool(self.field or self.unit) or (self.field is None) != (self.unit is None):
+            raise ValueError(fixed("a timer's `after` is one of {days: N}, {hours: N}, {minutes: N} or "
+                                   "{field: F, unit: U}", "give exactly one of them"))
+        if fixed_ and fixed_[0] < 0:
+            raise ValueError(fixed("a timer's `after` is not negative", "give 0 or more"))
+        return self
+
+    def seconds(self, state: dict[str, Any]) -> float | None:
+        """The delay for an object in this state; None when its `field` is not a number."""
+        per = {"days": 86400, "hours": 3600, "minutes": 60}
+        if self.field is None:
+            return (self.days or 0) * 86400 + (self.hours or 0) * 3600 + (self.minutes or 0) * 60
+        v = state.get(self.field)
+        return v * per[self.unit or "days"] if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+
+class Timer(Provenance):
+    """An action the `system` actor takes once an object has been in a state for a while (ADR-0015,
+    ADR-0059). It fires once per entry into `in_state`, when the execution ticks."""
+    on: str
+    in_state: str
+    after: TimerAfter
+    do: str
+
+
+class Reaction(Provenance):
+    """An action the `system` actor takes on the objects related to one that changed, when `when`
+    becomes true for it (ADR-0059)."""
+    on: str
+    when: str
+    to: str
+    do: str
 
 
 class HandoffWhen(Strict):
@@ -335,7 +381,8 @@ class Domain(Strict):
     purpose: Purpose | None = None
     handoffs: dict[str, Handoff] = Field(default_factory=dict)
     reservations: dict[str, Any] | None = None
-    timers: dict[str, Any] | None = None
+    timers: dict[str, Timer] = Field(default_factory=dict)
+    reactions: dict[str, Reaction] = Field(default_factory=dict)
     functions: dict[str, Any] | None = None
     external: dict[str, Any] | None = None
     glossary: dict[str, str] = Field(default_factory=dict)

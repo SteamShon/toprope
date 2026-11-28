@@ -23,7 +23,8 @@ readable schemas: [`schema/domain.v1.schema.json`](../schema/domain.v1.schema.js
 | `approval: {distinct_from_author}` | the commit's author may not approve it (ADR-0046) | implemented; off by default |
 | `read` on objects and properties | [Read visibility](#read-visibility-adr-0042) | defined; M0b |
 | `invariants` with `scope: cross` + `reservations` | [Reservations](#cross-aggregate-invariants-and-reservations) | defined; M0b |
-| `timers`, scenario `advance` steps | [Timers](#timers) | defined; M0b |
+| `timers` | [Timers](#timers) | implemented (ADR-0059); scenario `advance` steps defined, not built |
+| `reactions` | [Reactions](#reactions-adr-0059) | implemented (ADR-0059) |
 | `functions` | [Functions](#functions) | defined; M0b |
 | `external` sources and `external:<source>` actors | [External events](#external-events) | `external:kernel` and kernel-service effects in M0a (ADR-0028); other sources M0b |
 | representation files and host overlays | [Representation](#representation-layer-adr-0008) | defined; M0b |
@@ -159,7 +160,10 @@ world:                      # the expert's examples; the compiler grows a small 
   `params.<name>`. `target_id`, `new_id`, `idempotency_key`, `thread_id` and `run_id` are
   reserved: every action surface carries them.
 - `check` uses a small expression language: paths, comparison, `in` / `not in`, `and` / `or` /
-  `not`, list literals, `+` / `-` / `*` on numbers (`*` binds tighter; ADR-0058), `count`, `exists`, `now`. `+` also joins a
+  `not`, list literals, `+` / `-` / `*` on numbers (`*` binds tighter; ADR-0058), `count`, `exists`, `now`,
+  `days_since`, `hours_since`, `minutes_since`, quantifiers over a list (`all(XS, x, P)`,
+  `any(XS, x, P)`, `count(XS, x, P)`), `referrers('LINK')`, `subset(A, B)` and `same(A, B)` (ADR-0059:
+  see *Quantifiers and reverse references* below). `+` also joins a
   string with a string or an integer (ADR-0024); floats, booleans, null and lists
   are refused. The set operators and boolean combinators were added by ADR-0010. Any further
   extension requires an ADR.
@@ -387,6 +391,32 @@ reached. Then the transition fires as a normal command (docs/semantics.md step 7
 - Approvals are bound to the target's version. Any change to the target resets them, and
   firing the action resets them too. An optional `within: {hours: 48}` expires them.
 
+## Quantifiers and reverse references (ADR-0059)
+
+A check can range over a list, usually a many-link, and read the objects that point here (a
+fragment of two actions' `preconditions`):
+
+```text
+preconditions:
+  - id: every-source-healthy
+    check: "count(target.reads) > 0 and all(target.reads, t, t.state == 'healthy')"
+    reason: A segment is published only from healthy tables.
+  - id: no-published-reader                       # on a Table
+    check: "count(referrers('reads'), s, s.stage == 'published') == 0"
+    reason: Published segments still read this table.
+```
+
+- `all(XS, x, P)`, `any(XS, x, P)`, `count(XS, x, P)`: `x` is bound in `P` only. It is a bare name, not
+  a root and not bound outside. An empty list gives `true`, `false`, `0`. A null list, or a `P` that is
+  not a boolean, fails closed.
+- `referrers('LINK')`: the objects whose `LINK` names the object the check is about. `LINK` must point
+  to its type. Not allowed in invariants (`referrers-in-invariant`): an invariant over other objects is
+  a cross invariant, which needs a reservation.
+- Linked objects and referrers are read as they are at that moment, with no isolation (ADR-0015).
+- `subset(A, B)` and `same(A, B)` compare lists of strings or numbers.
+- `hours_since(T)` and `minutes_since(T)` are fractional, like `days_since(T)`.
+- TLC leaves these out, and the export names them (ADR-0043).
+
 ## Cross-aggregate invariants and reservations
 
 An invariant across objects declares `scope: cross` and names the reservation that enforces
@@ -421,9 +451,17 @@ Rules:
 ## Timers
 
 A timer issues an action as the `system` actor when an object has been in a state for a
-while (ADR-0015). The fired action must list `system` in its actor rule, or the timer is a
-compile error. Deadlines are timers that fire a "deadline passed" action. The harness runs
-on a virtual clock, and scenarios advance it explicitly.
+while (ADR-0015, implemented by ADR-0059). Deadlines are timers that fire a "deadline passed"
+action.
+
+- **Validation.** The fired action must act on `on` and list `system` in its actor rule. It may not
+  need a param, and its cell in `in_state` may not be `n/a`.
+- **Firing.**
+  - A timer fires once for each entry into `in_state`, when the execution **ticks**:
+    `Execution.tick()`, or `toprope-run tick` (once, or `--every SECONDS`).
+  - The action goes through the whole gate. A refusal is recorded, and is the timer's answer for
+    that entry.
+  - A deployment schedules the tick.
 
 ```yaml
 timers:
@@ -434,7 +472,30 @@ timers:
     do: end_experiment
 ```
 
-Scenario step to move the virtual clock: `- {advance: {days: 15}}`.
+A scenario step to move the harness's virtual clock (`- {advance: {days: 15}}`) is defined, and
+not built yet. Firing is tested on the execution, with its clock.
+
+## Reactions (ADR-0059)
+
+A change to one object issues an action, as `system`, on each object related to it:
+
+```yaml
+reactions:
+  hold-readers:
+    on: Experiment
+    when: "new.status == 'stopped'"       # became true with this change: `old` is the state before
+    to: "referrers('guardrails')"         # or a link of `on`
+    do: pause_experiment
+```
+
+- It fires when `when` **becomes** true (false for `old`, true for `new`), after the change is
+  appended.
+- Each object `to` reaches gets its own command, through the whole gate. Its key names the
+  reaction, the change and the object.
+- Nothing is rolled back: a refused reaction is recorded as a refused attempt.
+- A reaction's command may trigger reactions, to a depth of 3. Beyond that, an attempt
+  `reaction-depth` is recorded.
+- `do` acts on the type `to` reaches, lists `system`, and needs no param.
 
 ## Functions
 
