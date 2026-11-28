@@ -457,7 +457,7 @@ The three items ADR-0060 left.
 |---|---|---|
 | ADR-0061: boundary values, reactions and timers in TLC, handoffs explored across a composition | ✅ | |
 | Boundary cases at a precondition's number threshold (the value that just passes, the one that just fails; counted as `boundaries`); the refunds implementation off by one at 7 days now fails | ✅ | #286 |
-| Reactions and timers in the joint TLA+ export and replay; `late-view` as a seeded break | ⬜ | |
+| Reactions and timers in the joint TLA+ export (`pending`, `fired`, `Trig`, `Rearm`, `Deliver_`, `Fire_`; actions on objects with no matrix) and replay; `late-view`, two views and timer variants as seeded breaks, found by TLC as the explorer's shortest flows; `within: 1` checked by both | ✅ | #287 |
 | `--explore-handoffs`: a composition's members explored together, handoffs late and in any order, `handoff-refused` and members' invariants as findings, told in domain words; the `system` actor in a harness world where an action names it; the `shop-shipping` example | ✅ | |
 
 ## M0b, M2 to M5

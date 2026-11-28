@@ -36,7 +36,7 @@ class Step:
     role: str
     target: str
     params: dict[str, Any]
-    kind: str = "action"            # action | start | step | resume (an operation's moves)
+    kind: str = "action"            # action | start | step | resume (an operation's) | reaction | timer
     op: str | None = None
     outcome: str | None = None      # an operation step's: written, stopped, refused, failed
 
@@ -110,6 +110,10 @@ def parse_trace(tlc_output: str) -> tuple[str | None, list[Step]]:
         last = parse_value(" ".join(lm.group(1).split()))
         if last == ("init",):
             continue
+        if last[0] in ("reaction", "timer"):        # delivered or fired by the system (ADR-0061 §2)
+            kind, xid, target, outcome = last
+            steps.append(Step(xid, "system", target, {}, kind, xid, outcome))
+            continue
         if last[0] == "op":
             _, op, kind, *rest = last
             if kind == "start":
@@ -149,6 +153,11 @@ def _same(move: dict[str, Any], st: Step) -> bool:
     """Is the explorer's move the trace's step?"""
     if st.kind == "start":
         return move.get("outcome") == "started" and move.get("operation") == st.op and move.get("params") == st.params
+    if st.kind in ("reaction", "timer"):
+        done = "delivered" if st.kind == "reaction" else "fired"
+        o = move.get("outcome")
+        return (move.get(st.kind) == st.op and str(move.get("target")) == st.target
+                and (o if o == done else "refused") == st.outcome)
     if st.kind == "resume":
         return move.get("outcome") == "resumed" and move.get("operation") == st.op
     if st.kind == "step":
@@ -162,6 +171,7 @@ def _same(move: dict[str, Any], st: Step) -> bool:
 def replay_joint(d: Domain, inv: Any, steps: list[Step]) -> dict[str, Any]:
     """Take the trace's steps with the explorer's moves, from the fixtures, on the interpreter."""
     import copy as _copy
+    from dataclasses import replace
 
     from ..harness.joint import Joint, Run, State, _freeze
     from ..harness.run import Harness
@@ -179,7 +189,8 @@ def replay_joint(d: Domain, inv: Any, steps: list[Step]) -> dict[str, Any]:
         if st.kind == "action":
             o, after = j._do(state, actors[st.role], st.action, st.target, dict(st.params), f"tla{k}", st.action)
             row.update(status=o.get("status"), code=o.get("code"), reason=o.get("reason"))
-            nxt = state.__class__(_freeze(after), state.runs, state.lag) if o.get("status") == "ok" else None
+            # Queue what the change triggers and re-arm timers, as the explorer's own move does.
+            nxt = j._after_move(state, replace(state, objects=_freeze(after))) if o.get("status") == "ok" else None
         else:
             nxt = next((n for mv, n in j.moves(state) if _same(mv, st)), None)
             row.update(status="ok" if nxt is not None else "not a move", code=None, reason=None)
