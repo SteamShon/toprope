@@ -131,11 +131,15 @@ A declaration with operations or cross invariants is exported **jointly**:
 - A cross invariant is `Settled => ...`, and `within` uses the `lag` counter.
 - `referrers()` and the quantifiers are modeled here. In an independent model they are still left
   out.
+- Reactions and timers (ADR-0061 §2): `pending` holds the queued reactions and `fired` the timers
+  fired for an object's current entry into their state. Every step adds what it triggers
+  (`Trig`) and re-arms timers (`Rearm`). `Deliver_<reaction>` and `Fire_<timer>` take the action
+  through the same gate. An action on an object with no matrix is modeled here too.
 
 An operation's moves name themselves in `last` (`<<"op", name, "start" | "step" | "resume", ...>>`).
 The replay takes them with the explorer's own moves, so TLC's trace and the explorer's flow are
-compared move by move. `examples/two-stores` and `tests/tla/two-stores.within-1` are seeded breaks
-in the `tla` job. TLC and the explorer both find each as a shortest flow, and the replay judges it
+compared move by move. `examples/two-stores`, `tests/tla/two-stores.within-1` and the `tests/joint/late-view*` variants are
+seeded breaks in the `tla` job. TLC and the explorer both find each as a shortest flow, and the replay judges it
 reproduced.
 
 ### What each one catches
