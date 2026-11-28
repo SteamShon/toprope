@@ -7,6 +7,7 @@ A domain with handoffs is checked against each receiver's published interface fi
 unknown receiver is an error, so every handoff's contract is checked before the harness runs.
 
   toprope-harness --composition self.composition.yaml   (members, wiring, then each member)
+  toprope-harness --composition c.composition.yaml --explore-handoffs   (members together, ADR-0061)
   toprope-harness --domain d.domain.yaml --mutants       (can the harness fail? see below)
   toprope-harness --domain d.domain.yaml --tla DIR       (the model level for TLC, ADR-0043)
 
@@ -67,6 +68,9 @@ def build_parser() -> argparse.ArgumentParser:
                          "with the actions left out of the model")
     ap.add_argument("--mutants", action="store_true",
                     help="with --domain: check that the harness catches each seeded break (exit 1 if one survives)")
+    ap.add_argument("--explore-handoffs", action="store_true",
+                    help="with --composition: explore the members together, with their handoffs delivered late "
+                         "and in any order; a refused handoff is a finding (ADR-0061 §3)")
     ap.add_argument("--receiver", action="append", default=[], metavar="FILE[@MAJOR]",
                     help="a receiving domain's declaration, with its published interface major "
                          "(default 1): checks this domain's handoffs against it (ADR-0024)")
@@ -198,6 +202,17 @@ def _composition(args) -> None:
         print(f"== {name}\n{r.summary()}")
         ok &= r.ok
         reports[name] = r.to_json()
+    if args.explore_handoffs:
+        from .handoffs import explore_handoffs, story
+        e = explore_handoffs(c, depth=args.depth)
+        print(f"== handoffs explored: {e['states']} states, depth {e['depth']}"
+              + ("" if e["complete"] or e["counterexample"] else " (bound reached)"))
+        if e["counterexample"]:
+            ce = e["counterexample"]
+            print(f"  [{ce['kind']}] " + " → ".join(f"{s['member']}: {s['action']} {s['target']}" for s in ce["steps"]))
+            print(f"  in your words: {story(c, ce)}")
+            ok = False
+        reports["(handoffs)"] = e
     if args.json:
         with open(args.json, "w") as f:
             json.dump(reports, f, indent=2, default=str)

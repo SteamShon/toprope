@@ -1,0 +1,41 @@
+domain: shop
+version: 1
+purpose:
+  problem: >-
+    A customer places and cancels orders. The shipping domain is asked to ship a placed order and
+    to stop the shipment of a cancelled one, by handoffs (ADR-0061 §3).
+roles: [customer]
+objects:
+  Order:
+    description: A customer's order.
+    properties:
+      status: {enum: [open, placed, cancelled]}
+actions:
+  place_order:
+    description: Place the order.
+    actor: [customer]
+    target: Order
+  cancel_order:
+    description: Cancel the order.
+    actor: [customer]
+    target: Order
+transitions:
+  Order:
+    field: status
+    matrix:
+      open: {place_order: placed, cancel_order: {deny: The order is not placed yet.}}
+      placed: {cancel_order: cancelled, place_order: {deny: The order is already placed.}}
+      cancelled: {place_order: {deny: The order is cancelled.}, cancel_order: {deny: The order is already cancelled.}}
+handoffs:
+  ship_it:
+    when: {action: place_order}
+    to: {domain: shipping, interface: "1.x", action: request_shipment}
+    target: "'SH-' + target.id"
+    params: {order: target.id}
+  stop_it:
+    when: {action: cancel_order}
+    to: {domain: shipping, interface: "1.x", action: cancel_shipment}
+    target: "'SH-' + target.id"
+world:
+  fixtures:
+    - Order: {id: O-1, status: open}

@@ -350,6 +350,7 @@ The interview's route for a newcomer: docs/interview.md.
 | `--regen-check` | with --composition: the regeneration check (ADR-0028): serve from declarations, run, regenerate, compare, and run every kernel call end to end |
 | `--tla` `DIR` | with --domain: write the model level as a TLA+ module and TLC config (ADR-0043), with the actions left out of the model |
 | `--mutants` | with --domain: check that the harness catches each seeded break (exit 1 if one survives) |
+| `--explore-handoffs` | with --composition: explore the members together, with their handoffs delivered late and in any order; a refused handoff is a finding (ADR-0061 §3) |
 | `--receiver` `FILE[@MAJOR]` | a receiving domain's declaration, with its published interface major (default 1): checks this domain's handoffs against it (ADR-0024) (default `[]`) |
 
 ## `toprope-worldmap`

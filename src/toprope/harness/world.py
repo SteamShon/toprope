@@ -65,7 +65,10 @@ def world_actors(d: Domain) -> dict[str, Actor]:
         out[role] = Actor(names[0], "person", (role,))
     if any((r.role if hasattr(r, "role") else r) == KERNEL for a in d.actions.values() for r in a.actor):
         out[KERNEL] = Actor(KERNEL, "system", (KERNEL,))
-    if d.operations:   # their workers act as `system`: test the cells they take (ADR-0060 §2)
+    # An operation's worker, a timer, a reaction and a handoff act as `system` (ADR-0060 §2,
+    # ADR-0061 §3): where an action names it, the cells it takes are tested too.
+    if d.operations or any((r.role if hasattr(r, "role") else r) == "system"
+                           for a in d.actions.values() for r in a.actor):
         out["system"] = Actor("system", "system", ("system",))
     return out
 
