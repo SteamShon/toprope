@@ -253,6 +253,7 @@ to do about it. `{…}` is filled in when the error is raised.
 |---|---|
 | `enforced_by` is only valid on `scope: cross` invariants | remove `enforced_by`, or make the invariant `scope: cross` |
 | `with` and `reply` belong to a `call` effect | add `call:`, or remove `with` and `reply` |
+| `within` is only valid on `scope: cross` invariants: the gate guards an aggregate one, so it is never broken | remove `within`, or make it `scope: cross` |
 | a `call` effect names the `reply` action that receives the result | add `reply:` with the action that receives the result |
 | a `do` or `read` step needs an actor | add `actor:` with the role that takes the step |
 | a param has exactly one of `type`, `enum` or `ref` | give the param one of `type`, `enum` or `ref` |
@@ -286,8 +287,13 @@ to do about it. `{…}` is filled in when the error is raised.
 |---|---|
 | An idempotency key is required. | give each command a key of its own, and the same key when you send it again |
 | Late reply: {…} was {…} when the kernel was called; {…} moved it to {…} since. The reply is recorded, not applied. | take the action that calls the kernel again from {…}, if it still applies |
+| No operation named {…}. | use one the declaration's `operations` lists |
+| Unknown or missing credentials. | give a token or git identity the identity file lists |
 | Unknown or missing credentials. | give a token or git identity the identity file lists |
 | no handoff transport or kernel services configured | give the execution a transport or kernel services before dispatching |
+| step {…} of {…}: {…} | fix the step's expressions, or the params |
+| {…} is started by {…}. | ask someone with one of those roles |
+| {…} needs the param {…}. | send the operation again with a value for {…} |
 
 ## `src/toprope/handoff/__init__.py`
 
@@ -296,11 +302,31 @@ to do about it. `{…}` is filled in when the error is raised.
 | mapping-error: {…} | fix the call's `with` mapping in the declaration |
 | no service {…} in this process | run it where `toprope-proxy` registers that upstream tool |
 
+## `src/toprope/harness/attach.py`
+
+| Error | Fix |
+|---|---|
+| --surface {…} is not MODULE:FACTORY | give the module and the factory, e.g. myimpl.harness:surface |
+| cannot load {…} | give an existing Python file |
+| {…} has no callable {…} | name a function FACTORY(domain, clock) -> Surface |
+
+## `src/toprope/harness/cli.py`
+
+| Error | Fix |
+|---|---|
+| error --levels: the level `impl` is an implementation you attach | add --surface MODULE:FACTORY, or drop `impl` |
+
 ## `src/toprope/harness/mechanical.py`
 
 | Error | Fix |
 |---|---|
 | no generated object satisfies the invariants in this stage | give an example in this stage |
+
+## `src/toprope/harness/mutants.py`
+
+| Error | Fix |
+|---|---|
+| Refused by a mutant. | nothing to fix here: the harness must report this seeded break |
 
 ## `src/toprope/harness/surfaces.py`
 

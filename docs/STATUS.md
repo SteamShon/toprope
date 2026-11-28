@@ -6,7 +6,7 @@ this page); plans live in [`roadmap.md`](roadmap.md) and the milestone and exper
 Every PR into `develop` or an `umbrella/*` branch fixes any line here it makes untrue, or says
 why not; each release trims it ([`AGENTS.md`](../AGENTS.md), "Progress").
 
-Updated: 2026-11-28 · Cleaned for release: `v0.1.0`
+Updated: 2026-11-28
 
 Legend: ✅ done · 🟡 in part · ⬜ not started
 
@@ -433,6 +433,27 @@ own tools. From M2's interview and a data-operations use (source tables that bre
 | The check language: `all`, `any`, `count` with a predicate; `referrers()`; `subset`, `same`; `hours_since`, `minutes_since`; validated, left out of TLC and named | ✅ | #277 |
 | Timers (ADR-0015): `timers:` declared and validated; `Execution.tick()`; `toprope-run tick [--every]`; the harness's virtual clock (`advance` steps) not built | ✅ | #278 |
 | Reactions: `reactions:` declared and validated; issued as `system` after the append, edge-triggered, depth 3 (`reaction-depth` recorded) | ✅ | #278 |
+
+## State across objects (umbrella `umbrella/distributed-harness`, ADR-0060, link: ① ③)
+
+For systems whose state is split across stores and services: what happens between objects and
+between steps, and an implementation that already exists, checked against its declaration.
+
+| Item | Status | PR |
+|---|---|---|
+| ADR-0060: cross invariants checked not enforced, operations, the joint model, observers, attaching, CI report | ✅ | |
+| Attach an implementation (`--surface`, `PureSurface`, mutants that wrap it); `--ci` writes one JSON report (cells, exploration, mutants, TLC with its replay); pinned install documented; a test runs it with sockets closed | ✅ | #281 |
+| Operations (`operations:`, `Execution.run_operation`, steps taken by `system`) and cross invariants checked, not guarded (`within`); a joint, breadth-first exploration with parity per move on an attached level; the `two-stores` example | ✅ | #282 |
+| The joint model in the TLA+ export (every object in one state, `runs`, `lag`, `Can_`/`Do_` gates, `referrers()` and the quantifiers) and its replay with the explorer's moves; `two-stores` and its `within: 1` variant as seeded breaks in the `tla` job, found by TLC as the same shortest flows and reproduced | ✅ | #283 |
+| Reactions queued and delivered as their own moves (late, in any order; a second delivery is a no-op by its key), timers firing once per entry, in the joint exploration; `within: N` in the explorer and TLC (#283); TLC names reactions and timers as left out | ✅ | |
+
+Left in this umbrella's scope, named so they are not taken as done:
+- TLC does not model reactions and timers yet: the joint export names them as left out, and only
+  the explorer delivers them.
+- Handoffs between domains (a composition): their delivery order, delay and duplication are not
+  explored (ADR-0060 §4, later work).
+- The harness has no boundary value at a precondition's threshold. An attached refunds
+  implementation that is off by one at 7 days passes (#281).
 
 ## M0b, M2 to M5
 

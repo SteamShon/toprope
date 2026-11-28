@@ -83,6 +83,25 @@ def flow_story(d: Domain, flow: dict[str, Any]) -> str:
         return f"The rule {_rule(d, flow.get('invariant'))} can be broken."
     lines, last = [], None
     for i, s in enumerate(steps, 1):
+        if s.get("operation") and s.get("step") is None:          # started or resumed (ADR-0060 §2)
+            verb = "starts" if s.get("outcome") == "started" else "takes up again"
+            given = ", ".join(f"{k} {v}" for k, v in sorted((s.get("params") or {}).items()))
+            lines.append(f"{i}. {_who(d, s['actor'])} {verb} {s['operation']}" + (f" ({given})" if given else "") + ".")
+            continue
+        if s.get("reaction") or s.get("timer"):                   # the system, late (ADR-0060 §4)
+            why = f"the reaction {s['reaction']}, delivered late" if s.get("reaction") else f"the timer {s['timer']}"
+            done = "and it is done" if s.get("outcome") in ("delivered", "fired") else _result(s.get("outcome"))
+            lines.append(f"{i}. By {why}, the system asks to {_did(d, s['action'])} on {s['target']}, {done}.")
+            last = None
+            continue
+        if s.get("operation"):
+            o = s.get("outcome")
+            what = {"written": "and it is written", "stopped": "it is written, and then the worker stops",
+                    "failed": "and the write fails (it did not happen)"}.get(o, _result(o))
+            lines.append(f"{i}. As step {s['step']} of {s['operation']}, the worker asks to {_did(d, s['action'])} "
+                         f"on {s['target']}" + (f" (whose stage is {s['from']})" if s.get("from") else "") + f": {what}.")
+            last = None
+            continue
         obj = d.actions[s["action"]].target if s["action"] in d.actions else "thing"
         field_ = term(d, d.transitions[obj].field) if obj in d.transitions else "stage"
         on = ""

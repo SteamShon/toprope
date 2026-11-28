@@ -78,10 +78,54 @@ class Execution:
     # -- the system acts: timers and reactions (ADR-0059) ---------------------------------------
     REACTION_DEPTH = 3
 
-    def _as_system(self, action: str, target: str, key: str, causation: str | None = None) -> Outcome:
+    def _as_system(self, action: str, target: str, key: str, causation: str | None = None,
+                   params: dict[str, Any] | None = None) -> Outcome:
         from ..semantics.model import SYSTEM
-        cmd = Command(SYSTEM, action, target, {}, key, self.clock(), causation=causation)
+        cmd = Command(SYSTEM, action, target, dict(params or {}), key, self.clock(), causation=causation)
         return self._after(self._model.execute(cmd))
+
+    # -- operations: one request that writes several objects in order (ADR-0060 §2) ------------
+    def run_operation(self, credentials: str | None, name: str, params: dict[str, Any] | None,
+                      run_id: str) -> list[dict[str, Any]]:
+        """Take an operation's steps in order, as `system` (its worker), each with the key
+        `op:<run_id>:<k>`. It stops at the first step that is not admitted. Called again with the
+        same `run_id`, it resumes: a written step returns its stored outcome and is not applied
+        twice. It is not a durable engine: whatever runs it (a worker, a scheduler) calls it again
+        after a stop."""
+        from ..expr import EvalError, evaluate, parse
+        from ..semantics.model import SYSTEM
+        op = self.d.operations.get(name)
+        if op is None:
+            return [{"status": "rejected", "code": "unknown-operation",
+                     "reason": fixed(f"No operation named {name!r}.", "use one the declaration's `operations` lists")}]
+        caller = self.identity.resolve(credentials)
+        if caller is None:
+            return [{"status": "rejected", "code": "unauthenticated",
+                     "reason": fixed("Unknown or missing credentials.", "give a token or git identity the identity file lists")}]
+        if not set(caller.actor.roles) & set(op.actor):
+            return [{"status": "denied", "code": "actor",
+                     "reason": fixed(f"{name} is started by {', '.join(op.actor)}.", "ask someone with one of those roles")}]
+        params = dict(params or {})
+        bad = next((p for p, spec in op.params.items() if not spec.optional and p not in params), None)
+        if bad:
+            return [{"status": "rejected", "code": "invalid-command",
+                     "reason": fixed(f"{name} needs the param {bad}.", f"send the operation again with a value for {bad}")}]
+        out = []
+        for k, step in enumerate(op.steps):
+            env = self._model.interp._env(None, SYSTEM, params)
+            try:
+                target = evaluate(parse(step.target), env)
+                sparams = {p: evaluate(parse(src), env) for p, src in step.params.items()}
+            except EvalError as e:
+                out.append({"step": k + 1, "action": step.do, "status": "rejected", "code": "invalid-command",
+                            "reason": fixed(f"step {k + 1} of {name}: {e}", "fix the step's expressions, or the params")})
+                break
+            o = self._as_system(step.do, str(target), f"op:{run_id}:{k}", f"operation:{name}:{run_id}", sparams)
+            out.append({"step": k + 1, "action": step.do, "target": target, "status": o.status, "code": o.code,
+                        "reason": o.reason})
+            if not o.ok:
+                break
+        return out
 
     def tick(self) -> list[dict[str, Any]]:
         """Fire every due timer (ADR-0059): an object that has been in a timer's `in_state` for its

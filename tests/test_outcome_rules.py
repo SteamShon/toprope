@@ -109,8 +109,9 @@ def test_the_harness_agrees_with_the_interpreter_on_a_check_rule():
 def test_a_check_rule_guards_the_moves_it_covers_in_tla():
     from toprope.tla import export
     module = export(with_bypass(NOT_ELI)).module
-    step = module[module.index("Step_approve_quickly"):]
-    assert '\\notin {"draft"}' in step.split("\n\n")[0] and "Pass(" in step.split("\n\n")[0]
+    # The gate is `Can_`/`Do_`, which the step takes (ADR-0060 §3).
+    gate = module[module.index("Can_approve_quickly"):module.index("Step_approve_quickly")]
+    assert '\\notin {"draft"}' in gate and "Pass(" in gate and "Do_approve_quickly" in gate
 
 
 def test_the_harness_tries_a_person_rule_with_an_agent():

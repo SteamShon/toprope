@@ -119,6 +119,25 @@ TLC's model starts from one fixture at a time, or from the empty world. No model
 checking each alone reaches the same states in a sum instead of a product. Modeling links ends
 this.
 
+### The joint model (ADR-0060 §3)
+
+A declaration with operations or cross invariants is exported **jointly**:
+- One state holds every fixture, and a link reads the live object.
+- `runs` holds each operation's run. `lag` is there when a cross invariant has `within`.
+- Each action's gate is `Can_<action>_<role>(i, params)`, and its effect is
+  `Do_<action>_<role>`. A step takes `Do_`. An operation's step uses both, so the gate an
+  operation meets is the one a command meets.
+- `system` takes no step on its own.
+- A cross invariant is `Settled => ...`, and `within` uses the `lag` counter.
+- `referrers()` and the quantifiers are modeled here. In an independent model they are still left
+  out.
+
+An operation's moves name themselves in `last` (`<<"op", name, "start" | "step" | "resume", ...>>`).
+The replay takes them with the explorer's own moves, so TLC's trace and the explorer's flow are
+compared move by move. `examples/two-stores` and `tests/tla/two-stores.within-1` are seeded breaks
+in the `tla` job. TLC and the explorer both find each as a shortest flow, and the replay judges it
+reproduced.
+
 ### What each one catches
 The harness builds a small world: from the fixtures, one grown instance per (object, state). Its
 cell and param tests take **one step** from those instances, and exploration samples short
@@ -164,4 +183,72 @@ links, in every stage, keeping only those that satisfy every invariant, and runs
 Generation is seeded (3 objects per cell), so runs are reproducible and cached per action
 by the incremental check (ADR-0013). The change check reports non-inductive invariants as
 `harness` warnings and unreachable-from-creation stages as `semantic` warnings.
+
+## Attaching an implementation (ADR-0060 §5)
+
+An implementation you already have can be a harness level. Nothing is generated from the
+declaration. The harness checks your code against it.
+
+```text
+toprope-harness --domain examples/refunds/refunds.domain.yaml --surface examples/refunds/impl.py:surface
+```
+
+`--surface MODULE:FACTORY` adds the level `impl`, built by `FACTORY(domain, clock)`. The levels
+default to `model,impl`. The factory returns a `Surface` (`toprope.harness.surfaces`): `seed`,
+`do`, `state`, `allowed`, `lookup`, and optionally `events`. For a pure core, wrap it in
+`toprope.harness.attach.PureSurface(domain, clock, decide=..., evolve=...)`:
+
+- `decide(command, state)` returns a list of events, or `Refused(code, reason)`. `command` is
+  `{"action", "target", "params", "actor": {"id", "kind", "roles"}}`. `state` is the target's
+  state, with its `id`, or None.
+- `evolve(state, event)` returns the next state.
+- `allowed(actor, type, state)` (optional) returns the actions the actor may take. Without it, the
+  harness does not compare allowed actions on this level.
+
+A refusal names Toprope's code for it, so a cell test can tell why. The codes:
+
+| Code | When |
+|---|---|
+| `actor` | the actor's roles may not take the action |
+| `matrix`, `not-applicable` | the matrix refuses it in this state, or it does not apply here |
+| a precondition's id, a rule's id | that precondition or outcome rule is not met |
+| `invariant-guard` | the change would break an invariant |
+| `not-found`, `exists`, `invalid-command`, `unknown-action` (status `rejected`) | the command itself is wrong |
+
+On an attached level the harness runs the cell, precondition and create tests, the invariant
+checks after every step, the example flows, the mechanical layer, and parity with the model.
+Parity compares what an implementation can be asked to match: the status, the code, and on
+success the object's state. A reason is in your own words, and your events have your own shape.
+See `examples/refunds/impl.py`.
+
+**Mutants of an attached level.** `--mutants` with `--surface` cannot edit your code. Each mutant
+wraps your surface with one break instead, and the harness must kill each one:
+- `refuse:<action>`: an admitted command is refused;
+- `admit:<action>`: a refused command is reported done;
+- `wrong-state:<action>.<state>`: the object is left in another state;
+- `drop-effect:<action>.<field>`: a field the action sets is not set.
+
+## In CI (ADR-0060 §6)
+
+```text
+toprope-harness --domain d.domain.yaml [--surface impl.py:surface] --ci --json report.json [--tlc tla2tools.jar]
+```
+
+One run gives one report, needing no network and no LLM. It holds:
+- `toprope.version` and the declaration's name and version;
+- `cells`: decided, covered per level, undecided, and without an instance;
+- `exploration`: its mode, its bounds (examples and depth, or the joint model's depth and
+  states) and its counterexample;
+- `findings` and the full `harness` report;
+- `mutants`: each one `killed` (with the kinds of finding that killed it) or `survived`;
+- with `--tlc`, `tlc`: TLC's verdict, its distinct states, what the model leaves out, and the
+  replay's verdict on a counterexample.
+
+The exit status is 1 on any finding, a surviving mutant, or a TLC verdict that does not pass.
+
+Install a pinned Toprope, from a commit or a tag:
+`pip install "toprope @ git+https://github.com/SteamShon/toprope@<sha or tag>"`. Or build a wheel
+with `uv build` and install that. Fetch TLC with `tools/fetch_tlc.sh OUT.jar`. It reads
+`TLC_VERSION` and `TLC_SHA256`, takes the pinned jar from this repository's release, and accepts
+only that hash.
 
