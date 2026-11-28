@@ -296,11 +296,31 @@ to do about it. `{…}` is filled in when the error is raised.
 | mapping-error: {…} | fix the call's `with` mapping in the declaration |
 | no service {…} in this process | run it where `toprope-proxy` registers that upstream tool |
 
+## `src/toprope/harness/attach.py`
+
+| Error | Fix |
+|---|---|
+| --surface {…} is not MODULE:FACTORY | give the module and the factory, e.g. myimpl.harness:surface |
+| cannot load {…} | give an existing Python file |
+| {…} has no callable {…} | name a function FACTORY(domain, clock) -> Surface |
+
+## `src/toprope/harness/cli.py`
+
+| Error | Fix |
+|---|---|
+| error --levels: the level `impl` is an implementation you attach | add --surface MODULE:FACTORY, or drop `impl` |
+
 ## `src/toprope/harness/mechanical.py`
 
 | Error | Fix |
 |---|---|
 | no generated object satisfies the invariants in this stage | give an example in this stage |
+
+## `src/toprope/harness/mutants.py`
+
+| Error | Fix |
+|---|---|
+| Refused by a mutant. | nothing to fix here: the harness must report this seeded break |
 
 ## `src/toprope/harness/surfaces.py`
 

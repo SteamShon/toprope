@@ -200,7 +200,9 @@ def run_mechanical(d: Domain, surfaces: dict[str, Any], clock: Callable[[], date
                                 "why": "from an object every invariant allows, this move breaks one: strengthen "
                                        "an invariant (rule out the start) or a precondition (refuse the move)"}))
                         for lv in levels[1:]:
-                            if got[lv] != out:
+                            from .surfaces import compared
+                            fields = surfaces[lv].compares
+                            if compared(got[lv], fields) != compared(out, fields):
                                 res.findings.append(Finding("parity", lv, case, {ref: out, lv: got[lv], "start": data}))
     return res
 
