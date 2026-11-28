@@ -9,6 +9,11 @@ again, in order, on the model level (`ModelSurface`) from the same fixtures, by 
   the declaration's break, already reported (`known`); otherwise a **harness gap**.
 - Anything else: a **model mismatch**. The exporter, or the interpreter, does not mean what the
   declaration says.
+
+In the joint model (ADR-0060 §3) a trace holds operation moves too (`<<"op", name, "start" | "step"
+| "resume", ...>>`). It is replayed with the explorer's own moves on the interpreter: each step
+must be one the explorer can take from the replayed state, with the same outcome, and only the
+last state may break an invariant, the same one. Then it is reproduced.
 """
 
 from __future__ import annotations
@@ -31,6 +36,9 @@ class Step:
     role: str
     target: str
     params: dict[str, Any]
+    kind: str = "action"            # action | start | step | resume (an operation's moves)
+    op: str | None = None
+    outcome: str | None = None      # an operation step's: written, stopped, refused, failed
 
 
 # -- reading TLC's trace -----------------------------------------------------------------------
@@ -102,6 +110,17 @@ def parse_trace(tlc_output: str) -> tuple[str | None, list[Step]]:
         last = parse_value(" ".join(lm.group(1).split()))
         if last == ("init",):
             continue
+        if last[0] == "op":
+            _, op, kind, *rest = last
+            if kind == "start":
+                role, params = rest
+                steps.append(Step(op, role, "-", {k: _untag(v) for k, v in params}, "start", op))
+            elif kind == "step":
+                _k, outcome, action, target = rest
+                steps.append(Step(action, "system", target, {}, "step", op, outcome))
+            else:
+                steps.append(Step(op, "system", "-", {}, "resume", op))
+            continue
         action, role, target, params = last
         steps.append(Step(action, role, target, {k: _untag(v) for k, v in params}))
     return inv, steps
@@ -126,23 +145,83 @@ def replay(d: Domain, steps: list[Step]) -> list[dict[str, Any]]:
     return out
 
 
+def _same(move: dict[str, Any], st: Step) -> bool:
+    """Is the explorer's move the trace's step?"""
+    if st.kind == "start":
+        return move.get("outcome") == "started" and move.get("operation") == st.op and move.get("params") == st.params
+    if st.kind == "resume":
+        return move.get("outcome") == "resumed" and move.get("operation") == st.op
+    if st.kind == "step":
+        o = move.get("outcome")
+        o = o if o in ("written", "stopped", "failed") else "refused"
+        return (move.get("operation") == st.op and move.get("step") is not None and move.get("action") == st.action
+                and str(move.get("target")) == st.target and o == st.outcome)
+    return False
+
+
+def replay_joint(d: Domain, inv: Any, steps: list[Step]) -> dict[str, Any]:
+    """Take the trace's steps with the explorer's moves, from the fixtures, on the interpreter."""
+    import copy as _copy
+
+    from ..harness.joint import Joint, Run, State, _freeze
+    from ..harness.run import Harness
+    from ..tla import model_actors
+    h = Harness(d, levels=("model",))
+    j = Joint(h)
+    actors = model_actors(d)
+    objects = {data["id"]: (obj, _copy.deepcopy(data)) for obj, data in h.world.fixtures}
+    state = State(_freeze(objects), tuple((n, Run()) for n in sorted(d.operations)))
+    _, state = j.broken(state)
+    out: list[dict[str, Any]] = []
+    for k, st in enumerate(steps):
+        row = {"action": st.action, "role": st.role, "target": st.target, "params": st.params,
+               "kind": st.kind, "outcome": st.outcome}
+        if st.kind == "action":
+            o, after = j._do(state, actors[st.role], st.action, st.target, dict(st.params), f"tla{k}", st.action)
+            row.update(status=o.get("status"), code=o.get("code"), reason=o.get("reason"))
+            nxt = state.__class__(_freeze(after), state.runs, state.lag) if o.get("status") == "ok" else None
+        else:
+            nxt = next((n for mv, n in j.moves(state) if _same(mv, st)), None)
+            row.update(status="ok" if nxt is not None else "not a move", code=None, reason=None)
+        out.append(row)
+        if nxt is None:
+            return {"verdict": MISMATCH, "reproduced": False, "invariant": inv.id, "steps": out,
+                    "why": f"step {k + 1} ({st.kind} {st.action} on {st.target}) is not a move the interpreter "
+                           "takes from the replayed state"}
+        broken, state = j.broken(nxt)
+        if broken is not None and (k + 1 < len(steps) or broken != inv.id):
+            return {"verdict": MISMATCH, "reproduced": False, "invariant": inv.id, "steps": out,
+                    "why": f"after step {k + 1} the interpreter breaks {broken}"}
+        if broken is None and k + 1 == len(steps):
+            return {"verdict": MISMATCH, "reproduced": False, "invariant": inv.id, "steps": out,
+                    "why": f"after the last step the interpreter does not break {inv.id}"}
+    return {"reproduced": True, "invariant": inv.id, "steps": out}
+
+
 def judge(d: Domain, invariant_op: str | None, steps: list[Step], harness_broken: set[str]) -> dict[str, Any]:
     """The verdict on one counterexample. `harness_broken` holds the invariant ids the harness
     reports broken for this declaration."""
     inv = next((i for i in d.invariants if invariant_op == "Inv_" + re.sub(r"[^A-Za-z0-9]", "_", i.id)), None)
     if inv is None or not steps:
-        return {"verdict": MISMATCH, "invariant": invariant_op,
+        return {"verdict": MISMATCH, "reproduced": False, "invariant": invariant_op,
                 "why": "no invariant or no step to replay" if inv is None or not steps else ""}
+    from ..harness.joint import is_joint
+    if is_joint(d):
+        r = replay_joint(d, inv, steps)
+        if r["reproduced"]:
+            r["verdict"] = KNOWN if inv.id in harness_broken else GAP
+        return r
     outcomes = replay(d, steps)
     *before, last = outcomes
     reproduced = (all(o["status"] == "ok" for o in before) and last["code"] == "invariant-guard"
                   and last["reason"] == refusals.invariant(inv.reason, inv.check, d))
     if not reproduced:
         bad = next((o for o in outcomes if o["status"] != "ok"), last)
-        return {"verdict": MISMATCH, "invariant": inv.id, "steps": outcomes,
+        return {"verdict": MISMATCH, "reproduced": False, "invariant": inv.id, "steps": outcomes,
                 "why": f"step {outcomes.index(bad) + 1} ({bad['action']} by {bad['role']} on {bad['target']}) "
                        f"gave {bad['status']} {bad['code'] or ''} on the interpreter"}
-    return {"verdict": KNOWN if inv.id in harness_broken else GAP, "invariant": inv.id, "steps": outcomes}
+    return {"verdict": KNOWN if inv.id in harness_broken else GAP, "reproduced": True, "invariant": inv.id,
+            "steps": outcomes}
 
 
 def harness_broken(d: Domain) -> set[str]:

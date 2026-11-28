@@ -34,13 +34,14 @@ def test_paid_media_is_modeled_whole():
 
 def test_preconditions_actor_rules_and_effects_become_the_step():
     m = export(load_domain(PAID)).module
-    approve = m[m.index("Step_approve_budget_change_media_lead =="):m.index("Step_grant_exception_media_lead ==")]
+    # The gate is `Can_`/`Do_` (an operation's step reuses it, ADR-0060 §3); the step takes `Do_`.
+    approve = m[m.index("Can_approve_budget_change_media_lead("):m.index("Can_grant_exception_media_lead(")]
     assert '\\E mv \\in {<<"proposed", "none">>}' in approve                 # the matrix cell
     assert ('Pass(OpNe(Attr(R(o), "proposed_by"), Attr(Attr(Actor_media_lead, "principal"), "id")))'
             in approve)                                                    # not-the-proposer
     assert '("daily_budget" :> Store(Attr(R(o), "proposed_budget")))' in approve   # a set effect, on the old state
     assert 'last\' = <<"approve_budget_change", "media_lead", i, <<>>>>' in approve
-    propose = m[m.index("Step_propose_budget_change_analyst =="):m.index("Step_reject_budget_change_media_lead ==")]
+    propose = m[m.index("Can_propose_budget_change_analyst("):m.index("Can_approve_budget_change_media_lead(")]
     assert "OpLe(OpSub(p_daily_budget, Attr(R(o), \"daily_budget\")), I(500))" in propose   # step-limit, over params
     assert "p_daily_budget \\in {I(0), I(1)" in propose
 

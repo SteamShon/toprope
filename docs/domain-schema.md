@@ -417,7 +417,75 @@ preconditions:
 - Linked objects and referrers are read as they are at that moment, with no isolation (ADR-0015).
 - `subset(A, B)` and `same(A, B)` compare lists of strings or numbers.
 - `hours_since(T)` and `minutes_since(T)` are fractional, like `days_since(T)`.
-- TLC leaves these out, and the export names them (ADR-0043).
+- TLC leaves these out, and the export names them (ADR-0043). In the joint model (ADR-0060 §3) it models `referrers()` and the quantifiers.
+
+## Operations (ADR-0060)
+
+An operation is one request that writes several objects in order, such as a booking held in one
+store and confirmed in another. Each step is an ordinary command on one object, through the whole
+gate. Nothing is rolled back.
+
+```yaml
+operations:
+  place_booking:
+    description: Hold the seat, then confirm the booking.
+    actor: [customer]             # the roles that may start it
+    params:
+      seat: {ref: Seat}
+      booking: {ref: Booking}
+    steps:
+      - do: hold_seat             # an action that names `system`: the worker takes every step
+        target: params.seat       # an expression over `params`: the step's target id
+      - do: confirm_booking
+        target: params.booking
+        params: {}                # the step's params, each an expression over `params`
+    retries: 1                    # a failed step is tried again at most this often (default 0)
+    resume: true                  # a stopped run may be taken up again (default false)
+```
+
+- **Runs and keys.** A run has an id, and step k goes with the idempotency key `op:<run>:<k>`.
+  `Execution.run_operation(credentials, name, params, run_id)` checks that the caller may start
+  the operation, then takes the steps in order as `system`. Calling it again with the same
+  `run_id` resumes the run: a step already written returns its stored outcome and is not applied
+  twice.
+- **What the harness explores at each step:**
+  - *written*: the step is admitted and appended;
+  - *refused*: the gate refuses the step, and the run ends;
+  - *failed*: the write did not happen. The step is tried again while `retries` allows, and then
+    the run ends;
+  - *stopped*: the step is written, then the worker stops. With `resume: true`, the run can be
+    taken up again from the next step.
+- **Settled states.** A run is running from its start until it ends or stops. A state with no
+  running run is settled. Cross invariants are checked in settled states.
+- **Validation:**
+  - each step's action exists and acts on an existing object;
+  - each step's action names `system`;
+  - each step's target and params read only `params`;
+  - the operation's roles are declared.
+- In the explorer, the `system` actor takes no action on its own: it acts as an operation's
+  worker. So a step's action cannot be taken outside its operation.
+
+## Cross invariants, checked (ADR-0060)
+
+An invariant with `scope: cross` and no `enforced_by` is checked by the harness's exploration and
+by TLC. The gate does not guard it, because one command cannot hold a rule across objects
+atomically. It may read other objects through links, `referrers()` and the quantifiers.
+
+```yaml
+invariants:
+  - id: held-seat-is-booked
+    on: Seat
+    scope: cross
+    check: "target.status != 'held' or any(referrers('seat'), b, b.status == 'confirmed')"
+    reason: A held seat has a confirmed booking.
+    within: 0           # how many consecutive explored states it may be broken (late observers)
+```
+
+With `enforced_by` (a reservation), a cross invariant stays M0b.
+
+The harness explores a declaration with operations or cross invariants as one joint model,
+breadth-first (ADR-0060 §3): its report's `exploration` gives the depth, the distinct states and
+the shortest counterexample. See `examples/two-stores/`.
 
 ## Operations (ADR-0060)
 
