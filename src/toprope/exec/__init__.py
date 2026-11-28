@@ -36,6 +36,7 @@ class Execution:
         self.accepts = accepts
         self.services = services          # KernelServices: runs this domain's kernel calls (ADR-0028)
         self._dispatching = False
+        self._reaction_depth = 0
         self._model = ReferenceModel(domain, store, clock=self.clock, seed_world=False)
 
     @property
@@ -74,8 +75,104 @@ class Execution:
                       caller.on_behalf_of, caller.grant, thread_id, run_id)
         return self._after(self._model.execute(cmd))
 
+    # -- the system acts: timers and reactions (ADR-0059) ---------------------------------------
+    REACTION_DEPTH = 3
+
+    def _as_system(self, action: str, target: str, key: str, causation: str | None = None) -> Outcome:
+        from ..semantics.model import SYSTEM
+        cmd = Command(SYSTEM, action, target, {}, key, self.clock(), causation=causation)
+        return self._after(self._model.execute(cmd))
+
+    def tick(self) -> list[dict[str, Any]]:
+        """Fire every due timer (ADR-0059): an object that has been in a timer's `in_state` for its
+        `after` gets the timer's action, taken by `system`, once per entry into that state. Safe to
+        run as often as wanted: the key names the entry, so a fired timer never fires twice."""
+        from ..semantics.model import project
+        now, report = self.clock(), []
+        for tid, t in self.d.timers.items():
+            tr = self.d.transitions.get(t.on)
+            if tr is None:
+                continue
+            for oid, state in self._model.scan(t.on):
+                if state.get(tr.field) != t.in_state:
+                    continue
+                entered_v, entered_at, before = None, None, None
+                domain = [e for e in self.store.read(oid) if e.kind == "domain"]
+                for i, e in enumerate(domain):
+                    now_v = (project(domain[:i + 1]) or {}).get(tr.field)
+                    if now_v == t.in_state and before != t.in_state:
+                        entered_v, entered_at = e.version, e.at
+                    before = now_v
+                delay = t.after.seconds(state)
+                if entered_at is None or delay is None:
+                    continue
+                at = entered_at if entered_at.tzinfo else entered_at.replace(tzinfo=timezone.utc)
+                if (now - at).total_seconds() < delay:
+                    continue
+                out = self._as_system(t.do, oid, f"timer:{tid}:{oid}:{entered_v}")
+                report.append({"timer": tid, "object": oid, "action": t.do, "status": out.status, "code": out.code})
+        return report
+
+    def _react(self, out: Outcome) -> None:
+        """Issue the reactions a successful command triggers (ADR-0059): for each changed object,
+        each reaction on its type whose `when` became true, its action on every object `to` names."""
+        from ..expr import Env, EvalError, evaluate, parse
+        from ..semantics.interpreter import ObjectView
+        from ..semantics.model import SYSTEM, project
+        if not self.d.reactions or not out.ok:
+            return
+        if self._reaction_depth >= self.REACTION_DEPTH:
+            for e in out.events:
+                if e.kind == "domain" and any(r.on == e.aggregate for r in self.d.reactions.values()):
+                    self.store.append_attempt(Event(
+                        "ReactionDepthReached", e.stream, e.aggregate, at=self.clock(), actor=SYSTEM.ref(),
+                        payload={"code": "reaction-depth", "depth": self._reaction_depth}, kind="attempt"))
+            return
+        lookup = self._model.lookup
+        for e in [e for e in out.events if e.kind == "domain"]:
+            domain = [x for x in self.store.read(e.stream) if x.kind == "domain"]
+            k = next((i for i, x in enumerate(domain) if x.version == e.version), None)
+            if k is None:
+                continue
+            old, new = project(domain[:k]), project(domain[:k + 1])
+            for rid, r in self.d.reactions.items():
+                if r.on != e.aggregate:
+                    continue
+                views = {n: ObjectView(self.d, r.on, st, lookup) if st is not None else None
+                         for n, st in (("old", old), ("new", new))}
+
+                def holds(which: str) -> bool:
+                    if views[which] is None:
+                        return False
+                    env = Env({"new": views[which], "old": views["old"], "target": views[which],
+                               "actor": None, "params": {}}, clock=self.clock,
+                              functions={"referrers": self._model.interp._referrers(views[which])})
+                    try:
+                        return evaluate(parse(r.when), env) is True
+                    except EvalError:
+                        return False                       # fail closed: no reaction
+                if not holds("new") or holds("old"):
+                    continue
+                for oid in self._reached(r, views["new"]):
+                    self._reaction_depth += 1
+                    try:
+                        self._as_system(r.do, oid, f"reaction:{rid}:{e.stream}@{e.version}:{oid}",
+                                        causation=f"reaction:{rid}")
+                    finally:
+                        self._reaction_depth -= 1
+
+    def _reached(self, r: Any, view: Any) -> list[str]:
+        import re
+        m = re.fullmatch(r"""referrers\(\s*['"]([A-Za-z_][A-Za-z0-9_]*)['"]\s*\)""", r.to.strip())
+        if m:
+            return [v["id"] for v in self._model.interp._referrers(view)(m.group(1))]
+        v = view._s.get(r.to.strip()) if view is not None else None
+        return [x for x in (v if isinstance(v, list) else [v]) if isinstance(x, str)]
+
     def _after(self, out: Outcome) -> Outcome:
-        """Step 12: send the outbox after the append. It never changes the sender's outcome."""
+        """Step 12: send the outbox after the append, then issue the reactions it triggers
+        (ADR-0059). Neither changes the sender's outcome."""
+        self._react(out)
         if ((self.transport is not None or self.services is not None) and not self._dispatching
                 and any(e.kind == "outbox" for e in out.events)):
             try:

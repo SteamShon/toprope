@@ -258,6 +258,8 @@ to do about it. `{…}` is filled in when the error is raised.
 | a param has exactly one of `type`, `enum` or `ref` | give the param one of `type`, `enum` or `ref` |
 | a property has exactly one of `type` or `enum` | give the property `type` or `enum`, not both |
 | a step has exactly one of `do` or `read` | give the step `do` or `read`, not both |
+| a timer's `after` is not negative | give 0 or more |
+| a timer's `after` is one of {days: N}, {hours: N}, {minutes: N} or {field: F, unit: U} | give exactly one of them |
 | an action has exactly one of `target` or `creates` | give the action `target` (it acts on an object) or `creates` (it makes one) |
 | an effect is exactly one of `set`, `create` or `call` | split the effect so each has one of `set`, `create` or `call` |
 
