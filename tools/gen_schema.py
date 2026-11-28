@@ -71,7 +71,7 @@ action = with_prov({
 }, ["description", "actor"], oneOf=[{"required": ["target"]}, {"required": ["creates"]}])
 duration = {"oneOf": [
     obj({"days": {"type": "number"}, "hours": {"type": "number"}, "minutes": {"type": "number"}},
-        minProperties=1),
+        minProperties=1, maxProperties=1),
     obj({"field": {"type": "string"}, "unit": {"enum": ["days", "hours", "minutes"]}}, ["field", "unit"]),
 ]}
 step = obj({
@@ -109,18 +109,37 @@ domain = {
             ["field", "matrix"])},
         "invariants": {"type": "array", "items": with_prov(
             {"id": ID, "on": {"type": "string"}, "check": EXPR, "reason": {"type": "string"},
-             "scope": {"enum": ["aggregate", "cross"]}, "enforced_by": {"type": "string"}},
+             "scope": {"enum": ["aggregate", "cross"]}, "enforced_by": {"type": "string"},
+             "within": {"type": "integer", "minimum": 0,
+                        "description": "consecutive explored states a cross invariant may be broken (ADR-0060)"}},
             ["id", "on", "check", "reason"],
-            # cross requires enforced_by; enforced_by only with cross (ADR-0023)
+            # enforced_by and within only with cross (ADR-0023, ADR-0060): cross without enforced_by
+            # is checked by the harness and TLC, not guarded
             allOf=[{"if": {"properties": {"scope": {"const": "cross"}}, "required": ["scope"]},
-                    "then": {"required": ["enforced_by"]},
-                    "else": {"not": {"required": ["enforced_by"]}}}])},
+                    "then": {},
+                    "else": {"allOf": [{"not": {"required": ["enforced_by"]}}, {"not": {"required": ["within"]}}]}}])},
+        "operations": {"type": "object", "description": "one request that writes several objects in order (ADR-0060)",
+                       "additionalProperties": with_prov({
+                           "description": {"type": "string"},
+                           "actor": {"type": "array", "items": {"type": "string"}, "minItems": 1},
+                           "params": {"type": "object", "additionalProperties": param},
+                           "steps": {"type": "array", "minItems": 1, "items": obj(
+                               {"do": {"type": "string"}, "target": EXPR,
+                                "params": {"type": "object", "additionalProperties": EXPR}}, ["do", "target"])},
+                           "retries": {"type": "integer", "minimum": 0},
+                           "resume": {"type": "boolean"}}, ["description", "actor", "steps"])},
         "reservations": {"type": "object", "additionalProperties": obj(
             {"on": {"type": "string"}, "key": EXPR, "while_in": {"type": "array", "items": {"type": "string"}},
              "capacity": {"type": "integer", "minimum": 1}}, ["on", "key", "while_in"])},
-        "timers": {"type": "object", "additionalProperties": obj(
+        "timers": {"type": "object", "additionalProperties": with_prov(
             {"on": {"type": "string"}, "in_state": {"type": "string"}, "after": duration, "do": {"type": "string"}},
             ["on", "in_state", "after", "do"])},
+        "reactions": {"type": "object", "additionalProperties": with_prov(
+            {"on": {"type": "string"},
+             "when": {"type": "string", "description": "check-language expression over `new` and `old`"},
+             "to": {"type": "string", "description": "`referrers('LINK')`, or a link of `on`"},
+             "do": {"type": "string"}},
+            ["on", "when", "to", "do"])},
         "functions": {"type": "object", "additionalProperties": obj(
             {"description": {"type": "string"}, "inputs": {"type": "object", "additionalProperties": param},
              "output": param, "examples": {"type": "array", "minItems": 1, "items": obj(

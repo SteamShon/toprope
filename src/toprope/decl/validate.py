@@ -118,7 +118,8 @@ def _primitives(d: Domain, node, where: str, obj: str | None) -> list[Issue]:
                 elif obj and link.to != obj:
                     out.append(Issue("unknown-link", where, f"referrers('{args[0].value}'): that link points to "
                                      f"{link.to}, not {obj}"))
-                if where.startswith("invariants"):
+                inv_id = where.split(".", 1)[1] if where.startswith("invariants.") else None
+                if inv_id is not None and any(i.id == inv_id and i.scope != "cross" for i in d.invariants):
                     out.append(Issue("referrers-in-invariant", where, "an invariant may not read referrers(): "
                                      "other objects can change without it being checked; use a precondition, or a "
                                      "cross invariant with a reservation (ADR-0015)"))
@@ -341,7 +342,50 @@ def validate_domain(d: Domain) -> list[Issue]:
         for p, src in h.params.items():
             issues += _check_expr(d, src, f"{where}.params.{p}", obj, set(a.params))
     issues += _system_actions(d)
+    issues += _operations(d)
     return issues
+
+
+def _operations(d: Domain) -> list[Issue]:
+    """An operation's steps (ADR-0060 §2): declared actions on existing objects, taken by
+    `system`, with targets and params that read only the operation's `params`."""
+    out: list[Issue] = []
+    roles = set(d.roles)
+    for name, op in d.operations.items():
+        where = f"operations.{name}"
+        for r in op.actor:
+            if roles and r not in roles:
+                out.append(Issue("unknown-role", f"{where}.actor", f"unknown role '{r}'"))
+        for p, spec in op.params.items():
+            if spec.ref and spec.ref not in d.objects:
+                out.append(Issue("unknown-object", f"{where}.params.{p}", f"unknown object '{spec.ref}'"))
+        for k, step in enumerate(op.steps):
+            sw = f"{where}.steps[{k}]"
+            a = d.actions.get(step.do)
+            if a is None:
+                out.append(Issue("unknown-action", f"{sw}.do", f"unknown action '{step.do}'"))
+                continue
+            if a.creates:
+                out.append(Issue("wrong-object", f"{sw}.do", f"{step.do} creates an object; a step writes one "
+                                 "that exists"))
+            if not any((r.role if isinstance(r, ActorRule) else r) == "system" for r in a.actor):
+                out.append(Issue("not-system", f"{sw}.do", f"{step.do} does not name `system` in its actor rule, "
+                                 "so the operation's worker could never take it"))
+            for src, at in [(step.target, f"{sw}.target"), *((v, f"{sw}.params.{p}") for p, v in step.params.items())]:
+                out += _check_expr(d, src, at, None, set(op.params))
+                try:
+                    roots = {pth.root for pth in paths_read(parse(src))}
+                except ParseError:
+                    continue
+                for r in sorted(roots - {"params", "actor"}):
+                    out.append(Issue("unknown-root", at, f"a step reads only `params` and `actor`, not '{r}'"))
+            for p in step.params:
+                if p not in a.params:
+                    out.append(Issue("unknown-param", f"{sw}.params.{p}", f"{step.do} has no param '{p}'"))
+            missing = [p for p, spec in a.params.items() if not spec.optional and p not in step.params]
+            if missing:
+                out.append(Issue("needs-params", f"{sw}.params", f"{step.do} needs {', '.join(missing)}"))
+    return out
 
 
 def _system_action(d: Domain, do: str, obj: str | None, where: str) -> list[Issue]:

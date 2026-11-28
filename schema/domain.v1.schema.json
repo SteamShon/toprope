@@ -657,6 +657,11 @@
           "enforced_by": {
             "type": "string"
           },
+          "within": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "consecutive explored states a cross invariant may be broken (ADR-0060)"
+          },
           "source": {
             "$ref": "#/$defs/source"
           },
@@ -687,20 +692,148 @@
                 "scope"
               ]
             },
-            "then": {
-              "required": [
-                "enforced_by"
-              ]
-            },
+            "then": {},
             "else": {
-              "not": {
-                "required": [
-                  "enforced_by"
-                ]
-              }
+              "allOf": [
+                {
+                  "not": {
+                    "required": [
+                      "enforced_by"
+                    ]
+                  }
+                },
+                {
+                  "not": {
+                    "required": [
+                      "within"
+                    ]
+                  }
+                }
+              ]
             }
           }
         ]
+      }
+    },
+    "operations": {
+      "type": "object",
+      "description": "one request that writes several objects in order (ADR-0060)",
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "actor": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1
+          },
+          "params": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "enum": [
+                    "string",
+                    "integer",
+                    "number",
+                    "boolean",
+                    "datetime"
+                  ]
+                },
+                "enum": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "ref": {
+                  "type": "string"
+                },
+                "many": {
+                  "type": "boolean"
+                },
+                "optional": {
+                  "type": "boolean"
+                }
+              },
+              "required": [],
+              "additionalProperties": false,
+              "oneOf": [
+                {
+                  "required": [
+                    "type"
+                  ]
+                },
+                {
+                  "required": [
+                    "enum"
+                  ]
+                },
+                {
+                  "required": [
+                    "ref"
+                  ]
+                }
+              ]
+            }
+          },
+          "steps": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "properties": {
+                "do": {
+                  "type": "string"
+                },
+                "target": {
+                  "type": "string",
+                  "description": "check-language expression (docs/domain-schema.md)"
+                },
+                "params": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "string",
+                    "description": "check-language expression (docs/domain-schema.md)"
+                  }
+                }
+              },
+              "required": [
+                "do",
+                "target"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "retries": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "resume": {
+            "type": "boolean"
+          },
+          "source": {
+            "$ref": "#/$defs/source"
+          },
+          "status": {
+            "enum": [
+              "proposed",
+              "confirmed",
+              "unknown"
+            ]
+          }
+        },
+        "required": [
+          "description",
+          "actor",
+          "steps"
+        ],
+        "additionalProperties": false
       }
     },
     "reservations": {
@@ -805,6 +938,45 @@
           "on",
           "in_state",
           "after",
+          "do"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "reactions": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "on": {
+            "type": "string"
+          },
+          "when": {
+            "type": "string",
+            "description": "check-language expression over `new` and `old`"
+          },
+          "to": {
+            "type": "string",
+            "description": "`referrers('LINK')`, or a link of `on`"
+          },
+          "do": {
+            "type": "string"
+          },
+          "source": {
+            "$ref": "#/$defs/source"
+          },
+          "status": {
+            "enum": [
+              "proposed",
+              "confirmed",
+              "unknown"
+            ]
+          }
+        },
+        "required": [
+          "on",
+          "when",
+          "to",
           "do"
         ],
         "additionalProperties": false
@@ -1185,7 +1357,8 @@
                   },
                   "required": [],
                   "additionalProperties": false,
-                  "minProperties": 1
+                  "minProperties": 1,
+                  "maxProperties": 1
                 },
                 "target": {
                   "type": "string"
@@ -1225,45 +1398,6 @@
         "required": [
           "id",
           "steps"
-        ],
-        "additionalProperties": false
-      }
-    },
-    "reactions": {
-      "type": "object",
-      "additionalProperties": {
-        "type": "object",
-        "properties": {
-          "on": {
-            "type": "string"
-          },
-          "when": {
-            "type": "string",
-            "description": "check-language expression over `new` and `old`"
-          },
-          "to": {
-            "type": "string",
-            "description": "`referrers('LINK')`, or a link of `on`"
-          },
-          "do": {
-            "type": "string"
-          },
-          "source": {
-            "$ref": "#/$defs/source"
-          },
-          "status": {
-            "enum": [
-              "proposed",
-              "confirmed",
-              "unknown"
-            ]
-          }
-        },
-        "required": [
-          "on",
-          "when",
-          "to",
-          "do"
         ],
         "additionalProperties": false
       }

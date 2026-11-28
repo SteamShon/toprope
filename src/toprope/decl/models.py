@@ -219,15 +219,41 @@ class Invariant(Provenance):
     reason: str
     scope: Literal["aggregate", "cross"] = "aggregate"
     enforced_by: str | None = None
+    # A cross invariant may be broken for this many consecutive explored states (ADR-0060 §1):
+    # how late an observer may see a change.
+    within: Annotated[int, Field(ge=0)] | None = None
 
     @model_validator(mode="after")
     def _cross_not_yet(self) -> Invariant:
         if self.enforced_by is not None and self.scope != "cross":
             raise ValueError(fixed("`enforced_by` is only valid on `scope: cross` invariants",
                                    "remove `enforced_by`, or make the invariant `scope: cross`"))
-        if self.scope == "cross":   # would otherwise be skipped by the guard: fail closed
-            raise not_yet("invariants[].scope: cross", "M0b")
+        if self.within is not None and self.scope != "cross":
+            raise ValueError(fixed("`within` is only valid on `scope: cross` invariants: the gate guards an "
+                                   "aggregate one, so it is never broken", "remove `within`, or make it `scope: cross`"))
+        # Checked by the harness and TLC, not guarded (ADR-0060 §1); enforced by a reservation: M0b.
+        if self.scope == "cross" and self.enforced_by is not None:
+            raise not_yet("invariants[].scope: cross with `enforced_by` (a reservation)", "M0b")
         return self
+
+
+class OperationStep(Strict):
+    """One write of an operation: an action, its target and its params, each an expression over
+    the operation's `params` (ADR-0060 §2)."""
+    do: str
+    target: str
+    params: dict[str, str] = Field(default_factory=dict)
+
+
+class Operation(Provenance):
+    """One request that writes several objects in order (ADR-0060 §2). Each step is an ordinary
+    command, taken by `system` (the worker) with the key `op:<run>:<k>`; nothing is rolled back."""
+    description: str
+    actor: Annotated[list[str], Field(min_length=1)]     # the roles that may start it
+    params: dict[str, Param] = Field(default_factory=dict)
+    steps: Annotated[list[OperationStep], Field(min_length=1)]
+    retries: Annotated[int, Field(ge=0)] = 0
+    resume: bool = False
 
 
 class World(Strict):
@@ -383,6 +409,7 @@ class Domain(Strict):
     reservations: dict[str, Any] | None = None
     timers: dict[str, Timer] = Field(default_factory=dict)
     reactions: dict[str, Reaction] = Field(default_factory=dict)
+    operations: dict[str, Operation] = Field(default_factory=dict)
     functions: dict[str, Any] | None = None
     external: dict[str, Any] | None = None
     glossary: dict[str, str] = Field(default_factory=dict)

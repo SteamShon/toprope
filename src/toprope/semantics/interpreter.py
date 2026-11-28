@@ -431,13 +431,15 @@ class Interpreter:
         return out
 
     def violated_invariants(self, obj_type: str, state: Mapping[str, Any], lookup: Lookup,
-                            actor: Actor | None = None, params: dict[str, Any] | None = None) -> list[Invariant]:
-        """The aggregate invariants on `obj_type` that `state` breaks, in declaration order. An
-        invariant that cannot be evaluated counts as broken (fail closed)."""
+                            actor: Actor | None = None, params: dict[str, Any] | None = None,
+                            scope: str = "aggregate") -> list[Invariant]:
+        """The invariants of `scope` on `obj_type` that `state` breaks, in declaration order. An
+        invariant that cannot be evaluated counts as broken (fail closed). The gate guards only the
+        aggregate ones; the harness and TLC check the cross ones (ADR-0060 §1)."""
         view = ObjectView(self.d, obj_type, state, lookup)
         out = []
         for inv in self.d.invariants:
-            if inv.on != obj_type or inv.scope != "aggregate":
+            if inv.on != obj_type or inv.scope != scope:
                 continue
             try:
                 holds = evaluate(self._expr(inv.check), self._env(view, actor, params or {})) is True
