@@ -125,6 +125,8 @@ class Interpreter:
         # How a person takes a step an agent is refused, in this deployment (for the self domains,
         # the human request): added to such refusals' fix. None: the fix says only to ask a person.
         self.person_route: str | None = None
+        # Every object of a type, (id, state): set by the model, read by `referrers()` (ADR-0059).
+        self.scan: Callable[[str], list[tuple[str, dict[str, Any]]]] | None = None
 
     # -- helpers -------------------------------------------------------------------------
     def _expr(self, src: str):
@@ -141,7 +143,25 @@ class Interpreter:
             env = actor.as_env()
             who = principal if principal is not None and actor.kind == "agent" else actor
             env["principal"] = {k: v for k, v in who.as_env().items() if k in ("id", "kind", "roles", "role")}
-        return Env({"target": target, "actor": env, "params": params, "new": new}, clock=self.clock)
+        return Env({"target": target, "actor": env, "params": params, "new": new}, clock=self.clock,
+                   functions={"referrers": self._referrers(new if new is not None else target)})
+
+    def _referrers(self, subject: Any) -> Callable[[str], list[Any]]:
+        """`referrers('LINK')`: the objects whose LINK names `subject` (ADR-0059). They are read as
+        they are now; no isolation is promised, as for any linked object."""
+        def referrers(link: Any) -> list[Any]:
+            spec = self.d.links.get(link) if isinstance(link, str) else None
+            if spec is None:
+                raise EvalError(f"referrers(): no link {link!r}")
+            sid = subject.get("id") if isinstance(subject, Mapping) else None
+            if sid is None:
+                return []
+            if self.scan is None:
+                raise EvalError("referrers() needs the store's objects, and none were given")
+            lookup = getattr(subject, "_lookup", None) or (lambda oid: None)
+            return [ObjectView(self.d, spec.from_, st, lookup) for oid, st in self.scan(spec.from_)
+                    if st.get(link) == sid or (isinstance(st.get(link), list) and sid in st[link])]
+        return referrers
 
     @staticmethod
     def _permissions(cmd: Command) -> dict[str, Any] | None:
