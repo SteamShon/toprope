@@ -17,7 +17,7 @@ def proposed_elements(doc: dict[str, Any]) -> list[str]:
                 for p in el.get("preconditions") or []:
                     if isinstance(p, dict) and p.get("status") == "proposed":
                         out.append(f"actions.{name}.preconditions.{p.get('id')}")
-    for kind in ("handoffs", "rules"):
+    for kind in ("handoffs", "rules", "timers", "reactions"):
         for name, el in (doc.get(kind) or {}).items():
             if isinstance(el, dict) and el.get("status") == "proposed":
                 out.append(f"{kind}.{name}")

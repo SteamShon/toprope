@@ -762,7 +762,8 @@
                 },
                 "required": [],
                 "additionalProperties": false,
-                "minProperties": 1
+                "minProperties": 1,
+                "maxProperties": 1
               },
               {
                 "type": "object",
@@ -788,6 +789,16 @@
           },
           "do": {
             "type": "string"
+          },
+          "source": {
+            "$ref": "#/$defs/source"
+          },
+          "status": {
+            "enum": [
+              "proposed",
+              "confirmed",
+              "unknown"
+            ]
           }
         },
         "required": [
@@ -1214,6 +1225,45 @@
         "required": [
           "id",
           "steps"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "reactions": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "on": {
+            "type": "string"
+          },
+          "when": {
+            "type": "string",
+            "description": "check-language expression over `new` and `old`"
+          },
+          "to": {
+            "type": "string",
+            "description": "`referrers('LINK')`, or a link of `on`"
+          },
+          "do": {
+            "type": "string"
+          },
+          "source": {
+            "$ref": "#/$defs/source"
+          },
+          "status": {
+            "enum": [
+              "proposed",
+              "confirmed",
+              "unknown"
+            ]
+          }
+        },
+        "required": [
+          "on",
+          "when",
+          "to",
+          "do"
         ],
         "additionalProperties": false
       }
