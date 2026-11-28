@@ -6,7 +6,7 @@ this page); plans live in [`roadmap.md`](roadmap.md) and the milestone and exper
 Every PR into `develop` or an `umbrella/*` branch fixes any line here it makes untrue, or says
 why not; each release trims it ([`AGENTS.md`](../AGENTS.md), "Progress").
 
-Updated: 2026-11-28 · Cleaned for release: `v0.1.0`
+Updated: 2026-11-28
 
 Legend: ✅ done · 🟡 in part · ⬜ not started
 
@@ -433,6 +433,19 @@ own tools. From M2's interview and a data-operations use (source tables that bre
 | The check language: `all`, `any`, `count` with a predicate; `referrers()`; `subset`, `same`; `hours_since`, `minutes_since`; validated, left out of TLC and named | ✅ | #277 |
 | Timers (ADR-0015): `timers:` declared and validated; `Execution.tick()`; `toprope-run tick [--every]`; the harness's virtual clock (`advance` steps) not built | ✅ | #278 |
 | Reactions: `reactions:` declared and validated; issued as `system` after the append, edge-triggered, depth 3 (`reaction-depth` recorded) | ✅ | #278 |
+
+## State across objects (umbrella `umbrella/distributed-harness`, ADR-0060, link: ① ③)
+
+For systems whose state is split across stores and services: what happens between objects and
+between steps, and an implementation that already exists, checked against its declaration.
+
+| Item | Status | PR |
+|---|---|---|
+| ADR-0060: cross invariants checked not enforced, operations, the joint model, observers, attaching, CI report | ✅ | |
+| Attach an implementation (`--surface`, `PureSurface`); the JSON report (bounds, states, mutants, TLC replay); pinned install, no network | ⬜ | |
+| Operations and cross invariants in a joint, breadth-first exploration; the two-stores example | ⬜ | |
+| The joint model in the TLA+ export and replay; the example as a seeded break in the `tla` job | ⬜ | |
+| Reactions and timers as moves; `within: N` | ⬜ | |
 
 ## M0b, M2 to M5
 
