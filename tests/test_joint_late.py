@@ -62,8 +62,6 @@ def test_a_timer_fires_once_per_entry_into_its_state():
     assert e["states"] == 6
 
 
-def test_the_tla_export_names_what_it_does_not_model_yet():
-    e = export(Domain.model_validate(raw()))
-    assert e.left_out == {"reaction refresh": "delivered late as its own move by the explorer, not by TLC yet",
-                          "timer release-held": "fired as its own move by the explorer, not by TLC yet",
-                          "refresh_view": "SeatView has no matrix"}
+def test_the_tla_export_models_the_reaction_and_the_timer():
+    e = export(Domain.model_validate(raw()))      # ADR-0061 §2: no longer left out
+    assert e.left_out == {} and {"Deliver_refresh", "Fire_release_held"} <= set(e.steps)

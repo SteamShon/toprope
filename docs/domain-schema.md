@@ -488,7 +488,7 @@ its own move, so a reader can be late, and deliveries can come in any order. A s
 not a move, because its key makes it a no-op. A **timer** fires as a move once per entry of an
 object into its `in_state`. The `within` of a cross invariant states how late a reader may be.
 An observer is an object holding the copy it read, refreshed by a reaction or a timer (see
-`tests/joint/late-view.domain.yaml`). TLC does not model reactions or timers yet, and names them.
+`tests/joint/late-view.domain.yaml`). TLC models them too, with the same moves (ADR-0061 §2).
 
 The harness explores a declaration with operations or cross invariants as one joint model,
 breadth-first (ADR-0060 §3): its report's `exploration` gives the depth, the distinct states and
