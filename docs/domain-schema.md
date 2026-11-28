@@ -392,9 +392,10 @@ reached. Then the transition fires as a normal command (docs/semantics.md step 7
 
 ## Quantifiers and reverse references (ADR-0059)
 
-A check can range over a list, usually a many-link, and read the objects that point here:
+A check can range over a list, usually a many-link, and read the objects that point here (a
+fragment of two actions' `preconditions`):
 
-```yaml
+```text
 preconditions:
   - id: every-source-healthy
     check: "count(target.reads) > 0 and all(target.reads, t, t.state == 'healthy')"
