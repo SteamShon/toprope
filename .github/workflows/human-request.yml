@@ -72,16 +72,9 @@ jobs:
       - name: TLC, pinned as in the tla workflow (an approval needs its check, ADR-0043)
         env:
           TLC_VERSION: v1.8.0
-          TLC_SHA256: e1f11b75c4b5bc4478ba0ac5cb6ae28e40a01b0016bc33e0aa97da22dfdbcd7f
+          TLC_SHA256: df7cef5d37bcca879817424c001696e07fd094d68a72690449af3045fd972469
         run: |
-          # The download sometimes returns a partial or wrong file: retry until the hash matches.
-          for i in 1 2 3 4 5; do
-            curl -fsSL --retry 3 --retry-all-errors -o "$RUNNER_TEMP/tla2tools.jar" \
-              "https://github.com/tlaplus/tlaplus/releases/download/$TLC_VERSION/tla2tools.jar" \
-              && echo "$TLC_SHA256  $RUNNER_TEMP/tla2tools.jar" | sha256sum -c - && break
-            if [ "$i" = 5 ]; then exit 1; fi
-            sleep $((i * 10))
-          done
+          tools/fetch_tlc.sh "$RUNNER_TEMP/tla2tools.jar"   # our mirror first, then upstream
           echo "TOPROPE_TLC_JAR=$RUNNER_TEMP/tla2tools.jar" >> "$GITHUB_ENV"
       - name: Who approved
         id: who
