@@ -6,7 +6,7 @@ this page); plans live in [`roadmap.md`](roadmap.md) and the milestone and exper
 Every PR into `develop` or an `umbrella/*` branch fixes any line here it makes untrue, or says
 why not; each release trims it ([`AGENTS.md`](../AGENTS.md), "Progress").
 
-Updated: 2026-11-12 · Cleaned for release: `v0.1.0`
+Updated: 2026-11-28 · Cleaned for release: `v0.1.0`
 
 Legend: ✅ done · 🟡 in part · ⬜ not started
 
@@ -421,6 +421,18 @@ M2 runs, with no person adjudicating grades after the results.
 | Flags left without a label after revision 1: the label waits only for an answer that could change it; an undecided flag gets at most two more answers; `relabel` applies the rule to a sitting's recorded answers (noise unchanged, 0.02) | ✅ |#259 |
 | The grader frozen with M2's instruments, after the validation run | ⬜ | |
 | Validity, not only consistency: the grader's agreement with the domain expert's own labels on a sample of M2's pilot flags, and which model grades (`M2-grader.md`: the expert sample adopted 2026-11-11, its size and minimum set in M2's preregistration; the model decided there on the pilot's cost) | 🟡 | |
+
+## Framework primitives (umbrella `umbrella/framework-primitives`, ADR-0059, link: ② ① ③)
+
+What any domain needs to state its rules, apart from what a domain declares and measures with its
+own tools. From M2's interview and a data-operations use (source tables that break).
+
+| Item | Status | PR |
+|---|---|---|
+| ADR-0059: the boundary, six primitives, what stays out | ✅ | |
+| The check language: `all`, `any`, `count` with a predicate; `referrers()`; `subset`, `same`; `hours_since`, `minutes_since`; validated, left out of TLC and named | ⬜ | |
+| Timers (ADR-0015): `timers:` declared and validated; `Execution.tick()`; `toprope-run tick [--every]` | ⬜ | |
+| Reactions: `reactions:` declared and validated; issued as `system` after the append, edge-triggered, depth 3 | ⬜ | |
 
 ## M0b, M2 to M5
 
