@@ -43,7 +43,7 @@ def test_changing_the_window_gets_the_impact_report_the_readme_shows(capsys, tmp
                           load_domain(EX / "refunds.domain.yaml"), events=open_store(store))
     assert report.ok
     assert report.diff["to_review"] == ["precondition:refund_order.within-window"]
-    assert report.impact["summary"] == ("changes 1 precondition(s); affects 4 cell test(s), "
+    assert report.impact["summary"] == ("changes 1 precondition(s); affects 2 boundary test(s), 4 cell test(s), "
                                         "1 precondition test(s), exploration; replays past refund_order")
     assert report.checks["log_replay"].ran
 
@@ -87,7 +87,7 @@ def test_paid_media_a_person_cannot_approve_their_own_proposal(capsys, tmp_path)
 def test_paid_media_raising_the_step_limit_gets_an_impact_report():
     r = change_check(load_domain(PM / "paid-media.step-1000.domain.yaml"), load_domain(PM / "paid-media.domain.yaml"))
     assert r.ok and r.diff["to_review"] == ["precondition:propose_budget_change.step-limit"]
-    assert r.impact["summary"] == ("changes 1 precondition(s); affects 4 cell test(s), "
+    assert r.impact["summary"] == ("changes 1 precondition(s); affects 2 boundary test(s), 4 cell test(s), "
                                    "14 param test(s), 3 precondition test(s), exploration; replays past propose_budget_change")
 
 

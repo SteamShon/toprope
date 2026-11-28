@@ -29,14 +29,15 @@ uv run toprope-harness --composition self.composition.yaml --regen-check
 | **Cell tests** | Every (state, action, role) cell, from a world instance in that state. Expected outcomes come from the declared matrix, actor rules and preconditions, read directly rather than through the interpreter's decision, so these tests also check the oracle against the declaration. |
 | **Param tests** | Each allowed cell, on every instance in its state, with one param of a finite type (boolean, enum, integer) set to each other candidate value. Expected outcomes come from the declaration; an invariant guard is a finding. A cell test takes the default params only, so a move that breaks an invariant only with another value (a kernel reply with `false`) went unseen until TLC found two (ADR-0043). |
 | **Precondition tests** | For each precondition: an instance on which it is the first to fail (a boundary instance, such as `E-bare`). When no world instance is one, it is made from one by setting a single property or param the precondition reads to another value of its type, or to an actor's id, keeping every invariant. |
+| **Boundary tests** | At a precondition that compares one target property or param with a number (`target.days <= 7`), the value that just passes and the one that just fails (7 and 8), from an instance where the cell admits the action and every other precondition holds (ADR-0061 §1). A comparison of two paths or of an expression has no single threshold and gets none. |
 | **Create tests** | Every create action, for every role. |
 | **Invariant checks** | After every step at every level. An `invariant-guard` outcome is reported as an invariant finding: the declaration allows a transition its invariants forbid. |
 | **Parity** | Each outcome, each allowed-actions list and each stored event stream must equal the model level's. |
 | **Replay parity** | Folding an object's stored events rebuilds exactly the state the command produced. |
 | **Race tests** | Two actors on one cell at once, through Execution on a durable store. The pair of outcomes must be the outcome of one of the two serial orders, and the invariants must hold (`docs/semantics.md` §3). |
-| **Bounded exploration** | Action sequences on the model level, bounded by depth and a fixed number of derandomized examples (Hypothesis `find`), never by wall-clock time. A violation is shrunk to a **minimal flow** in domain terms (who did what, from which state). |
+| **Bounded exploration** | Action sequences on the model level, bounded by depth and a fixed number of derandomized examples (Hypothesis `find`), never by wall-clock time. A violation is shrunk to a **minimal flow** in domain terms (who did what, from which state). A declaration with operations or cross invariants is explored jointly and breadth-first instead (ADR-0060 §3). |
 | **Flows** | The declaration's `scenarios`, run as written at every level. A step by `{external: kernel}` states a kernel service's result. |
-| **Coverage** | Decided cells covered per level, undecided cells, cells with no instance (gaps), precondition boundaries, invariants exercised, flows passed, race tests, unreachable states. |
+| **Coverage** | Decided cells covered per level, undecided cells, cells with no instance (gaps), precondition boundaries, boundary tests, invariants exercised, flows passed, race tests, unreachable states. |
 
 Each case runs on its own clone of a world instance (`<id>~h<n>`), so cases never
 interfere. Setup loads clones as fixtures and is not under test. Every action and read under
