@@ -70,12 +70,80 @@ def _resolve(d: Domain, obj: str, attrs: tuple[str, ...]) -> str | None:
     return None
 
 
+def _item_type(d: Domain, node, obj: str | None, scope: dict[str, str | None]) -> str | None:
+    """The object type a quantifier's list holds, when the declaration says it: a many-link
+    (`target.sources`, `x.sources`) or `referrers('L')` (ADR-0059). None when unknown."""
+    from ..expr.ast import Call, Literal
+    if isinstance(node, Call) and node.name == "referrers" and node.args and isinstance(node.args[0], Literal):
+        link = d.links.get(node.args[0].value)
+        return link.from_ if link else None
+    if isinstance(node, Path) and node.attrs:
+        cur = obj if node.root in ("target", "new") else scope.get(node.root)
+        for a in node.attrs:
+            link = d.links.get(a)
+            if cur is None or link is None or link.from_ != cur:
+                return None
+            cur = link.to
+        return cur
+    return None
+
+
+def _primitives(d: Domain, node, where: str, obj: str | None) -> list[Issue]:
+    """The checks ADR-0059's functions need: bound names, paths from a bound item, and
+    `referrers()` naming a link that points to the object the check is about."""
+    from ..expr.ast import Arith, Call, Compare, ListLit, Literal, Logical, Neg, Not
+    from ..expr.eval import QUANTIFIERS, ROOT_NAMES, bound_name
+    out: list[Issue] = []
+
+    def walk(n, scope: dict[str, str | None]) -> None:
+        match n:
+            case Path() if n.root in scope and n.attrs and scope[n.root]:
+                msg = _resolve(d, scope[n.root], n.attrs)
+                if msg:
+                    out.append(Issue("unknown-path", where, f"{n.dotted()}: {msg}"))
+            case Call(name, args) if name in ("all", "any") or (name in QUANTIFIERS and len(args) == 3):
+                b = bound_name(n)
+                if len(args) != 3 or b is None:
+                    out.append(Issue("bad-quantifier", where, f"{name}() takes (LIST, name, PREDICATE), with a bare "
+                                     "name second"))
+                    return
+                if b in ROOT_NAMES or b in scope:
+                    out.append(Issue("bad-quantifier", where, f"{name}(): {b!r} is already a name here; bind another"))
+                walk(args[0], scope)
+                walk(args[2], {**scope, b: _item_type(d, args[0], obj, scope)})
+            case Call("referrers", args):
+                link = d.links.get(args[0].value) if len(args) == 1 and isinstance(args[0], Literal) else None
+                if link is None:
+                    out.append(Issue("unknown-link", where, "referrers() takes one declared link's name, in quotes"))
+                elif obj and link.to != obj:
+                    out.append(Issue("unknown-link", where, f"referrers('{args[0].value}'): that link points to "
+                                     f"{link.to}, not {obj}"))
+                if where.startswith("invariants"):
+                    out.append(Issue("referrers-in-invariant", where, "an invariant may not read referrers(): "
+                                     "other objects can change without it being checked; use a precondition, or a "
+                                     "cross invariant with a reservation (ADR-0015)"))
+            case Call(_, args):
+                for a in args:
+                    walk(a, scope)
+            case ListLit(items):
+                for i in items:
+                    walk(i, scope)
+            case Not(o) | Neg(o):
+                walk(o, scope)
+            case Logical(_, a, b) | Compare(_, a, b) | Arith(_, a, b):
+                walk(a, scope)
+                walk(b, scope)
+
+    walk(node, {})
+    return out
+
+
 def _check_expr(d: Domain, src: str, where: str, obj: str | None, params: set[str]) -> list[Issue]:
     try:
         node = parse(src)
     except ParseError as e:
         return [Issue("parse-error", where, str(e))]
-    out = []
+    out = _primitives(d, node, where, obj)
     for p in paths_read(node):
         if p.root not in ROOTS:
             out.append(Issue("unknown-root", where, f"unknown root '{p.root}' in {src!r}"))

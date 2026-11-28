@@ -37,6 +37,7 @@ class ReferenceModel:
         self.store = store or MemoryEventStore()
         self.clock = clock or (lambda: datetime.now(timezone.utc))
         self.interp = Interpreter(domain, self.clock)
+        self.interp.scan = self.scan          # `referrers()` reads every object of a type (ADR-0059)
         if seed_world:
             for fx in domain.world.fixtures:
                 ((obj, data),) = fx.items()
@@ -70,6 +71,16 @@ class ReferenceModel:
     def type_of(self, oid: str) -> str | None:
         events = self.store.read(oid)
         return events[0].aggregate if events else None
+
+    def scan(self, obj_type: str) -> list[tuple[str, dict[str, Any]]]:
+        """Every object of a type, as it is now: (id, state). A full scan of the streams; an index
+        can replace it when a store grows (ADR-0059)."""
+        out = []
+        for oid in self.store.streams():
+            events = self.store.read(oid)
+            if events and events[0].aggregate == obj_type and (st := project(events)) is not None:
+                out.append((oid, st))
+        return out
 
     def lookup(self, oid: str) -> tuple[str, dict[str, Any]] | None:
         events = self.store.read(oid)

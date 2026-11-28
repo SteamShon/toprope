@@ -159,7 +159,10 @@ world:                      # the expert's examples; the compiler grows a small 
   `params.<name>`. `target_id`, `new_id`, `idempotency_key`, `thread_id` and `run_id` are
   reserved: every action surface carries them.
 - `check` uses a small expression language: paths, comparison, `in` / `not in`, `and` / `or` /
-  `not`, list literals, `+` / `-` / `*` on numbers (`*` binds tighter; ADR-0058), `count`, `exists`, `now`. `+` also joins a
+  `not`, list literals, `+` / `-` / `*` on numbers (`*` binds tighter; ADR-0058), `count`, `exists`, `now`,
+  `days_since`, `hours_since`, `minutes_since`, quantifiers over a list (`all(XS, x, P)`,
+  `any(XS, x, P)`, `count(XS, x, P)`), `referrers('LINK')`, `subset(A, B)` and `same(A, B)` (ADR-0059:
+  see *Quantifiers and reverse references* below). `+` also joins a
   string with a string or an integer (ADR-0024); floats, booleans, null and lists
   are refused. The set operators and boolean combinators were added by ADR-0010. Any further
   extension requires an ADR.
@@ -386,6 +389,32 @@ reached. Then the transition fires as a normal command (docs/semantics.md step 7
   cannot meet a two-person rule through agents.
 - Approvals are bound to the target's version. Any change to the target resets them, and
   firing the action resets them too. An optional `within: {hours: 48}` expires them.
+
+## Quantifiers and reverse references (ADR-0059)
+
+A check can range over a list, usually a many-link, and read the objects that point here (a
+fragment of two actions' `preconditions`):
+
+```text
+preconditions:
+  - id: every-source-healthy
+    check: "count(target.reads) > 0 and all(target.reads, t, t.state == 'healthy')"
+    reason: A segment is published only from healthy tables.
+  - id: no-published-reader                       # on a Table
+    check: "count(referrers('reads'), s, s.stage == 'published') == 0"
+    reason: Published segments still read this table.
+```
+
+- `all(XS, x, P)`, `any(XS, x, P)`, `count(XS, x, P)`: `x` is bound in `P` only. It is a bare name, not
+  a root and not bound outside. An empty list gives `true`, `false`, `0`. A null list, or a `P` that is
+  not a boolean, fails closed.
+- `referrers('LINK')`: the objects whose `LINK` names the object the check is about. `LINK` must point
+  to its type. Not allowed in invariants (`referrers-in-invariant`): an invariant over other objects is
+  a cross invariant, which needs a reservation.
+- Linked objects and referrers are read as they are at that moment, with no isolation (ADR-0015).
+- `subset(A, B)` and `same(A, B)` compare lists of strings or numbers.
+- `hours_since(T)` and `minutes_since(T)` are fractional, like `days_since(T)`.
+- TLC leaves these out, and the export names them (ADR-0043).
 
 ## Cross-aggregate invariants and reservations
 

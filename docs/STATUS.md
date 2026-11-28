@@ -430,7 +430,7 @@ own tools. From M2's interview and a data-operations use (source tables that bre
 | Item | Status | PR |
 |---|---|---|
 | ADR-0059: the boundary, six primitives, what stays out | ✅ | |
-| The check language: `all`, `any`, `count` with a predicate; `referrers()`; `subset`, `same`; `hours_since`, `minutes_since`; validated, left out of TLC and named | ⬜ | |
+| The check language: `all`, `any`, `count` with a predicate; `referrers()`; `subset`, `same`; `hours_since`, `minutes_since`; validated, left out of TLC and named | ✅ | #277 |
 | Timers (ADR-0015): `timers:` declared and validated; `Execution.tick()`; `toprope-run tick [--every]` | ⬜ | |
 | Reactions: `reactions:` declared and validated; issued as `system` after the append, edge-triggered, depth 3 | ⬜ | |
 
