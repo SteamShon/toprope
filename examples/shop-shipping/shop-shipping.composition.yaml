@@ -1,0 +1,8 @@
+composition: shop-shipping
+version: 1
+members:
+  shop: {declaration: shop.domain.yaml, interface: 1}
+  shipping: {declaration: shipping.domain.yaml, interface: 1}
+wiring:
+  - {from: shop.ship_it, to: shipping.request_shipment}
+  - {from: shop.stop_it, to: shipping.cancel_shipment}

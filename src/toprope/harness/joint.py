@@ -83,6 +83,7 @@ class Joint:
         self.attached = attached
         self.interp = Interpreter(self.d, h.clock)
         self.parity: list[dict[str, Any]] = []
+        self.outbox: list[dict[str, Any]] = []
 
     # -- surfaces from a state -------------------------------------------------------------------
     def _surface(self, st: State, factory: Callable[..., Surface] | None = None) -> Surface:
@@ -93,11 +94,17 @@ class Joint:
 
     def _do(self, st: State, actor: Any, action: str, target: str, params: dict[str, Any], key: str,
             label: str) -> tuple[dict[str, Any], dict[str, tuple[str, dict[str, Any]]]]:
-        """Take one command from `st` on the model (and on the attached level, for parity)."""
+        """Take one command from `st` on the model (and on the attached level, for parity). The
+        handoffs the command writes to the outbox are kept, in `self.outbox`, for a composition's
+        exploration (ADR-0061 §3); an object it creates is kept too."""
         s = self._surface(st)
         try:
+            before = len(s.events(target) or []) if s.lookup(target) else 0
             o = s.do(actor, action, target, params, key)
-            objects = {oid: s.lookup(oid) for oid, _, _ in st.objects}
+            ids = {oid for oid, _, _ in st.objects} | {target}
+            objects = {oid: s.lookup(oid) for oid in ids}
+            evs = (s.events(target) or [])[before:] if o.get("status") == "ok" else []
+            self.outbox = [dict(e.payload) for e in evs if e.kind == "outbox" and e.type == "HandoffRequested"]
         finally:
             s.close()
         if self.attached is not None:
@@ -180,7 +187,7 @@ class Joint:
                                         f"{role} {name} {oid}")
                     if o.get("status") == "ok":
                         out.append(({"actor": f"{role} {actor.id}", "action": name, "target": oid,
-                                     "from": data.get(tr.field), "outcome": "ok"},
+                                     "from": data.get(tr.field), "outcome": "ok", "handoffs": self.outbox},
                                     replace(st, objects=_freeze(after))))
         for op_name, op in sorted(d.operations.items()):
             run = st.run(op_name)
@@ -201,7 +208,7 @@ class Joint:
             rest = tuple(x for x in st.pending if x != (rid, oid))
             o, after = self._do(st, SYSTEM, r.do, oid, {}, f"reaction:{rid}:{oid}", f"reaction {rid} {oid}")
             nxt = replace(st, pending=rest, objects=_freeze(after) if o.get("status") == "ok" else st.objects)
-            out.append(({"actor": "system", "action": r.do, "target": oid, "reaction": rid,
+            out.append(({"actor": "system", "action": r.do, "target": oid, "reaction": rid, "handoffs": self.outbox,
                          "outcome": "delivered" if o.get("status") == "ok" else o.get("code") or o.get("status")}, nxt))
         for tid, t in sorted(d.timers.items()):                 # a due timer, once per entry
             for oid, (obj, data) in sorted(objects.items()):
@@ -210,7 +217,7 @@ class Joint:
                 o, after = self._do(st, SYSTEM, t.do, oid, {}, f"timer:{tid}:{oid}", f"timer {tid} {oid}")
                 fired = tuple(sorted({*st.fired, (tid, oid)}))
                 nxt = replace(st, fired=fired, objects=_freeze(after) if o.get("status") == "ok" else st.objects)
-                out.append(({"actor": "system", "action": t.do, "target": oid, "timer": tid,
+                out.append(({"actor": "system", "action": t.do, "target": oid, "timer": tid, "handoffs": self.outbox,
                              "outcome": "fired" if o.get("status") == "ok" else o.get("code") or o.get("status")}, nxt))
         return out
 
@@ -254,6 +261,7 @@ class Joint:
         out = []
         o, after = self._do(st, SYSTEM, step.do, target, sparams, f"op:{op_name}:{k}", f"{op_name} step {k + 1}")
         if o.get("status") == "ok":
+            base["handoffs"] = self.outbox
             done = Run("done", k + 1, 0, run.params) if last else Run("running", k + 1, 0, run.params)
             out.append(({**base, "outcome": WRITTEN}, replace(self._with_run(st, op_name, done), objects=_freeze(after))))
             if not last:

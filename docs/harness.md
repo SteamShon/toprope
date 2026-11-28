@@ -253,3 +253,35 @@ with `uv build` and install that. Fetch TLC with `tools/fetch_tlc.sh OUT.jar`. I
 `TLC_VERSION` and `TLC_SHA256`, takes the pinned jar from this repository's release, and accepts
 only that hash.
 
+## Handoffs explored across a composition (ADR-0061 §3)
+
+```text
+toprope-harness --composition examples/shop-shipping/shop-shipping.composition.yaml --explore-handoffs
+```
+
+After each member's own harness, the members are explored **together**, breadth-first:
+- **The state** holds every member's joint state (objects, runs, queued reactions) and the
+  handoffs written and not yet delivered.
+- **Members' moves** are each member's own: actions, operations, reactions, timers.
+- **A handoff** that a member's command writes to the outbox is queued, if the composition wires
+  it. Delivering it is a move of its own: the receiver's command, as `system` with id
+  `handoff:<sender>.<handoff>`, keyed by the handoff's id. Any queued handoff may go next, so one
+  can arrive late, and two in either order. A second delivery of the same one is not a move: its
+  key returns the stored outcome.
+
+**The findings**, each with a shortest flow and told in domain words:
+- a member's invariant broken;
+- `handoff-refused`: the receiver refused a handoff whose sender's command was admitted, so work
+  was asked for and not done.
+
+In `shop-shipping`, the shop places an order and then cancels it, and the cancel's handoff
+reaches shipping before the request it cancels. The exit status is 1 on a finding.
+
+It is opt-in, because a composition's states are the product of its members'. The report's
+`(handoffs)` entry gives the depth, the states and whether the bound was reached. TLC does not
+model compositions yet.
+
+A domain where an action names `system` (an operation's worker, a timer, a reaction, a handoff's
+receiver) has the `system` actor in its harness world. So the cells `system` takes are tested at
+every level.
+
