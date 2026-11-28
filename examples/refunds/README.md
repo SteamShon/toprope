@@ -38,7 +38,7 @@ print(r.impact["summary"]); print(r.summary())'
 ```
 
 ```
-changes 1 precondition(s); affects 4 cell test(s), 1 precondition test(s), exploration; replays past refund_order
+changes 1 precondition(s); affects 2 boundary test(s), 4 cell test(s), 1 precondition test(s), exploration; replays past refund_order
 passes; 0 error(s), 0 warning(s)
 ```
 
