@@ -1,0 +1,42 @@
+name: tlc-mirror
+
+# Keep the TLC jar the tla workflow pins as an asset of this repository (tools/fetch_tlc.sh).
+# Upstream republishes a pre-release under the same tag, so its jar can change under a pinned
+# hash. Run this by hand on develop after changing TLC_SHA256: it takes the pins from tla.yml,
+# downloads upstream's jar, and publishes it only if it has that hash.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  mirror:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Pins from the tla workflow
+        run: |
+          for k in TLC_VERSION TLC_SHA256; do
+            v=$(sed -n "s/^  $k: \(\S*\)$/\1/p" .github/workflows/tla.yml)
+            if [ -z "$v" ]; then echo "no $k in tla.yml; fix: keep it under env: there"; exit 1; fi
+            echo "$k=$v" >> "$GITHUB_ENV"
+          done
+      - name: Upstream's jar, with the pinned hash
+        env:
+          TLC_UPSTREAM_ONLY: "1"
+        run: tools/fetch_tlc.sh "$RUNNER_TEMP/tla2tools.jar"
+      - name: Publish it as tlc-<version>-<sha256 prefix>
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="tlc-$TLC_VERSION-${TLC_SHA256:0:8}"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "$tag exists; checking its jar"
+            gh release download "$tag" -p tla2tools.jar -D "$RUNNER_TEMP/check"
+            echo "$TLC_SHA256  $RUNNER_TEMP/check/tla2tools.jar" | sha256sum -c -
+            exit 0
+          fi
+          gh release create "$tag" "$RUNNER_TEMP/tla2tools.jar" --target "$GITHUB_SHA" --latest=false \
+            --title "TLC $TLC_VERSION (sha256 ${TLC_SHA256:0:8}), for CI" \
+            --notes "Copy of tlaplus/tlaplus $TLC_VERSION tla2tools.jar, sha256 $TLC_SHA256. Read by tools/fetch_tlc.sh; not a Toprope release."
