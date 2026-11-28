@@ -35,7 +35,7 @@ def agent_grant(action: str) -> Grant:
 @dataclass
 class Case:
     id: str
-    kind: str                         # cell | precondition | create | rule-agent
+    kind: str                         # cell | precondition | boundary | create | rule-agent
     obj: str
     state: str | None
     action: str
@@ -154,6 +154,7 @@ class Planner:
                 out += self._rule_agent_cases(name, a)
                 out += self._param_cases(name, a)
                 out += self._precondition_cases(name, a)
+                out += self._boundary_cases(name, a)
         return out
 
     def _cell_cases(self, name: str, a: Action) -> list[Case]:
@@ -302,6 +303,63 @@ class Planner:
                 "boolean": [True, False], "datetime": list(DATES),
                 "string": list(STRS) + sorted({x.id for x in self.w.actors.values()})}[spec.type or "string"]
 
+    def _boundary_cases(self, name: str, a: Action) -> list[Case]:
+        """At a precondition's number threshold, the value that just passes and the one that just
+        fails (ADR-0061 §1): for `target.x <= 7`, x = 7 and x = 8. Only a comparison of one target
+        property or param with a number literal has one threshold. Each starts from an instance
+        where the cell admits the action and the other preconditions hold, changes only that value
+        and keeps every invariant; with none, nothing is added (the precondition case remains)."""
+        out = []
+        obj = a.object_type
+        props = self.d.objects[obj].properties
+        for pre in a.preconditions:
+            found = _threshold(pre.check)
+            if found is None:
+                continue
+            root, attr, op, c = found
+            spec = props.get(attr) if root == "target" else a.params.get(attr)
+            if spec is None or spec.type not in ("integer", "number") or getattr(spec, "many", False) \
+                    or getattr(spec, "ref", None):
+                continue
+            passing, failing = _sides(op, c)
+            for value, side in ((passing, "passes"), (failing, "fails")):
+                if spec.type == "integer" and value != int(value):
+                    continue
+                v = int(value) if spec.type == "integer" else float(value)
+                case = self._at(name, a, pre, root, attr, v)
+                if case is not None:
+                    state, role, inst, params, expect = case
+                    out.append(Case(f"boundary:{name}.{pre.id}@{v}", "boundary", obj, state, name, role, inst,
+                                    params, expect))
+        return out
+
+    def _at(self, name: str, a: Action, pre: Any, root: str, attr: str, v: Any):
+        obj = a.object_type
+        others = [p for p in a.preconditions if p is not pre]
+        for state in self.d.transitions[obj].matrix:
+            for role in self.w.actors:
+                cell = cell_expectation(self.d, obj, state, name, role, raw_cell(self.d, obj, state, name, role))
+                if cell["status"] != "ok":
+                    continue
+                for inst in self.w.in_state(obj, state):
+                    params = self.params(a)
+                    data = inst.data
+                    if root == "target":
+                        data = {**inst.data, attr: v}
+                    else:
+                        params = {**params, attr: v}
+                    cand = Instance(inst.obj, inst.id, data, inst.path)
+                    if not self.actor_ok(name, a, role, cand) or self.interp.violated_invariants(obj, data, self.lookup):
+                        continue
+                    failing = self.first_failing(a, data, role, params)
+                    if failing is not None and failing != pre.id:
+                        continue                  # another precondition decides it: not this boundary
+                    if any(self.first_failing(_only(a, p), data, role, params) for p in others):
+                        continue
+                    expect = cell if failing is None else {"status": "denied", "code": pre.id}
+                    return state, role, cand, params, expect
+        return None
+
     def _create_cases(self, name: str, a: Action) -> list[Case]:
         out = []
         obj = a.creates
@@ -316,6 +374,43 @@ class Planner:
                 expect = {"status": "ok", "to": tr.initial if tr else None}
             out.append(Case(cid, "create", obj, None, name, role, None, self.params(a), expect))
         return out
+
+
+_OPS = {"<=", "<", ">=", ">", "=="}
+_FLIP = {"<=": ">=", "<": ">", ">=": "<=", ">": "<", "==": "=="}
+
+
+def _threshold(check: str):
+    """(root, attr, op, number) for `target.x OP n` or `params.x OP n` (either way round)."""
+    from ..expr.ast import Compare, Literal, Neg, Path
+    try:
+        n = parse(check)
+    except Exception:
+        return None
+    if not isinstance(n, Compare) or n.op not in _OPS:
+        return None
+    def num(x):
+        if isinstance(x, Literal) and isinstance(x.value, (int, float)) and not isinstance(x.value, bool):
+            return x.value
+        if isinstance(x, Neg) and isinstance(x.operand, Literal) and isinstance(x.operand.value, (int, float)):
+            return -x.operand.value
+        return None
+    def path(x):
+        return (x.root, x.attrs[0]) if isinstance(x, Path) and x.root in ("target", "params") and len(x.attrs) == 1 else None
+    if path(n.left) and num(n.right) is not None:
+        return (*path(n.left), n.op, num(n.right))
+    if path(n.right) and num(n.left) is not None:
+        return (*path(n.right), _FLIP[n.op], num(n.left))
+    return None
+
+
+def _sides(op: str, c: float) -> tuple[float, float]:
+    """(the value that just passes, the one that just fails), a step of 1 apart."""
+    return {"<=": (c, c + 1), "<": (c - 1, c), ">=": (c, c - 1), ">": (c + 1, c), "==": (c, c + 1)}[op]
+
+
+def _only(a: Action, pre: Any) -> Action:
+    return a.model_copy(update={"preconditions": [pre]})
 
 
 def matches(expect: dict[str, Any], obs: dict[str, Any], d: Domain, obj: str) -> bool:

@@ -401,6 +401,7 @@ class Harness:
             "preconditions": {"cases": sum(c.kind == "precondition" and not c.gap for c in cases),
                               "gaps": [c.id for c in cases if c.kind == "precondition" and c.gap]},
             "creates": sum(c.kind == "create" for c in cases),
+            "boundaries": sum(c.kind == "boundary" for c in cases),     # ADR-0061 §1
             "invariants": {"total": sum(i.scope == "aggregate" for i in self.d.invariants),
                            "exercised": len(self._exercised)},
             "flows": {"total": len(self.d.scenarios), "passed": flows},
