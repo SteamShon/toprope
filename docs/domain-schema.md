@@ -417,7 +417,7 @@ preconditions:
 - Linked objects and referrers are read as they are at that moment, with no isolation (ADR-0015).
 - `subset(A, B)` and `same(A, B)` compare lists of strings or numbers.
 - `hours_since(T)` and `minutes_since(T)` are fractional, like `days_since(T)`.
-- TLC leaves these out, and the export names them (ADR-0043).
+- TLC leaves these out, and the export names them (ADR-0043). In the joint model (ADR-0060 §3) it models `referrers()` and the quantifiers.
 
 ## Operations (ADR-0060)
 

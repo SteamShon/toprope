@@ -119,6 +119,25 @@ TLC's model starts from one fixture at a time, or from the empty world. No model
 checking each alone reaches the same states in a sum instead of a product. Modeling links ends
 this.
 
+### The joint model (ADR-0060 §3)
+
+A declaration with operations or cross invariants is exported **jointly**:
+- One state holds every fixture, and a link reads the live object.
+- `runs` holds each operation's run. `lag` is there when a cross invariant has `within`.
+- Each action's gate is `Can_<action>_<role>(i, params)`, and its effect is
+  `Do_<action>_<role>`. A step takes `Do_`. An operation's step uses both, so the gate an
+  operation meets is the one a command meets.
+- `system` takes no step on its own.
+- A cross invariant is `Settled => ...`, and `within` uses the `lag` counter.
+- `referrers()` and the quantifiers are modeled here. In an independent model they are still left
+  out.
+
+An operation's moves name themselves in `last` (`<<"op", name, "start" | "step" | "resume", ...>>`).
+The replay takes them with the explorer's own moves, so TLC's trace and the explorer's flow are
+compared move by move. `examples/two-stores` and `tests/tla/two-stores.within-1` are seeded breaks
+in the `tla` job. TLC and the explorer both find each as a shortest flow, and the replay judges it
+reproduced.
+
 ### What each one catches
 The harness builds a small world: from the fixtures, one grown instance per (object, state). Its
 cell and param tests take **one step** from those instances, and exploration samples short

@@ -443,8 +443,8 @@ between steps, and an implementation that already exists, checked against its de
 |---|---|---|
 | ADR-0060: cross invariants checked not enforced, operations, the joint model, observers, attaching, CI report | ✅ | |
 | Attach an implementation (`--surface`, `PureSurface`, mutants that wrap it); `--ci` writes one JSON report (cells, exploration, mutants, TLC with its replay); pinned install documented; a test runs it with sockets closed | ✅ | #281 |
-| Operations (`operations:`, `Execution.run_operation`, steps taken by `system`) and cross invariants checked, not guarded (`within`); a joint, breadth-first exploration with parity per move on an attached level; the `two-stores` example | ✅ | |
-| The joint model in the TLA+ export and replay; the example as a seeded break in the `tla` job | ⬜ | |
+| Operations (`operations:`, `Execution.run_operation`, steps taken by `system`) and cross invariants checked, not guarded (`within`); a joint, breadth-first exploration with parity per move on an attached level; the `two-stores` example | ✅ | #282 |
+| The joint model in the TLA+ export (every object in one state, `runs`, `lag`, `Can_`/`Do_` gates, `referrers()` and the quantifiers) and its replay with the explorer's moves; `two-stores` and its `within: 1` variant as seeded breaks in the `tla` job, found by TLC as the same shortest flows and reproduced | ✅ | |
 | Reactions and timers as moves; `within: N` | ⬜ | |
 
 ## M0b, M2 to M5
