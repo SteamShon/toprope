@@ -22,13 +22,19 @@ gated call on that object is refused until a person decides:
     toprope-proxy --sync --domain shop.domain.yaml --binding binding.yaml --store sqlite:shop.db
     TOPROPE_TOKEN=t-dana toprope-proxy --resolve-drift O-3 --keep server --domain shop.domain.yaml \
         --binding binding.yaml --store sqlite:shop.db --identity static:tokens.yaml
+    TOPROPE_TOKEN=t-dana toprope-proxy --confirm-binding --domain shop.domain.yaml \
+        --binding binding.yaml --identity static:tokens.yaml
 
 A call that got no answer is recorded as unknown, and calls on its object are held until it is
 found out: `--resolve` reads each one back with its tool's `read_back: {tool, done}`, and a person
 decides one that cannot be read back with `--resolve-unknown <effect> --happened yes|no`.
 
-    TOPROPE_TOKEN=t-dana toprope-proxy --confirm-binding --domain shop.domain.yaml \
-        --binding binding.yaml --identity static:tokens.yaml
+`--tick-every SECONDS` fires due timers while serving, in the proxy's process: a timer's action
+may call an upstream tool, and its reply records what was measured. A tool bound to an action only
+`system` takes is called that way, and is not offered to the agent:
+
+    TOPROPE_TOKEN=t-sam toprope-proxy --domain shop.domain.yaml --binding binding.yaml \\
+        --identity static:tokens.yaml --store sqlite:shop.db --tick-every 300
 """
 from __future__ import annotations
 
@@ -55,6 +61,8 @@ def build_parser() -> argparse.ArgumentParser:
                     "then record that you confirmed it as it is (who, when, its hash)")
     ap.add_argument("--sync", action="store_true", help="read the objects the binding's `sync` tools list, record "
                     "what changed and what drifted, print the report, and exit (ADR-0062)")
+    ap.add_argument("--tick-every", type=float, metavar="SECONDS", help="while serving, fire due timers every "
+                    "SECONDS, in this process, so a timer's action can call the upstream tools (ADR-0062 §4)")
     ap.add_argument("--resolve-drift", metavar="OBJECT", help="as a person: decide an object's drift, with --keep")
     ap.add_argument("--keep", choices=["gate", "server"], help="with --resolve-drift: whose stage to keep")
     ap.add_argument("--resolve", action="store_true", help="read back every call that got no answer, with its tool's "
@@ -173,6 +181,7 @@ def main(argv: list[str] | None = None) -> None:
     from . import (
         Binding,
         StoreLock,
+        Ticker,
         Upstream,
         UpstreamServices,
         build_proxy,
@@ -221,9 +230,18 @@ def main(argv: list[str] | None = None) -> None:
     ex = Execution(domain, open_store(a.store), identity, services=UpstreamServices(upstream))
     if not a.no_seed:
         ex.seed_world()
+    ticker = None
     try:
-        build_proxy(ex, binding, upstream, lambda: token, audit=a.audit, lock=lock).run("stdio")
+        server = build_proxy(ex, binding, upstream, lambda: token, audit=a.audit, lock=lock)
+        if a.tick_every is not None:
+            try:
+                ticker = Ticker(ex, a.tick_every, lock=lock, audit=a.audit).start()
+            except ValueError as e:
+                raise SystemExit(f"error: {e}") from None
+        server.run("stdio")
     finally:
+        if ticker is not None:
+            ticker.stop()
         upstream.close()
 
 

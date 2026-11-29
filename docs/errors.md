@@ -491,6 +491,7 @@ to do about it. `{…}` is filled in when the error is raised.
 | Error | Fix |
 |---|---|
 | --keep {…} | keep `gate` (the gate's stage) or `server` (the server's) |
+| --tick-every must be a number of seconds above 0, not {…} | give how often to tick, e.g. `--tick-every 300` |
 | Refused by the declaration ({…}): {…} | if the declaration is wrong, a person changes it |
 | Refused: an earlier call on {…} got no answer, so it may have happened ({…}) | find out first: `toprope-proxy --resolve` reads it back, or a person decides with `--resolve-unknown {…} --happened yes\|no` |
 | Refused: {…} drifted, its stage is {…} here and {…} on the server | a person decides with `toprope-proxy --resolve-drift {…} --keep gate\|server` |

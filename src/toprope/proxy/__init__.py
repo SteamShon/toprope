@@ -594,6 +594,65 @@ def resolve_drift(ex: Any, oid: str, keep: str, caller: Any) -> dict[str, Any]:
     return {"id": oid, "keep": keep, "stage": d["server"] if keep == "server" else d["gate"]}
 
 
+def offered_to_agents(d: Any, tb: ToolBinding) -> bool:
+    """Whether the agent is offered a bound tool. A tool bound to an action only `system` takes is
+    not: no agent could take it, and the proxy's own tick calls it (ADR-0062 §4)."""
+    a = None if tb.read else d.actions.get(tb.action)
+    return a is None or set(a.actor) != {"system"}
+
+
+def audit_line(audit: str | Path | None, entry: dict[str, Any]) -> None:
+    if audit:
+        with open(audit, "a") as f:
+            f.write(json.dumps({"at": datetime.now(UTC).isoformat(), **entry}, default=str) + "\n")
+
+
+class Ticker:
+    """`toprope-proxy --tick-every SECONDS` (ADR-0062 §4): `Execution.tick()` in the proxy
+    process, so a timer's action can call the upstream tools only this process reaches. Each tick
+    holds the gate's lock, as a gated call does, and is written to the audit log. It ticks once at
+    start, then every `every` seconds, until stopped."""
+
+    def __init__(self, ex: Any, every: float, *, lock: Any = None, audit: str | Path | None = None):
+        if not every > 0:
+            raise ValueError(fixed(f"--tick-every must be a number of seconds above 0, not {every}",
+                                   "give how often to tick, e.g. `--tick-every 300`"))
+        self.ex, self.every, self.audit = ex, float(every), audit
+        self.lock = lock or threading.Lock()
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def once(self) -> list[dict[str, Any]]:
+        with self.lock:
+            report = self.ex.tick()
+            last = getattr(self.ex.services, "last", None)
+            if isinstance(last, dict):
+                last.clear()                  # answers no agent waits for: a gated call takes its own under the lock
+        for r in report:
+            audit_line(self.audit, {"tick": r["timer"], "caller": "system", "action": r["action"],
+                                    "object": r["object"], "status": r["status"], "code": r["code"]})
+        return report
+
+    def _loop(self) -> None:
+        while True:
+            try:
+                self.once()
+            except Exception as e:                       # noqa: BLE001 - the next tick tries again
+                audit_line(self.audit, {"tick": None, "error": f"{type(e).__name__}: {e}"})
+            if self._stop.wait(self.every):
+                return
+
+    def start(self) -> Ticker:
+        self._thread = threading.Thread(target=self._loop, name="toprope-proxy-tick", daemon=True)
+        self._thread.start()
+        return self
+
+    def stop(self) -> None:
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=60)
+
+
 def build_proxy(ex: Any, binding: Binding, upstream: Upstream, credentials: Any, *,
                 audit: str | Path | None = None, lock: Any = None, **server_kwargs: Any) -> Any:
     """The MCP server an agent connects to. `ex` runs with `UpstreamServices` over `upstream`.
@@ -613,9 +672,7 @@ def build_proxy(ex: Any, binding: Binding, upstream: Upstream, credentials: Any,
     gate = lock or threading.Lock()  # one gated call at a time: the next sees what the last one did
 
     def log(entry: dict[str, Any]) -> None:
-        if audit:
-            with open(audit, "a") as f:
-                f.write(json.dumps({"at": datetime.now(UTC).isoformat(), **entry}) + "\n")
+        audit_line(audit, entry)
 
     def load(name: str, tb: ToolBinding, target: str, who: str) -> None:
         """Read the object from the server before every gated call, so the gate decides on what
@@ -741,7 +798,8 @@ def build_proxy(ex: Any, binding: Binding, upstream: Upstream, credentials: Any,
                      instructions=(f"The tools of an existing server, under the Toprope declaration '{ex.d.domain}' "
                                    f"v{ex.d.version}: each call is checked against its rules before it is sent, "
                                    "and recorded."),
-                     tools=[make(n, tb) for n, tb in binding.tools.items() if n in offered], **server_kwargs)
+                     tools=[make(n, tb) for n, tb in binding.tools.items()
+                            if n in offered and offered_to_agents(ex.d, tb)], **server_kwargs)
 
 
 # -- unknown outcomes (ADR-0062 §3) -----------------------------------------------------------------
