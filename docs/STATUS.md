@@ -447,13 +447,18 @@ between steps, and an implementation that already exists, checked against its de
 | The joint model in the TLA+ export (every object in one state, `runs`, `lag`, `Can_`/`Do_` gates, `referrers()` and the quantifiers) and its replay with the explorer's moves; `two-stores` and its `within: 1` variant as seeded breaks in the `tla` job, found by TLC as the same shortest flows and reproduced | ✅ | #283 |
 | Reactions queued and delivered as their own moves (late, in any order; a second delivery is a no-op by its key), timers firing once per entry, in the joint exploration; `within: N` in the explorer and TLC (#283); TLC names reactions and timers as left out | ✅ | |
 
-Left in this umbrella's scope, named so they are not taken as done:
-- TLC does not model reactions and timers yet: the joint export names them as left out, and only
-  the explorer delivers them.
-- Handoffs between domains (a composition): their delivery order, delay and duplication are not
-  explored (ADR-0060 §4, later work).
-- The harness has no boundary value at a precondition's threshold. An attached refunds
-  implementation that is off by one at 7 days passes (#281).
+What this umbrella left is taken up by ADR-0061 (below).
+
+## Boundaries, reactions in TLC, handoffs explored (umbrella `umbrella/joint-followups`, ADR-0061, link: ①)
+
+The three items ADR-0060 left.
+
+| Item | Status | PR |
+|---|---|---|
+| ADR-0061: boundary values, reactions and timers in TLC, handoffs explored across a composition | ✅ | |
+| Boundary cases at a precondition's number threshold (the value that just passes, the one that just fails; counted as `boundaries`); the refunds implementation off by one at 7 days now fails | ✅ | #286 |
+| Reactions and timers in the joint TLA+ export (`pending`, `fired`, `Trig`, `Rearm`, `Deliver_`, `Fire_`; actions on objects with no matrix) and replay; `late-view`, two views and timer variants as seeded breaks, found by TLC as the explorer's shortest flows; `within: 1` checked by both | ✅ | #287 |
+| `--explore-handoffs`: a composition's members explored together, handoffs late and in any order, `handoff-refused` and members' invariants as findings, told in domain words; the `system` actor in a harness world where an action names it; the `shop-shipping` example | ✅ | |
 
 ## M0b, M2 to M5
 

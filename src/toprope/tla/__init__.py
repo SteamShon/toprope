@@ -187,13 +187,16 @@ class Expr:
     """Translate a check expression for one action (or invariant) on one object type."""
 
     def __init__(self, d: Domain, obj: str, actor: str, params: dict[str, str], joint: bool = False,
-                 bound: dict[str, str] | None = None):
+                 bound: dict[str, str] | None = None, objvar: str = "obj", old: str | None = None):
         self.d, self.obj, self.actor, self.params = d, obj, actor, params
         self.links = {n for n, l in d.links.items() if l.from_ == obj}
         # The joint model (ADR-0060 §3) holds every object in `obj`: a link reads the live object,
         # and referrers() and the quantifiers can be modeled.
         self.joint = joint
         self.bound = dict(bound or {})
+        # The function of objects a link or referrers() reads (`obj`, or an operator's argument),
+        # and, in a reaction's `when`, the record `old` names (ADR-0061 §2).
+        self.objvar, self.old = objvar, old
 
     def __call__(self, src: str) -> str:
         return self.node(parse(src))
@@ -230,7 +233,8 @@ class Expr:
                 if b is None or len(args) != 3:
                     raise Unsupported(f"the quantifier {name}() without a bare name")
                 var = f"q_{ident(b)}_{len(self.bound)}"
-                sub = Expr(self.d, self.obj, self.actor, self.params, self.joint, {**self.bound, b: var})
+                sub = Expr(self.d, self.obj, self.actor, self.params, self.joint, {**self.bound, b: var},
+                           self.objvar, self.old)
                 op = {"all": "OpAll", "any": "OpAny", "count": "OpCountP"}[name]
                 return f"{op}({self.node(args[0])}, LAMBDA {var} : {sub.node(args[2])})"
             case Call("referrers", [Literal(link)]) if self.joint and isinstance(link, str) and link in self.d.links:
@@ -238,12 +242,21 @@ class Expr:
                 if not any(src in fx for fx in self.d.world.fixtures) and \
                         not any(a.creates == src for a in self.d.actions.values()):
                     raise Unsupported(f"referrers('{link}'), with no {src} in the model")
-                return f"Refs(obj, Seq_{ident(self.d.links[link].from_)}, {tla_str(link)}, Get(o, \"id\"))"
+                return f"Refs({self.objvar}, Seq_{ident(self.d.links[link].from_)}, {tla_str(link)}, Get(o, \"id\"))"
             case Call(name, _):
                 raise Unsupported(f"the function {name}()")
         raise Unsupported(f"the expression {n!r}")
 
     def path(self, root: str, attrs: tuple[str, ...]) -> str:
+        if root == "new" and self.old is not None:
+            root = "target"                             # a reaction's `when`: `new` is the changed object
+        if root == "old" and self.old is not None:
+            if attrs and attrs[0] in self.links:
+                raise Unsupported(f"the path old.{'.'.join(attrs)} (a link of the state before)")
+            out = f"R({self.old})"
+            for a in attrs:
+                out = f"Attr({out}, {tla_str(a)})"
+            return out
         if root in self.bound:                          # an item a quantifier binds: a linked object
             if len(attrs) > 1 and any(a in self.d.links for a in attrs[:-1]):
                 raise Unsupported(f"the path {root}.{'.'.join(attrs)} (a link of a bound item)")
@@ -280,7 +293,7 @@ class Expr:
         link must be one no action sets (the instances stay independent, ADR-0043)."""
         lk = self.d.links[attrs[0]]
         many = lk.cardinality in ("one-to-many", "many-to-many")
-        src = "obj" if self.joint else f"Fix_{ident(lk.to)}"
+        src = self.objvar if self.joint else f"Fix_{ident(lk.to)}"
         out = f"Link{'Many' if many else 'One'}({src}, Get(o, {tla_str(attrs[0])}))"
         if len(attrs) > 1:
             if many:
@@ -364,7 +377,9 @@ def export(d: Domain, name: str | None = None, bound: int = BOUND) -> Export:
     ids_of = {obj: [i for i, _ in instances.get(obj, [])] + ([fresh[obj]] if obj in fresh else []) for obj in modeled}
     lag_keys = [(inv.id, i) for inv in d.invariants if inv.scope == "cross" and (inv.within or 0) > 0
                 for i in ids_of.get(inv.on, [])]
-    names = ["obj", "last"] + (["runs"] if d.operations else []) + (["lag"] if lag_keys else [])
+    sysmoves = joint and bool(d.reactions or d.timers)      # reactions queued, timers fired (ADR-0061 §2)
+    names = ["obj", "last"] + (["runs"] if d.operations else []) + (["lag"] if lag_keys else []) + \
+        (["pending", "fired"] if sysmoves else [])
     lines = [f"---- MODULE {mod} ----", "EXTENDS Integers, Sequences, FiniteSets, TLC",
              f"VARIABLES {', '.join(names)}", f"vars == <<{', '.join(names)}>>", *_time_tables(d), PRELUDE]
     for obj in modeled:
@@ -402,11 +417,17 @@ def export(d: Domain, name: str | None = None, bound: int = BOUND) -> Export:
         lines.append("Settled == TRUE")
     if lag_keys:
         extra_init.append(f"lag = [k \\in {{{', '.join(tla_str(f'{a}:{b}') for a, b in lag_keys)}}} |-> 0]")
+    reactions, timers = {}, {}
+    if sysmoves:
+        extra_init += ["pending = {}", "fired = {}"]
+        reactions, timers = _queued(d, modeled, lines, out.left_out)
     lines.append(f"Init == /\\ \\/ {init}\n        /\\ last = <<\"init\">>" +
                  "".join(f"\n        /\\ {x}" for x in extra_init))
     # Every step keeps the runs it does not move, and counts the settled states that broke a
     # cross invariant with `within`, in the state it leaves.
-    keep = (["UNCHANGED runs"] if d.operations else []) + (["lag' = NextLag"] if lag_keys else [])
+    post = (["lag' = NextLag"] if lag_keys else []) + \
+        (["pending' = pending \\cup Trig(obj, obj')", "fired' = Rearm(obj', fired)"] if sysmoves else [])
+    keep = (["UNCHANGED runs"] if d.operations else []) + post
 
     # Invariants first: a step reads NextLag, which reads them (TLA+ defines before use).
     invs = []
@@ -453,7 +474,7 @@ def export(d: Domain, name: str | None = None, bound: int = BOUND) -> Export:
             lines += [s for _, s in steps]
             out.steps += [op for op, _ in steps if op]
             continue
-        if tr is None:
+        if tr is None and not joint:
             out.left_out[name_] = f"{obj} has no matrix"
             continue
         if obj not in instances and obj not in fresh:
@@ -470,14 +491,19 @@ def export(d: Domain, name: str | None = None, bound: int = BOUND) -> Export:
         lines += [s for _, s in steps]
         out.steps += [op for op, _ in steps if op]
 
-    if joint:       # the explorer delivers them as their own moves (ADR-0060 §4); TLC does not yet
-        for rid in sorted(d.reactions):
-            out.left_out[f"reaction {rid}"] = "delivered late as its own move by the explorer, not by TLC yet"
-        for tid in sorted(d.timers):
-            out.left_out[f"timer {tid}"] = "fired as its own move by the explorer, not by TLC yet"
+    if sysmoves:
+        for kind, items in (("reaction", reactions), ("timer", timers)):
+            for xid, x in sorted(items.items()):
+                try:
+                    steps = _system_move(d, kind, xid, x, lines, keep)
+                except Unsupported as e:
+                    out.left_out[f"{kind} {xid}"] = f"it uses {e}"
+                    continue
+                lines += [s for _, s in steps]
+                out.steps += [o for o, _ in steps]
     for op_name, op in sorted(d.operations.items()):
         try:
-            steps = _operation(d, op_name, op, actors, ids, lines, lag_keys)
+            steps = _operation(d, op_name, op, actors, ids, lines, post)
         except Unsupported as e:
             out.left_out[f"operation {op_name}"] = f"it uses {e}"
             continue
@@ -525,7 +551,11 @@ def _action(d: Domain, name: str, a: Any, tr: Any, actors: dict[str, Any], ids: 
             who = " \\/ ".join(f"Pass({ex(r.where)})" for r in rules)
         moves = []
         from ..decl.rules import meets
-        for state, cells in tr.matrix.items():
+        if tr is None:              # no matrix (joint model only): the action leaves the state as it is
+            if covering(d, name, None):
+                raise Unsupported("an outcome rule on an object with no matrix")
+            moves.append('<<"-", "-">>')
+        for state, cells in (tr.matrix.items() if tr is not None else ()):
             to = _resolve(cells.get(name, "undecided"), actor.roles)
             if to is not None and all(meets(r, actor.kind, actor.roles) for _, r in covering(d, name, state)):
                 moves.append(f"<<{tla_str(state)}, {tla_str(to)}>>")   # an outcome rule removes the move (ADR-0048)
@@ -533,7 +563,7 @@ def _action(d: Domain, name: str, a: Any, tr: Any, actors: dict[str, Any], ids: 
             continue
         pre = [f"Pass({ex(p.check)})" for p in a.preconditions]
         for rid, rule in sorted(d.rules.items()):       # a `check` rule guards the moves it covers
-            if isinstance(rule.requires, RuleCheck):
+            if isinstance(rule.requires, RuleCheck) and tr is not None:
                 held = sorted(st for st in tr.matrix if any(r == rid for r, _ in covering(d, name, st)))
                 if held:
                     pre.append(f"(mv[1] \\notin {{{', '.join(tla_str(st) for st in held)}}} \\/ "
@@ -548,8 +578,8 @@ def _action(d: Domain, name: str, a: Any, tr: Any, actors: dict[str, Any], ids: 
         op = ident("Step", name, role)
         args = ", ".join(f"{pvars[p]} \\in {{{', '.join(value(v) for v in cands[p])}}}" for p in required)
         params_rec = "<<" + ", ".join(f"<<{tla_str(p)}, {pvars[p]}>>" for p in required) + ">>"
-        sf = tla_str(tr.field)
-        guard = [f"Get(o, {sf}) = S(mv[1])", who, *pre, *[f"Tag({v}) # \"e\"" for v in sets.values()]]
+        sf = tla_str(tr.field) if tr is not None else None
+        guard = ([f"Get(o, {sf}) = S(mv[1])"] if sf else []) + [who, *pre, *[f"Tag({v}) # \"e\"" for v in sets.values()]]
         sig = "(" + ", ".join(["i", *(pvars[p] for p in required)]) + ")"
         gate = (f"i \\in DOMAIN obj /\\ \\E mv \\in {{{', '.join(moves)}}} :\n    LET o == obj[i] IN\n    /\\ " +
                 "\n    /\\ ".join(guard))
@@ -635,7 +665,7 @@ def _create(d: Domain, name: str, a: Any, actors: dict[str, Any], ids: list[str]
 
 
 def _operation(d: Domain, name: str, op: Any, actors: dict[str, Any], ids: list[str], defined: list[str],
-               lag_keys: list[tuple[str, str]]) -> list[tuple[str, str]]:
+               post: list[str]) -> list[tuple[str, str]]:
     """The moves of an operation's one run (ADR-0060 §3), as the explorer takes them: start it, by
     its first role, with each candidate of its params; take its next step, written, stopped after
     (not the last step), refused (the gate does not admit it), or failed (nothing written; tried
@@ -647,7 +677,7 @@ def _operation(d: Domain, name: str, op: Any, actors: dict[str, Any], ids: list[
         raise Unsupported(f"the role {role}, which no actor of the model has")
     if "system" not in actors:
         raise Unsupported("steps with no `system` actor in the model")
-    lagged = ["lag' = NextLag"] if lag_keys else []
+    lagged = list(post)            # the lag count, and the reactions and timers a step moves
     out = []
     required = {p: s for p, s in op.params.items() if not s.optional}
     pvars = {p: f"p_{ident(p)}" for p in required}
@@ -711,6 +741,93 @@ def _operation(d: Domain, name: str, op: Any, actors: dict[str, Any], ids: list[
                     f"    /\\ runs' = [runs EXCEPT ![{q}].status = \"running\"] /\\ UNCHANGED obj\n"
                     f"    /\\ last' = <<\"op\", {q}, \"resume\">>" + "".join(f"\n    /\\ {x}" for x in lagged)))
     return out
+
+
+def _queued(d: Domain, modeled: list[str], lines: list[str], left_out: dict[str, str]) -> tuple[dict, dict]:
+    """The definitions a step needs to queue reactions and re-arm timers (ADR-0061 §2):
+    `Trig(F0, F1)`, the reactions a change from F0 to F1 queues (its `when` false for the object
+    before and true after, read against F1, as the explorer reads it), and `Rearm(F, Fs)`, the fired
+    timers whose object is still in their state. A reaction or timer the model cannot hold is left
+    out and named; the rest are returned."""
+    lines.append("Empty == [x \\in {} |-> N]")
+    reactions, timers, trig = {}, {}, []
+    for rid, r in sorted(d.reactions.items()):
+        try:
+            if r.on not in modeled:
+                raise Unsupported(f"its object {r.on}, with none in the model")
+            q = ident(rid)
+            body = Expr(d, r.on, "N", {}, True, objvar="F", old="p")(r.when)
+            reach = _reach(d, r)
+        except Unsupported as e:
+            left_out[f"reaction {rid}"] = f"it uses {e}"
+            continue
+        lines.append(f"When_{q}(F, o, p) == Pass({body})")
+        lines.append(f"Reach_{q}(F, o) == {reach}")
+        lines.append(
+            f"Trig_{q}(F0, F1) == {{<<{tla_str(rid)}, x>> : x \\in UNION {{Reach_{q}(F1, F1[j]) : "
+            f"j \\in {{j \\in Ids_{ident(r.on)} \\cap DOMAIN F1 : (j \\notin DOMAIN F0 \\/ F0[j] # F1[j]) "
+            f"/\\ When_{q}(F1, F1[j], IF j \\in DOMAIN F0 THEN F0[j] ELSE Empty) "
+            f"/\\ ~(j \\in DOMAIN F0 /\\ When_{q}(F1, F0[j], F0[j]))}}}}}}")
+        trig.append(f"Trig_{q}(F0, F1)")
+        reactions[rid] = r
+    lines.append("Trig(F0, F1) == " + (" \\cup ".join(trig) if trig else "{}"))
+    armed = []
+    for tid, t in sorted(d.timers.items()):
+        tr = d.transitions.get(t.on)
+        if t.on not in modeled or tr is None:
+            left_out[f"timer {tid}"] = f"it uses its object {t.on}, with none in the model"
+            continue
+        armed.append(f"t = {tla_str(tid)} -> Get(r, {tla_str(tr.field)}) = S({tla_str(t.in_state)})")
+        timers[tid] = t
+    lines.append("Armed(t, r) == " + (("CASE " + " [] ".join(armed) + " [] OTHER -> FALSE") if armed else "FALSE"))
+    lines.append("Rearm(F, Fs) == {f \\in Fs : f[2] \\in DOMAIN F /\\ Armed(f[1], F[f[2]])}")
+    return reactions, timers
+
+
+def _reach(d: Domain, r: Any) -> str:
+    """The ids a reaction's `to` names, from the changed object `o`, as a TLA+ set."""
+    m = re.fullmatch(r"""referrers\(\s*['"]([A-Za-z_][A-Za-z0-9_]*)['"]\s*\)""", r.to.strip())
+    if m:
+        link = d.links.get(m.group(1))
+        if link is None or not (any(link.from_ in fx for fx in d.world.fixtures) or
+                                any(a.creates == link.from_ for a in d.actions.values())):
+            raise Unsupported(f"its `to`, {r.to}, with no {link.from_ if link else '?'} in the model")
+        return (f"{{x \\in Ids_{ident(link.from_)} \\cap DOMAIN F : "
+                f"Names(F[x], {tla_str(m.group(1))}, Get(o, \"id\"))}}")
+    link = r.to.strip()
+    return (f"LET v == Get(o, {tla_str(link)}) IN IF Tag(v) = \"s\" THEN {{v[2]}} "
+            f"ELSE IF Tag(v) = \"l\" THEN {{v[2][k][2] : k \\in {{k \\in 1..Len(v[2]) : Tag(v[2][k]) = \"s\"}}}} "
+            f"ELSE {{}}")
+
+
+def _system_move(d: Domain, kind: str, xid: str, x: Any, defined: list[str], keep: list[str]) -> list[tuple[str, str]]:
+    """`Deliver_<reaction>`: take a queued reaction's action on its object, as `system`, through
+    the gate, and drop it from `pending`; refused, it changes nothing else. `Fire_<timer>`: fire a
+    timer on an object in its state that has not fired for this entry (ADR-0061 §2)."""
+    do, can = ident("Do", x.do, "system"), ident("Can", x.do, "system")
+    if not any(line.startswith(do + "(") for line in defined):
+        raise Unsupported(f"its action {x.do}, which the model leaves out for `system`")
+    a = d.actions[x.do]
+    if any(not p.optional for p in a.params.values()):
+        raise Unsupported(f"its action {x.do}, which takes params")
+    rest = [k for k in keep if not k.startswith(("pending'", "fired'"))]
+    tail = "".join(f"\n    /\\ {k}" for k in rest)
+    q = tla_str(xid)
+    if kind == "reaction":
+        op = ident("Deliver", xid)
+        body = (f"{op} == \\E q \\in pending : q[1] = {q} /\\ LET i == q[2] IN\n"
+                f"    /\\ \\/ /\\ {do}(i) /\\ pending' = (pending \\ {{q}}) \\cup Trig(obj, obj') "
+                f"/\\ fired' = Rearm(obj', fired)\n          /\\ last' = <<\"reaction\", {q}, i, \"delivered\">>\n"
+                f"       \\/ /\\ ~{can}(i) /\\ pending' = pending \\ {{q}} /\\ UNCHANGED <<obj, fired>>\n"
+                f"          /\\ last' = <<\"reaction\", {q}, i, \"refused\">>" + tail)
+    else:
+        op = ident("Fire", xid)
+        body = (f"{op} == \\E i \\in Ids_{ident(x.on)} \\cap DOMAIN obj : Armed({q}, obj[i]) /\\ <<{q}, i>> \\notin fired /\\\n"
+                f"    /\\ \\/ /\\ {do}(i) /\\ pending' = pending \\cup Trig(obj, obj') "
+                f"/\\ fired' = Rearm(obj', fired \\cup {{<<{q}, i>>}})\n          /\\ last' = <<\"timer\", {q}, i, \"fired\">>\n"
+                f"       \\/ /\\ ~{can}(i) /\\ fired' = fired \\cup {{<<{q}, i>>}} /\\ UNCHANGED <<obj, pending>>\n"
+                f"          /\\ last' = <<\"timer\", {q}, i, \"refused\">>" + tail)
+    return [(op, body)]
 
 
 def _unread_params(d: Domain, action: Any) -> set[str]:
@@ -804,10 +921,10 @@ def _time_tables(d: Domain) -> list[str]:
     return [f"NowIso == {tla_str(now_iso)}", f"Secs == {secs}", f"Days == {days}"]
 
 
-def _set_fields(sf: str, sets: dict[str, str]) -> str:
+def _set_fields(sf: str | None, sets: dict[str, str]) -> str:
     """The new instance: the state field moved, then each `set` effect, on fields present or
-    added (a function's domain grows with `@@`)."""
-    new = f"({sf} :> S(mv[2])) @@ o"
+    added (a function's domain grows with `@@`). With no matrix, only the effects."""
+    new = f"({sf} :> S(mv[2])) @@ o" if sf else "o"
     for attr, v in sorted(sets.items()):
         new = f"({tla_str(attr)} :> {v}) @@ ({new})"
     return new

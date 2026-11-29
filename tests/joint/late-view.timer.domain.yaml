@@ -1,0 +1,87 @@
+domain: late-view
+version: 1
+purpose:
+  problem: 'late-view where only the timer frees a held seat: the view is late after
+    the timer fires (ADR-0061 §2).'
+roles:
+- clerk
+objects:
+  Seat:
+    description: A seat.
+    properties:
+      status:
+        enum:
+        - free
+        - held
+  SeatView:
+    description: A copy of a seat's status, for readers.
+    properties:
+      seen:
+        enum:
+        - free
+        - held
+links:
+  of:
+    from: SeatView
+    to: Seat
+    cardinality: many-to-one
+    required: true
+actions:
+  hold_seat:
+    description: Hold a seat.
+    actor:
+    - clerk
+    target: Seat
+  free_seat:
+    description: Free a seat.
+    actor:
+    - system
+    target: Seat
+  refresh_view:
+    description: Read the seat again.
+    actor:
+    - system
+    target: SeatView
+    effects:
+    - set:
+        target.seen: target.of.status
+transitions:
+  Seat:
+    field: status
+    matrix:
+      free:
+        hold_seat: held
+        free_seat:
+          deny: The seat is already free.
+      held:
+        free_seat: free
+        hold_seat:
+          deny: The seat is already held.
+reactions:
+  refresh:
+    'on': Seat
+    when: new.status != old.status
+    to: referrers('of')
+    do: refresh_view
+timers:
+  release-held:
+    'on': Seat
+    in_state: held
+    after:
+      hours: 1
+    do: free_seat
+invariants:
+- id: view-is-current
+  'on': SeatView
+  scope: cross
+  check: target.seen == target.of.status
+  reason: A view shows its seat's status.
+world:
+  fixtures:
+  - Seat:
+      id: S-1
+      status: held
+  - SeatView:
+      id: V-1
+      seen: held
+      of: S-1
