@@ -109,3 +109,42 @@ the binding where agents cannot write (as for the declaration's `status: confirm
 front of the server as a separate process. `tests/test_import_loop.py` drafts the declaration
 and binding from this server, takes them through the change loop, and checks that the proxy
 would start.
+
+## When the server holds the record (ADR-0062)
+
+The payments server has its own console, where orders change without going through the gate. A
+binding can name a list tool per object type:
+
+```yaml
+tools:
+  list_orders: {read: true}
+sync: {Order: {list: list_orders, id: order_id}}
+```
+
+`toprope-proxy --sync` reads every listed order:
+- A new order is recorded as the server's.
+- A changed fact is recorded as read from the server.
+- A different stage is **drift**: the stage stays the gate's, and a `DriftObserved` event records
+  both stages.
+- An order the server no longer lists is reported as missing, and is not removed.
+
+```bash
+uv run toprope-proxy --sync --domain shop.domain.yaml --binding binding.yaml --store sqlite:shop.db
+```
+
+It exits 1 when something drifted. Until a person decides, a gated call on that order is refused
+with the fix. A refund on an order the console already refunded would otherwise run on a stage
+that is no longer true:
+
+```bash
+TOPROPE_TOKEN=t-dana uv run toprope-proxy --resolve-drift O-3 --keep server \
+    --domain shop.domain.yaml --binding binding.yaml --store sqlite:shop.db --identity static:tokens.yaml
+```
+
+- `--keep server` takes the server's stage as the gate's.
+- `--keep gate` keeps the gate's stage, and lets calls through while the server still shows that
+  same difference.
+
+Either way the decision is recorded with who made it. An agent cannot resolve drift. `load:`
+records drift in the same way when it reads an order before a call. `--sync` runs once; a
+scheduler runs it as often as the domain needs. See `tests/test_proxy_sync.py`.

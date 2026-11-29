@@ -85,7 +85,7 @@ def _pascal(name: str) -> str:
     return "".join(p[:1].upper() + p[1:] for p in name.split("_"))
 
 
-RESERVED_ID_PREFIXES = ("handoff:", "effect:", "reservation:")   # the outbox's resolution streams (ADR-0024, ADR-0028); reservations (ADR-0062)
+RESERVED_ID_PREFIXES = ("handoff:", "effect:", "drift:", "reservation:")   # the outbox's resolution streams (ADR-0024, ADR-0028); drift and reservations (ADR-0062)
 UNKNOWN_ACTOR = fixed("Unknown actor.",
                       "call with credentials the identity file lists (`whoami` shows who you are)")
 NO_TARGET = fixed("A target id is required.", "name the object to act on")

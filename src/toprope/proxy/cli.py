@@ -14,6 +14,14 @@ records who, when, and the hash of what is bound, and any later change needs a n
 (ADR-0052 §7):
 
     toprope-proxy --check --domain shop.domain.yaml --binding binding.yaml        # agree? then exit
+
+When another system holds the record (ADR-0062), `--sync` reads the objects the binding's `sync`
+list tools name and records what changed around the gate; a different stage is drift, and a
+gated call on that object is refused until a person decides:
+
+    toprope-proxy --sync --domain shop.domain.yaml --binding binding.yaml --store sqlite:shop.db
+    TOPROPE_TOKEN=t-dana toprope-proxy --resolve-drift O-3 --keep server --domain shop.domain.yaml \
+        --binding binding.yaml --store sqlite:shop.db --identity static:tokens.yaml
     TOPROPE_TOKEN=t-dana toprope-proxy --confirm-binding --domain shop.domain.yaml \
         --binding binding.yaml --identity static:tokens.yaml
 """
@@ -40,6 +48,10 @@ def build_parser() -> argparse.ArgumentParser:
                     "declaration agree, as at start, and exit")
     ap.add_argument("--confirm-binding", action="store_true", help="as a person: check the binding as at start, "
                     "then record that you confirmed it as it is (who, when, its hash)")
+    ap.add_argument("--sync", action="store_true", help="read the objects the binding's `sync` tools list, record "
+                    "what changed and what drifted, print the report, and exit (ADR-0062)")
+    ap.add_argument("--resolve-drift", metavar="OBJECT", help="as a person: decide an object's drift, with --keep")
+    ap.add_argument("--keep", choices=["gate", "server"], help="with --resolve-drift: whose stage to keep")
     return ap
 
 
@@ -83,6 +95,51 @@ def _confirm(a, binding, domain) -> None:
     print(f"confirmed {a.binding} as {caller.actor.id} (sha256 {h[:12]}…)")
 
 
+def _record(a) -> None:
+    """`--sync` and `--resolve-drift` (ADR-0062 §1): on the gate's store, under its lock."""
+    import json
+
+    from ..adapters.mcp.cli import open_identity, open_store
+    from ..decl import load_domain
+    from ..exec import Execution
+    from . import Binding, StoreLock, Upstream, UpstreamServices, resolve_drift, sync
+    if not a.store:
+        raise SystemExit(fixed("--sync and --resolve-drift need --store", "give the store the proxy serves from"))
+    lock = StoreLock(a.store)
+    binding, domain = Binding.load(a.binding), load_domain(a.domain)
+    if a.resolve_drift:
+        if not (a.identity and a.keep):
+            raise SystemExit(fixed("--resolve-drift needs --identity and --keep",
+                                   "give who you are, and `--keep gate` or `--keep server`"))
+        identity = open_identity(a.identity)
+        ex = Execution(domain, open_store(a.store), identity)
+        with lock:
+            try:
+                out = resolve_drift(ex, a.resolve_drift, a.keep, identity.resolve(os.environ.get("TOPROPE_TOKEN")))
+            except (PermissionError, LookupError, ValueError) as e:
+                raise SystemExit(f"error: {e}") from None
+        print(json.dumps(out))
+        return
+    if not binding.sync:
+        raise SystemExit(fixed(f"{a.binding} has no `sync`", "add `sync: {<Object>: {list: <read tool>, id: <field>}}`"))
+    upstream = Upstream.open(binding.upstream)
+    try:
+        problems = _problems(binding, domain, upstream)
+        if problems:
+            for p in problems:
+                print(f"error: {p}", file=sys.stderr)
+            raise SystemExit(1)
+        ex = Execution(domain, open_store(a.store), open_identity(a.identity) if a.identity else None,
+                       services=UpstreamServices(upstream))
+        with lock:
+            report = sync(ex, binding, upstream)
+    finally:
+        upstream.close()
+    print(json.dumps(report, indent=2, default=str))
+    if report["drift"]:
+        raise SystemExit(1)
+
+
 def main(argv: list[str] | None = None) -> None:
     from ..adapters.mcp.cli import open_identity, open_store
     from ..decl import load_domain
@@ -96,6 +153,9 @@ def main(argv: list[str] | None = None) -> None:
     )
 
     a = build_parser().parse_args(argv)
+    if a.sync or a.resolve_drift:
+        _record(a)
+        return
     if a.confirm_binding or a.check:
         binding, domain = Binding.load(a.binding), load_domain(a.domain)
         if a.confirm_binding:
