@@ -128,9 +128,13 @@ domain = {
                                 "params": {"type": "object", "additionalProperties": EXPR}}, ["do", "target"])},
                            "retries": {"type": "integer", "minimum": 0},
                            "resume": {"type": "boolean"}}, ["description", "actor", "steps"])},
-        "reservations": {"type": "object", "additionalProperties": obj(
-            {"on": {"type": "string"}, "key": EXPR, "while_in": {"type": "array", "items": {"type": "string"}},
-             "capacity": {"type": "integer", "minimum": 1}}, ["on", "key", "while_in"])},
+        "reservations": {"type": "object", "description": "a guard over other objects (ADR-0015, ADR-0062)",
+                         "additionalProperties": with_prov(
+            {"on": {"type": "string"}, "key": EXPR, "while_in": {"type": "array", "items": {"type": "string"}, "minItems": 1},
+             "capacity": {"type": ["integer", "null"], "minimum": 1, "description": "null: any number of claims"},
+             "blocks": {"type": "array", "items": {"type": "string"},
+                        "description": "actions on the keyed object refused while a claim is held"}},
+            ["on", "key", "while_in"])},
         "timers": {"type": "object", "additionalProperties": with_prov(
             {"on": {"type": "string"}, "in_state": {"type": "string"}, "after": duration, "do": {"type": "string"}},
             ["on", "in_state", "after", "do"])},

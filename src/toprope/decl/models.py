@@ -231,9 +231,8 @@ class Invariant(Provenance):
         if self.within is not None and self.scope != "cross":
             raise ValueError(fixed("`within` is only valid on `scope: cross` invariants: the gate guards an "
                                    "aggregate one, so it is never broken", "remove `within`, or make it `scope: cross`"))
-        # Checked by the harness and TLC, not guarded (ADR-0060 §1); enforced by a reservation: M0b.
-        if self.scope == "cross" and self.enforced_by is not None:
-            raise not_yet("invariants[].scope: cross with `enforced_by` (a reservation)", "M0b")
+        # Without `enforced_by`: checked by the harness and TLC, not guarded (ADR-0060 §1). With it:
+        # the reservation enforces it at the gate (ADR-0062 §2); the check documents intent.
         return self
 
 
@@ -323,7 +322,19 @@ class Rule(Provenance):
     reason: str
 
 
-NOT_YET = {"reservations": "M0b", "functions": "M0b", "external": "M0b"}
+NOT_YET = {"functions": "M0b", "external": "M0b"}
+
+
+class Reservation(Provenance):
+    """A guard over other objects, isolated by a stream of its own per key (ADR-0015, ADR-0062 §2).
+    An `on` object in a `while_in` state holds a claim on the key `key` names; at most `capacity`
+    claims (`None`: any number). A `blocks` action on the object whose id is the key is refused
+    while a claim is held, and otherwise closes the key to new claims."""
+    on: str
+    key: str
+    while_in: Annotated[list[str], Field(min_length=1)]
+    capacity: Annotated[int, Field(ge=1)] | None = 1
+    blocks: list[str] = Field(default_factory=list)
 
 
 class TimerAfter(Strict):
@@ -406,7 +417,7 @@ class Domain(Strict):
     owner: str | None = None
     purpose: Purpose | None = None
     handoffs: dict[str, Handoff] = Field(default_factory=dict)
-    reservations: dict[str, Any] | None = None
+    reservations: dict[str, Reservation] = Field(default_factory=dict)
     timers: dict[str, Timer] = Field(default_factory=dict)
     reactions: dict[str, Reaction] = Field(default_factory=dict)
     operations: dict[str, Operation] = Field(default_factory=dict)

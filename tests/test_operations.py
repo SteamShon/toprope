@@ -131,15 +131,15 @@ def test_referrers_is_allowed_in_a_cross_invariant_only():
     assert "referrers-in-invariant" in {i.code for i in validate_domain(Domain.model_validate(r_))}
 
 
-def test_within_needs_cross_and_a_reservation_stays_m0b():
+def test_within_needs_cross_and_enforced_by_names_a_reservation():
     r_ = raw()
     agg = copy.deepcopy(r_)
     agg["invariants"][0].update(scope="aggregate", within=1)
     with pytest.raises(ValidationError, match="`within` is only valid"):
         Domain.model_validate(agg)
-    r_["invariants"][0]["enforced_by"] = "a-slot"
-    with pytest.raises(ValidationError, match="enforced_by"):
-        Domain.model_validate(r_)
+    r_["invariants"][0]["enforced_by"] = "a-slot"             # reservations are implemented (ADR-0062 §2)
+    assert ("unknown-reservation", "invariants.held-seat-is-booked.enforced_by") in {
+        (i.code, i.where) for i in validate_domain(Domain.model_validate(r_))}
 
 
 def test_the_gate_never_refuses_a_command_for_a_cross_invariant():

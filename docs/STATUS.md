@@ -469,7 +469,7 @@ the gate, guards over other objects, calls whose answer never came, and periodic
 |---|---|---|
 | ADR-0062: sync and drift, reservations with `blocks`, unknown outcomes, periodic measurement | ✅ | |
 | Sync: list tools (`sync:` in the binding, in its hash), `--sync` with a report, `DriftObserved` from sync and `load`, refusal of a gated call on drift, `--resolve-drift --keep gate\|server` by a person, `MissingOnServer` | ✅ | |
-| Reservations (`blocks`, claims on a shared stream), `enforced_by`; stores list streams by type | ⬜ | |
+| Reservations: claims, capacity and `blocks` on a stream per key, undone when the object's append loses, claims held by seeded objects; `enforced_by`; the joint TLA+ export guards moves with them; stores list streams by type (`streams_of`, an index in SQLite and PostgreSQL, filled once for an older store); the `library` example and its no-reservation seeded break | ✅ | |
 | Unknown outcomes: `EffectUnknown`, refusal while unknown, `read_back` and `--resolve` | ⬜ | |
 | Periodic measurement: `--tick-every`, the two paths documented; the `library` example | ⬜ | |
 
