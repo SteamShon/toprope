@@ -343,7 +343,46 @@ def validate_domain(d: Domain) -> list[Issue]:
             issues += _check_expr(d, src, f"{where}.params.{p}", obj, set(a.params))
     issues += _system_actions(d)
     issues += _operations(d)
+    issues += _reservations(d)
     return issues
+
+
+def _reservations(d: Domain) -> list[Issue]:
+    """A reservation (ADR-0062 §2): on an object with stages, `while_in` its stages, a key that
+    reads the object, and `blocks` actions on the type the key names; an invariant's `enforced_by`
+    names one."""
+    out: list[Issue] = []
+    for rid, r in d.reservations.items():
+        where = f"reservations.{rid}"
+        tr = d.transitions.get(r.on)
+        if r.on not in d.objects or tr is None:
+            out.append(Issue("unknown-object", where, f"a reservation is on an object with stages; '{r.on}' has none"))
+            continue
+        stages = set(tr.matrix) | ({tr.initial} if tr.initial else set())
+        for st in r.while_in:
+            if st not in stages:
+                out.append(Issue("unknown-state", f"{where}.while_in", f"{r.on} has no stage '{st}'"))
+        out += _check_expr(d, r.key, f"{where}.key", r.on, set())
+        keyed = _keyed_type(d, r)
+        for a in r.blocks:
+            act = d.actions.get(a)
+            if act is None:
+                out.append(Issue("unknown-action", f"{where}.blocks", f"unknown action '{a}'"))
+            elif keyed is not None and act.object_type != keyed:
+                out.append(Issue("wrong-object", f"{where}.blocks", f"{a} acts on {act.object_type}, but the key "
+                                 f"names a {keyed}"))
+    for inv in d.invariants:
+        if inv.enforced_by is not None and inv.enforced_by not in d.reservations:
+            out.append(Issue("unknown-reservation", f"invariants.{inv.id}.enforced_by",
+                             f"no reservation '{inv.enforced_by}'"))
+    return out
+
+
+def _keyed_type(d: Domain, r) -> str | None:
+    """The object type whose id the key names: a link of `on`, read as `target.<link>`."""
+    m = re.fullmatch(r"\s*target\.([A-Za-z_][A-Za-z0-9_]*)\s*", r.key)
+    link = d.links.get(m.group(1)) if m else None
+    return link.to if link is not None and link.from_ == r.on else None
 
 
 def _operations(d: Domain) -> list[Issue]:

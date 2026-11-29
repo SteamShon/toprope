@@ -23,7 +23,7 @@ readable schemas: [`schema/domain.v1.schema.json`](../schema/domain.v1.schema.js
 | `approval: {distinct_from_author}` | the commit's author may not approve it (ADR-0046) | implemented; off by default |
 | `read` on objects and properties | [Read visibility](#read-visibility-adr-0042) | defined; M0b |
 | `invariants` with `scope: cross`, no `enforced_by`; `within` | [Cross invariants, checked](#cross-invariants-checked-adr-0060) | implemented (ADR-0060): checked by the harness, not guarded |
-| `invariants` with `scope: cross` + `reservations` | [Reservations](#cross-aggregate-invariants-and-reservations) | defined; M0b |
+| `invariants` with `scope: cross` + `reservations` | [Reservations](#cross-aggregate-invariants-and-reservations) | implemented (ADR-0062), with `blocks` |
 | `operations` | [Operations](#operations-adr-0060) | implemented (ADR-0060) |
 | `timers` | [Timers](#timers) | implemented (ADR-0059); scenario `advance` steps defined, not built |
 | `reactions` | [Reactions](#reactions-adr-0059) | implemented (ADR-0059) |
@@ -585,13 +585,33 @@ reservations:
     capacity: 1
 ```
 
-Rules:
-- In v1 a `cross` invariant **must** name `enforced_by`. The check language cannot range
-  over other objects, so an "after the fact" cross check could not be written.
-- `enforced_by` is only valid on `scope: cross`.
-- `capacity` defaults to 1.
-- If an effect changes the `key` of an object that holds a claim, the claim moves to the new
-  key in the same saga. It is denied (`denied: reservation`) if the new key is full.
+Rules (ADR-0062 §2):
+- Each key is a stream of its own (`reservation:<id>:<key>`). Every command that claims, releases
+  or blocks appends to it at the version it read, so two commands on one key cannot both pass on
+  a stale read. The reservation's stream is written before the object's. If the object's append
+  loses, what the command did to the reservation is undone.
+- A command moving an `on` object into `while_in` claims its key, and is refused
+  (`reservation`) when the key is full or closed. Moving it out releases the claim, and changing
+  the key moves it. An object loaded (seeded) in `while_in` holds its claim.
+- `capacity` defaults to 1. `capacity: null` allows any number.
+- `blocks` lists actions on the object whose id is the key. Such an action is refused
+  (`reservation`) while any claim is held, and otherwise **closes** the key to new claims:
+
+```yaml
+reservations:
+  on-loan:
+    on: Loan
+    key: target.book          # a link: the key is the linked object's id
+    while_in: [active]
+    capacity: 1
+    blocks: [withdraw_book]   # a book on loan is not withdrawn
+```
+
+- `enforced_by` names a reservation, and is only valid on `scope: cross`. The invariant's
+  `check` is still checked by the harness and TLC.
+- In the TLA+ export (joint model), a key's claims are derived from the objects' stages and
+  guard the moves. A key closed by `blocks` is not modeled, and is named. See
+  `examples/library/`.
 
 ## Timers
 

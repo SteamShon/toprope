@@ -44,7 +44,9 @@ jobs:
             tests/joint/late-view.within-1.domain.yaml \
             "tests/joint/late-view.domain.yaml=breaks:Inv_view_is_current" \
             "tests/joint/late-view.two-views.domain.yaml=breaks:Inv_view_is_current" \
-            "tests/joint/late-view.timer.domain.yaml=breaks:Inv_view_is_current"
+            "tests/joint/late-view.timer.domain.yaml=breaks:Inv_view_is_current" \
+            examples/library/library.domain.yaml \
+            "tests/tla/library.no-reservation.domain.yaml=breaks:Inv_no_loan_on_a_withdrawn_book"
       - if: always()
         uses: actions/upload-artifact@v4
         with:
