@@ -36,6 +36,16 @@ class EventStore(ABC):
     @abstractmethod
     def streams(self) -> list[str]: ...
 
+    def streams_of(self, aggregate: str) -> list[str]:
+        """The streams of one object type, in the order they began (ADR-0062 §2). A store with an
+        index answers without reading every stream; this default reads each one's first event."""
+        out = []
+        for s in self.streams():
+            evs = self.read(s)
+            if evs and evs[0].aggregate == aggregate:
+                out.append(s)
+        return out
+
     @abstractmethod
     def claim(self, key: tuple[Any, ...]) -> Outcome | Literal["pending"] | None:
         """Atomically claim an idempotency key. Returns the stored outcome if the command already
@@ -58,6 +68,7 @@ class MemoryEventStore(EventStore):
         self._streams: dict[str, list[str]] = {}
         self._attempts: dict[str, list[str]] = {}
         self._idem: dict[tuple[Any, ...], str] = {}   # "pending" or an encoded outcome
+        self._types: dict[str, str] = {}              # stream -> its object type, as it began
 
     def version(self, stream: str) -> int:
         return len(self._streams.get(stream, []))
@@ -68,6 +79,8 @@ class MemoryEventStore(EventStore):
         out = [replace(e, version=expected_version + i + 1) for i, e in enumerate(events)]
         encoded = [event_to_json(e) for e in out]          # encode all first: all-or-nothing
         self._streams.setdefault(stream, []).extend(encoded)
+        if expected_version == 0 and out:
+            self._types[stream] = out[0].aggregate
         return [event_from_json(t) for t in encoded]
 
     def read(self, stream: str) -> list[Event]:
@@ -81,6 +94,9 @@ class MemoryEventStore(EventStore):
 
     def streams(self) -> list[str]:
         return list(self._streams)
+
+    def streams_of(self, aggregate: str) -> list[str]:
+        return [s for s, t in self._types.items() if t == aggregate]
 
     def claim(self, key):
         if key in self._idem:

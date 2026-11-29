@@ -24,6 +24,9 @@ CREATE TABLE IF NOT EXISTS {s}.events (
 CREATE TABLE IF NOT EXISTS {s}.attempts (
   seq BIGSERIAL PRIMARY KEY, stream TEXT NOT NULL, body JSONB NOT NULL);
 CREATE TABLE IF NOT EXISTS {s}.idempotency (key TEXT PRIMARY KEY, outcome JSONB);
+CREATE TABLE IF NOT EXISTS {s}.aggregates (
+  seq BIGSERIAL PRIMARY KEY, stream TEXT NOT NULL UNIQUE, aggregate TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS aggregates_by_type ON {s}.aggregates (aggregate);
 """).format(s=s)
 
 
@@ -40,6 +43,11 @@ class PostgresEventStore(EventStore):
         with self._conn.transaction():
             self._conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (f"toprope-ddl:{schema}",))
             self._conn.execute(_ddl(schema))
+            # A store written before the index (ADR-0062 §2): fill it once.
+            if self._conn.execute(self._q("SELECT COUNT(*) FROM {s}.aggregates")).fetchone()[0] == 0:
+                self._conn.execute(self._q("INSERT INTO {s}.aggregates (stream, aggregate) "
+                                           "SELECT stream, body->>'aggregate' FROM {s}.events WHERE version=1 "
+                                           "ORDER BY seq ON CONFLICT DO NOTHING"))
 
     def close(self) -> None:
         self._conn.close()
@@ -65,6 +73,9 @@ class PostgresEventStore(EventStore):
                     with self._conn.cursor() as c:
                         c.executemany(self._q("INSERT INTO {s}.events (stream, version, body) VALUES (%s, %s, %s)"),
                                       [(stream, e.version, event_to_json(e)) for e in out])
+                    if expected_version == 0 and out:
+                        self._conn.execute(self._q("INSERT INTO {s}.aggregates (stream, aggregate) VALUES (%s, %s) "
+                                                   "ON CONFLICT DO NOTHING"), (stream, out[0].aggregate))
             except psycopg.errors.UniqueViolation as exc:
                 raise ConcurrencyError(str(exc)) from exc
             # What a read returns, so every adapter normalizes identically (replay parity, ADR-0012).
@@ -90,6 +101,12 @@ class PostgresEventStore(EventStore):
     def streams(self) -> list[str]:
         with self._lock:
             rows = self._conn.execute(self._q("SELECT stream FROM {s}.events GROUP BY stream ORDER BY MIN(seq)"))
+            return [r[0] for r in rows]
+
+    def streams_of(self, aggregate: str) -> list[str]:
+        with self._lock:
+            rows = self._conn.execute(self._q("SELECT stream FROM {s}.aggregates WHERE aggregate=%s ORDER BY seq"),
+                                      (aggregate,))
             return [r[0] for r in rows]
 
     def claim(self, key: tuple[Any, ...]):

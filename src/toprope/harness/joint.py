@@ -44,7 +44,8 @@ WRITTEN, FAILED, STOPPED = "written", "failed", "stopped"
 
 
 def is_joint(d: Domain) -> bool:
-    return bool(d.operations) or any(i.scope == "cross" for i in d.invariants)
+    """Operations, cross invariants and reservations relate objects: they are explored together."""
+    return bool(d.operations) or bool(d.reservations) or any(i.scope == "cross" for i in d.invariants)
 
 
 @dataclass(frozen=True)

@@ -63,7 +63,7 @@ def test_every_construct_in_the_status_table_has_an_example():
         assert construct in keys, construct
 
 
-@pytest.mark.parametrize("fragment_key", ["reservations", "functions", "external"])
+@pytest.mark.parametrize("fragment_key", ["functions", "external"])
 def test_kernel_refuses_defined_but_unimplemented_constructs(fragment_key):
     from pydantic import ValidationError
     from toprope.decl import Domain
@@ -95,12 +95,14 @@ def test_kernel_parses_the_handoffs_example():
     assert ("unknown-action", "handoffs.deliver_approved_version.when") in {(i.code, i.where) for i in validate_domain(d)}
 
 
-def test_kernel_refuses_cross_invariants_and_approvals_and_accepts_purpose():
+def test_kernel_parses_the_reservations_example_and_refuses_approvals_and_accepts_purpose():
     from pydantic import ValidationError
-    from toprope.decl import Domain
-    cross = next(b for b in BLOCKS if "reservations" in b)["invariants"]
-    with pytest.raises(ValidationError, match="scope: cross"):
-        Domain.model_validate(merged(BLOCKS[0], {"invariants": cross}))
+    from toprope.decl import Domain, validate_domain
+    block = next(b for b in BLOCKS if "reservations" in b)          # implemented (ADR-0062 §2)
+    d = Domain.model_validate(merged(BLOCKS[0], {"invariants": block["invariants"],
+                                                 "reservations": block["reservations"]}))
+    assert d.reservations["running-slot"].capacity == 1
+    assert not [i for i in validate_domain(d) if i.code in ("unknown-reservation", "unknown-object", "unknown-state")]
     approvals = next(b for b in BLOCKS if "actions" in b and "ship_experiment" in b["actions"])
     with pytest.raises(ValidationError, match="approvals"):
         Domain.model_validate(merged(BLOCKS[0], approvals))

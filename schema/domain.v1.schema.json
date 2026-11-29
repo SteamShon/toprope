@@ -838,6 +838,7 @@
     },
     "reservations": {
       "type": "object",
+      "description": "a guard over other objects (ADR-0015, ADR-0062)",
       "additionalProperties": {
         "type": "object",
         "properties": {
@@ -852,11 +853,33 @@
             "type": "array",
             "items": {
               "type": "string"
-            }
+            },
+            "minItems": 1
           },
           "capacity": {
-            "type": "integer",
-            "minimum": 1
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1,
+            "description": "null: any number of claims"
+          },
+          "blocks": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "actions on the keyed object refused while a claim is held"
+          },
+          "source": {
+            "$ref": "#/$defs/source"
+          },
+          "status": {
+            "enum": [
+              "proposed",
+              "confirmed",
+              "unknown"
+            ]
           }
         },
         "required": [

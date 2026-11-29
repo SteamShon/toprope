@@ -429,6 +429,22 @@ def export(d: Domain, name: str | None = None, bound: int = BOUND) -> Export:
         (["pending' = pending \\cup Trig(obj, obj')", "fired' = Rearm(obj', fired)"] if sysmoves else [])
     keep = (["UNCHANGED runs"] if d.operations else []) + post
 
+    # Reservations (ADR-0062 §2): a key's claims are the `on` objects in `while_in` whose key it is;
+    # an action's guard reads them. A key closed by a `blocks` action is not modeled.
+    for rid, r in sorted(d.reservations.items()):
+        tr_on = d.transitions.get(r.on)
+        if r.on not in modeled or tr_on is None:
+            continue
+        m_ = re.fullmatch(r"\s*target\.([A-Za-z_][A-Za-z0-9_]*)\s*", r.key)
+        key_expr = f"Get(o, {tla_str(m_.group(1))})" if m_ else Expr(d, r.on, "N", {}, True)(r.key)
+        q = ident(rid)
+        lines.append(f"Key_{q}(o) == {key_expr}")
+        lines.append(f"Holders_{q}(k) == {{x \\in Ids_{ident(r.on)} \\cap DOMAIN obj : "
+                     f"Get(obj[x], {tla_str(tr_on.field)}) \\in {{{', '.join(f'S({tla_str(w)})' for w in r.while_in)}}} "
+                     f"/\\ Key_{q}(obj[x]) = k}}")
+        if r.blocks:
+            out.left_out[f"reservation {rid}"] = "its claims and blocks are modeled; a key closed by a blocks action is not"
+
     # Invariants first: a step reads NextLag, which reads them (TLA+ defines before use).
     invs = []
     lag_defs = []
@@ -568,6 +584,15 @@ def _action(d: Domain, name: str, a: Any, tr: Any, actors: dict[str, Any], ids: 
                 if held:
                     pre.append(f"(mv[1] \\notin {{{', '.join(tla_str(st) for st in held)}}} \\/ "
                                f"Pass({ex(rule.requires.check)}))")
+        if joint:                                       # reservations guard the move (ADR-0062 §2)
+            for rid, r in sorted(d.reservations.items()):
+                q = ident(rid)
+                w = "{" + ", ".join(tla_str(x) for x in r.while_in) + "}"
+                if r.on == obj and r.capacity is not None and tr is not None:
+                    pre.append(f"(mv[2] \\notin {w} \\/ mv[1] \\in {w} \\/ "
+                               f"Cardinality(Holders_{q}(Key_{q}(o)) \\ {{i}}) < {r.capacity})")
+                if name in r.blocks:
+                    pre.append(f"Holders_{q}(Get(o, \"id\")) = {{}}")
         sets = {}
         for e in a.effects:
             for key, v in (e.set or {}).items():
