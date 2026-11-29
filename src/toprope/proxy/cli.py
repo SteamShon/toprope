@@ -22,6 +22,11 @@ gated call on that object is refused until a person decides:
     toprope-proxy --sync --domain shop.domain.yaml --binding binding.yaml --store sqlite:shop.db
     TOPROPE_TOKEN=t-dana toprope-proxy --resolve-drift O-3 --keep server --domain shop.domain.yaml \
         --binding binding.yaml --store sqlite:shop.db --identity static:tokens.yaml
+
+A call that got no answer is recorded as unknown, and calls on its object are held until it is
+found out: `--resolve` reads each one back with its tool's `read_back: {tool, done}`, and a person
+decides one that cannot be read back with `--resolve-unknown <effect> --happened yes|no`.
+
     TOPROPE_TOKEN=t-dana toprope-proxy --confirm-binding --domain shop.domain.yaml \
         --binding binding.yaml --identity static:tokens.yaml
 
