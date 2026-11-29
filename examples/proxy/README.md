@@ -176,3 +176,55 @@ uv run toprope-proxy --resolve --domain shop.domain.yaml --binding binding.yaml 
 A tool without `read_back` waits for a person:
 `--resolve-unknown <effect> --happened yes|no`, with `--identity`. `toprope-run` lists the
 call's status as `unknown`. See `tests/test_proxy_unknown.py`.
+
+## Measuring on a schedule (ADR-0062 §4)
+
+Some facts come only from the server, and a domain wants them read on a schedule: an order's
+total as the server has it, a balance, a count. Toprope does not include a scheduler. There are
+two ways to do it.
+
+**1. A timer, ticked by the proxy.** The upstream tools are reachable only from the proxy's
+process, so the proxy ticks there. A timer's action calls a tool, and its reply records what
+was read as facts:
+
+```yaml
+actions:
+  measure:                       # only `system` takes it, so the agent is not offered get_order
+    actor: [system]
+    target: Order
+    effects:
+      - call: mcp:get_order
+        with: {order_id: target.id}
+        reply: record_measure
+  record_measure:
+    actor: [external:kernel]
+    target: Order
+    params: {total: {type: number}}
+    effects:
+      - set: {target.server_total: params.total}
+timers:
+  measure-paid: {on: Order, in_state: paid, after: {minutes: 0}, do: measure}
+```
+
+```yaml
+tools:                           # in the binding
+  get_order: {action: measure, target: order_id, result: {total: number}}
+```
+
+```bash
+TOPROPE_TOKEN=t-sam uv run toprope-proxy --domain shop.domain.yaml --binding binding.yaml \
+    --identity static:tokens.yaml --store sqlite:shop.db --tick-every 300
+```
+
+- The proxy ticks once at start, then every 300 seconds. Each tick holds the gate's lock, as a
+  gated call does, and is written to the audit log.
+- A timer fires once per entry into its state (ADR-0059). A measurement taken again needs a
+  stage to leave and re-enter, for example `measured` → `due` on a later timer.
+- A measuring call with no answer is recorded as unknown, as any call is (§3 above).
+
+**2. A scheduler outside Toprope** (cron, a workflow engine). It reads the server itself, then
+calls a gated tool, or `toprope-run`, with its own identity. A declared action records the
+result, and the gate checks who may record it. Use this path when the measurement needs work
+the server's tools do not do, or when the scheduler already exists.
+
+See `tests/test_proxy_tick.py`.

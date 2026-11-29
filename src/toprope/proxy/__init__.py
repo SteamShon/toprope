@@ -594,6 +594,65 @@ def resolve_drift(ex: Any, oid: str, keep: str, caller: Any) -> dict[str, Any]:
     return {"id": oid, "keep": keep, "stage": d["server"] if keep == "server" else d["gate"]}
 
 
+def offered_to_agents(d: Any, tb: ToolBinding) -> bool:
+    """Whether the agent is offered a bound tool. A tool bound to an action only `system` takes is
+    not: no agent could take it, and the proxy's own tick calls it (ADR-0062 §4)."""
+    a = None if tb.read else d.actions.get(tb.action)
+    return a is None or set(a.actor) != {"system"}
+
+
+def audit_line(audit: str | Path | None, entry: dict[str, Any]) -> None:
+    if audit:
+        with open(audit, "a") as f:
+            f.write(json.dumps({"at": datetime.now(UTC).isoformat(), **entry}, default=str) + "\n")
+
+
+class Ticker:
+    """`toprope-proxy --tick-every SECONDS` (ADR-0062 §4): `Execution.tick()` in the proxy
+    process, so a timer's action can call the upstream tools only this process reaches. Each tick
+    holds the gate's lock, as a gated call does, and is written to the audit log. It ticks once at
+    start, then every `every` seconds, until stopped."""
+
+    def __init__(self, ex: Any, every: float, *, lock: Any = None, audit: str | Path | None = None):
+        if not every > 0:
+            raise ValueError(fixed(f"--tick-every must be a number of seconds above 0, not {every}",
+                                   "give how often to tick, e.g. `--tick-every 300`"))
+        self.ex, self.every, self.audit = ex, float(every), audit
+        self.lock = lock or threading.Lock()
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def once(self) -> list[dict[str, Any]]:
+        with self.lock:
+            report = self.ex.tick()
+            last = getattr(self.ex.services, "last", None)
+            if isinstance(last, dict):
+                last.clear()                  # answers no agent waits for: a gated call takes its own under the lock
+        for r in report:
+            audit_line(self.audit, {"tick": r["timer"], "caller": "system", "action": r["action"],
+                                    "object": r["object"], "status": r["status"], "code": r["code"]})
+        return report
+
+    def _loop(self) -> None:
+        while True:
+            try:
+                self.once()
+            except Exception as e:                       # noqa: BLE001 - the next tick tries again
+                audit_line(self.audit, {"tick": None, "error": f"{type(e).__name__}: {e}"})
+            if self._stop.wait(self.every):
+                return
+
+    def start(self) -> Ticker:
+        self._thread = threading.Thread(target=self._loop, name="toprope-proxy-tick", daemon=True)
+        self._thread.start()
+        return self
+
+    def stop(self) -> None:
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=60)
+
+
 def build_proxy(ex: Any, binding: Binding, upstream: Upstream, credentials: Any, *,
                 audit: str | Path | None = None, lock: Any = None, **server_kwargs: Any) -> Any:
     """The MCP server an agent connects to. `ex` runs with `UpstreamServices` over `upstream`.
@@ -613,9 +672,7 @@ def build_proxy(ex: Any, binding: Binding, upstream: Upstream, credentials: Any,
     gate = lock or threading.Lock()  # one gated call at a time: the next sees what the last one did
 
     def log(entry: dict[str, Any]) -> None:
-        if audit:
-            with open(audit, "a") as f:
-                f.write(json.dumps({"at": datetime.now(UTC).isoformat(), **entry}) + "\n")
+        audit_line(audit, entry)
 
     def load(name: str, tb: ToolBinding, target: str, who: str) -> None:
         """Read the object from the server before every gated call, so the gate decides on what
@@ -741,7 +798,94 @@ def build_proxy(ex: Any, binding: Binding, upstream: Upstream, credentials: Any,
                      instructions=(f"The tools of an existing server, under the Toprope declaration '{ex.d.domain}' "
                                    f"v{ex.d.version}: each call is checked against its rules before it is sent, "
                                    "and recorded."),
-                     tools=[make(n, tb) for n, tb in binding.tools.items() if n in offered], **server_kwargs)
+                     tools=[make(n, tb) for n, tb in binding.tools.items()
+                            if n in offered and offered_to_agents(ex.d, tb)], **server_kwargs)
+
+
+# -- unknown outcomes (ADR-0062 §3) -----------------------------------------------------------------
+def unknown_effects(ex: Any, oid: str) -> list[str]:
+    """The ids of the effects on this object whose outcome is unknown."""
+    from ..handoff import EFFECT_PREFIX, effect_id
+    out = []
+    for e in ex.store.read(oid):
+        if e.kind == "outbox" and e.type == "EffectRequested":
+            evs = ex.store.read(f"{EFFECT_PREFIX}{effect_id(e)}")
+            if evs and evs[-1].type == "EffectUnknown":
+                out.append(effect_id(e))
+    return out
+
+
+def _settle(ex: Any, eid: str, happened: bool, answer_: dict[str, Any], how: dict[str, Any]) -> dict[str, Any]:
+    """Record what an unknown effect turned out to be: it happened (its reply takes the answer) or
+    it did not (failed, so the same call can be sent again with a new key)."""
+    from ..handoff import EFFECT_PREFIX, effect_id
+    from ..semantics.types import Event
+    stream = f"{EFFECT_PREFIX}{eid}"
+    unknown = ex.store.read(stream)[-1]
+    pl = unknown.payload
+    obj = pl["object"]
+    requested = next(e for e in ex.store.read(obj) if e.kind == "outbox" and effect_id(e) == eid)
+    if happened:
+        reply = ex.d.actions[pl["reply"]]
+        params = {k: v for k, v in {**answer_, "ok": True}.items() if k in reply.params}
+        o = ex.receive_kernel_reply(eid, pl["reply"], obj, params, requested_at=requested.version)
+        etype, detail = "EffectSucceeded", {"status": o.status, "code": o.code, "reason": o.reason,
+                                            "result": {"ok": True, **{k: v for k, v in answer_.items() if k in reply.params}}}
+    else:
+        etype, detail = "EffectFailed", {"status": "failed", "code": "did-not-happen", "reason": None,
+                                         "result": {"ok": False, "error": fixed("it did not happen", "send the call again with a new key")}}
+    ex.store.append(stream, ex.store.version(stream), [Event(
+        etype, stream, unknown.aggregate, at=datetime.now(UTC), actor=how.pop("actor", None), kind="handoff",
+        payload={"object": obj, "service": pl.get("service"), "reply": pl.get("reply"), **detail, **how},
+        domain_version=ex.d.version, causation=eid)])
+    return {"effect": eid, "object": obj, "happened": happened, **{k: detail[k] for k in ("status", "code")}}
+
+
+def resolve_unknown(ex: Any, binding: Binding, upstream: Upstream) -> dict[str, Any]:
+    """Read back every unknown effect whose tool names `read_back` (ADR-0062 §3)."""
+    from ..handoff import EFFECT_PREFIX, effect_id
+    from ..expr import Env, EvalError, evaluate, parse
+    report: dict[str, Any] = {"happened": [], "did_not_happen": [], "still_unknown": []}
+    for stream in ex.store.streams():
+        if not stream.startswith(EFFECT_PREFIX):
+            continue
+        evs = ex.store.read(stream)
+        if not evs or evs[-1].type != "EffectUnknown":
+            continue
+        eid, pl = stream[len(EFFECT_PREFIX):], evs[-1].payload
+        tool = str(pl.get("service") or "")[len(UPSTREAM):]
+        tb = binding.tools.get(tool)
+        if tb is None or not tb.read_back:
+            report["still_unknown"].append({"effect": eid, "why": f"{tool} has no `read_back`; a person decides"})
+            continue
+        args = {} if tb.target_value else {tb.target: pl["object"]}
+        try:
+            res = upstream.call(tb.read_back["tool"], args)
+            if getattr(res, "is_error", False):
+                raise RuntimeError(str(answer(res).get("result")))
+            ans = answer(res)
+            done = evaluate(parse(tb.read_back["done"]), Env({"answer": ans, "params": pl.get("inputs") or {}}))
+        except (Exception, EvalError) as e:                         # noqa: BLE001 - still no answer: stays unknown
+            report["still_unknown"].append({"effect": eid, "why": f"{type(e).__name__}: {e}"})
+            continue
+        if done is not True and done is not False:
+            report["still_unknown"].append({"effect": eid, "why": f"`done` gave {done!r}, not true or false"})
+            continue
+        r = _settle(ex, eid, done, ans if done else {}, {"read_back": True})
+        report["happened" if done else "did_not_happen"].append(r)
+    return report
+
+
+def resolve_unknown_by_person(ex: Any, eid: str, happened: bool, caller: Any) -> dict[str, Any]:
+    """A person decides an unknown effect that cannot be read back (ADR-0062 §3)."""
+    from ..handoff import EFFECT_PREFIX, effect_id
+    if caller is None or caller.actor.kind != "person":
+        raise PermissionError(fixed("only a person decides an unknown outcome (ADR-0062 §3)",
+                                    "ask the person the agent acts for to decide it"))
+    evs = ex.store.read(f"{EFFECT_PREFIX}{eid}")
+    if not evs or evs[-1].type != "EffectUnknown":
+        raise LookupError(fixed(f"{eid} is not an unknown effect", "run `toprope-proxy --resolve` to list the unknown ones"))
+    return _settle(ex, eid, happened, {}, {"decided_by": caller.actor.id, "actor": caller.actor.ref()})
 
 
 # -- unknown outcomes (ADR-0062 §3) -----------------------------------------------------------------
