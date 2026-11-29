@@ -460,6 +460,19 @@ The three items ADR-0060 left.
 | Reactions and timers in the joint TLA+ export (`pending`, `fired`, `Trig`, `Rearm`, `Deliver_`, `Fire_`; actions on objects with no matrix) and replay; `late-view`, two views and timer variants as seeded breaks, found by TLC as the explorer's shortest flows; `within: 1` checked by both | ✅ | #287 |
 | `--explore-handoffs`: a composition's members explored together, handoffs late and in any order, `handoff-refused` and members' invariants as findings, told in domain words; the `system` actor in a harness world where an action names it; the `shop-shipping` example | ✅ | |
 
+## When another system holds the record (umbrella `umbrella/external-system-of-record`, ADR-0062, link: ③ ①)
+
+The gate in front of a system that already holds its records: its objects, changes made around
+the gate, guards over other objects, calls whose answer never came, and periodic measurement.
+
+| Item | Status | PR |
+|---|---|---|
+| ADR-0062: sync and drift, reservations with `blocks`, unknown outcomes, periodic measurement | ✅ | |
+| Sync: list tools, `--sync`, `DriftObserved`, refusal on drift, `--resolve-drift` by a person | ⬜ | |
+| Reservations (`blocks`, claims on a shared stream), `enforced_by`; stores list streams by type | ⬜ | |
+| Unknown outcomes: `EffectUnknown`, refusal while unknown, `read_back` and `--resolve` | ⬜ | |
+| Periodic measurement: `--tick-every`, the two paths documented; the `library` example | ⬜ | |
+
 ## M0b, M2 to M5
 
 Not started. Plans: [`roadmap.md`](roadmap.md).
