@@ -331,6 +331,9 @@ The interview's route for a newcomer: docs/interview.md.
 | `--no-seed` | do not load the declaration's example fixtures |
 | `--check` | check that the binding, the server's tools and the declaration agree, as at start, and exit |
 | `--confirm-binding` | as a person: check the binding as at start, then record that you confirmed it as it is (who, when, its hash) |
+| `--sync` | read the objects the binding's `sync` tools list, record what changed and what drifted, print the report, and exit (ADR-0062) |
+| `--resolve-drift` `OBJECT` | as a person: decide an object's drift, with --keep |
+| `--keep` `{gate,server}` | with --resolve-drift: whose stage to keep |
 
 ## `toprope-harness`
 

@@ -119,15 +119,13 @@ reservations:
   facts.
 - **The other path** is a scheduler outside Toprope (cron, a workflow engine). It calls a gated
   tool or `toprope-run` with its own identity, and a declared action records the result.
-- `docs/proxy.md` shows both paths. Toprope does not include a scheduler.
+- `examples/proxy/README.md` shows both paths. Toprope does not include a scheduler.
 
 ## Consequences
-- **Example.** `examples/library/` has a catalog server (a small MCP server in the example) with
-  books and loans. It shows each part:
-  - a sync that finds a book withdrawn in the catalog's own console;
-  - a loan and a withdrawal racing on one book;
-  - a call whose answer is lost, then resolved by reading it back;
-  - a timer that measures the catalog's freshness.
+- **Examples.** The proxy example (`examples/proxy/`, a shop in front of a stand-in payments
+  server) shows sync, drift and unknown outcomes. The payments server gains a list tool and
+  marks an order refunded, as a real one would. Reservations get an example of their own, in an
+  unrelated domain.
 - **Schema.** `reservations` and `blocks` move from M0b to implemented. The binding schema gains
   `sync` and `read_back`.
 - **Store.** Stores gain `streams_of(type)`, with an index each store maintains. SQLite and

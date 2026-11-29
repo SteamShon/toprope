@@ -20,6 +20,7 @@ def build() -> MCPServer:
         if order is None or amount > order["total"]:
             raise ToolError(f"the provider refused: {amount} is more than {order_id}'s total")
         REFUNDS.append({"order_id": order_id, "amount": amount})
+        order["status"] = "refunded"
         return {"refund_id": f"R-{len(REFUNDS)}", "amount": amount}
 
     @server.tool(description="Read an order.", annotations={"readOnlyHint": True})
@@ -27,6 +28,10 @@ def build() -> MCPServer:
         if order_id not in ORDERS:
             raise ToolError(f"no order {order_id}")
         return {"order_id": order_id, **ORDERS[order_id]}
+
+    @server.tool(description="List every order.", annotations={"readOnlyHint": True})
+    def list_orders() -> dict:
+        return {"items": [{"order_id": k, **v} for k, v in sorted(ORDERS.items())]}
 
     @server.tool(description="Delete every order. Nothing binds this, so the proxy never offers it.")
     def wipe_orders() -> dict:
