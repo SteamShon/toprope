@@ -22,6 +22,11 @@ gated call on that object is refused until a person decides:
     toprope-proxy --sync --domain shop.domain.yaml --binding binding.yaml --store sqlite:shop.db
     TOPROPE_TOKEN=t-dana toprope-proxy --resolve-drift O-3 --keep server --domain shop.domain.yaml \
         --binding binding.yaml --store sqlite:shop.db --identity static:tokens.yaml
+
+A call that got no answer is recorded as unknown, and calls on its object are held until it is
+found out: `--resolve` reads each one back with its tool's `read_back: {tool, done}`, and a person
+decides one that cannot be read back with `--resolve-unknown <effect> --happened yes|no`.
+
     TOPROPE_TOKEN=t-dana toprope-proxy --confirm-binding --domain shop.domain.yaml \
         --binding binding.yaml --identity static:tokens.yaml
 """
@@ -52,6 +57,11 @@ def build_parser() -> argparse.ArgumentParser:
                     "what changed and what drifted, print the report, and exit (ADR-0062)")
     ap.add_argument("--resolve-drift", metavar="OBJECT", help="as a person: decide an object's drift, with --keep")
     ap.add_argument("--keep", choices=["gate", "server"], help="with --resolve-drift: whose stage to keep")
+    ap.add_argument("--resolve", action="store_true", help="read back every call that got no answer, with its tool's "
+                    "`read_back`, record whether it happened, print the report, and exit (ADR-0062)")
+    ap.add_argument("--resolve-unknown", metavar="EFFECT", help="as a person: decide a call that got no answer, with "
+                    "--happened")
+    ap.add_argument("--happened", choices=["yes", "no"], help="with --resolve-unknown: whether the call happened")
     return ap
 
 
@@ -102,11 +112,27 @@ def _record(a) -> None:
     from ..adapters.mcp.cli import open_identity, open_store
     from ..decl import load_domain
     from ..exec import Execution
-    from . import Binding, StoreLock, Upstream, UpstreamServices, resolve_drift, sync
+    from . import (Binding, StoreLock, Upstream, UpstreamServices, resolve_drift, resolve_unknown,
+                   resolve_unknown_by_person, sync)
     if not a.store:
-        raise SystemExit(fixed("--sync and --resolve-drift need --store", "give the store the proxy serves from"))
+        raise SystemExit(fixed("--sync, --resolve and the person's decisions need --store",
+                               "give the store the proxy serves from"))
     lock = StoreLock(a.store)
     binding, domain = Binding.load(a.binding), load_domain(a.domain)
+    if a.resolve_unknown:
+        if not (a.identity and a.happened):
+            raise SystemExit(fixed("--resolve-unknown needs --identity and --happened",
+                                   "give who you are, and `--happened yes` or `--happened no`"))
+        identity = open_identity(a.identity)
+        ex = Execution(domain, open_store(a.store), identity)
+        with lock:
+            try:
+                out = resolve_unknown_by_person(ex, a.resolve_unknown, a.happened == "yes",
+                                                identity.resolve(os.environ.get("TOPROPE_TOKEN")))
+            except (PermissionError, LookupError) as e:
+                raise SystemExit(f"error: {e}") from None
+        print(json.dumps(out))
+        return
     if a.resolve_drift:
         if not (a.identity and a.keep):
             raise SystemExit(fixed("--resolve-drift needs --identity and --keep",
@@ -120,7 +146,7 @@ def _record(a) -> None:
                 raise SystemExit(f"error: {e}") from None
         print(json.dumps(out))
         return
-    if not binding.sync:
+    if a.sync and not binding.sync:
         raise SystemExit(fixed(f"{a.binding} has no `sync`", "add `sync: {<Object>: {list: <read tool>, id: <field>}}`"))
     upstream = Upstream.open(binding.upstream)
     try:
@@ -132,11 +158,11 @@ def _record(a) -> None:
         ex = Execution(domain, open_store(a.store), open_identity(a.identity) if a.identity else None,
                        services=UpstreamServices(upstream))
         with lock:
-            report = sync(ex, binding, upstream)
+            report = sync(ex, binding, upstream) if a.sync else resolve_unknown(ex, binding, upstream)
     finally:
         upstream.close()
     print(json.dumps(report, indent=2, default=str))
-    if report["drift"]:
+    if report.get("drift") or report.get("still_unknown"):
         raise SystemExit(1)
 
 
@@ -153,7 +179,7 @@ def main(argv: list[str] | None = None) -> None:
     )
 
     a = build_parser().parse_args(argv)
-    if a.sync or a.resolve_drift:
+    if a.sync or a.resolve_drift or a.resolve or a.resolve_unknown:
         _record(a)
         return
     if a.confirm_binding or a.check:

@@ -468,9 +468,9 @@ the gate, guards over other objects, calls whose answer never came, and periodic
 | Item | Status | PR |
 |---|---|---|
 | ADR-0062: sync and drift, reservations with `blocks`, unknown outcomes, periodic measurement | ✅ | |
-| Sync: list tools (`sync:` in the binding, in its hash), `--sync` with a report, `DriftObserved` from sync and `load`, refusal of a gated call on drift, `--resolve-drift --keep gate\|server` by a person, `MissingOnServer` | ✅ | |
+| Sync: list tools (`sync:` in the binding, in its hash), `--sync` with a report, `DriftObserved` from sync and `load`, refusal of a gated call on drift, `--resolve-drift --keep gate\|server` by a person, `MissingOnServer` | ✅ | #290 |
 | Reservations (`blocks`, claims on a shared stream), `enforced_by`; stores list streams by type | ⬜ | |
-| Unknown outcomes: `EffectUnknown`, refusal while unknown, `read_back` and `--resolve` | ⬜ | |
+| Unknown outcomes: a service with no answer raises `NoAnswer`, recorded `EffectUnknown` (status `unknown`), never sent again by itself; gated calls on the object refused while unknown; `read_back: {tool, done}` and `--resolve`; `--resolve-unknown --happened` by a person | ✅ | |
 | Periodic measurement: `--tick-every`, the two paths documented; the `library` example | ⬜ | |
 
 ## M0b, M2 to M5

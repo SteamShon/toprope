@@ -148,3 +148,31 @@ TOPROPE_TOKEN=t-dana uv run toprope-proxy --resolve-drift O-3 --keep server \
 Either way the decision is recorded with who made it. An agent cannot resolve drift. `load:`
 records drift in the same way when it reads an order before a call. `--sync` runs once; a
 scheduler runs it as often as the domain needs. See `tests/test_proxy_sync.py`.
+
+## A call that got no answer (ADR-0062 §3)
+
+When the payments server does not answer a refund (a timeout, a dropped connection), the refund
+may or may not have happened. The proxy records the call as **unknown**, never sends it again by
+itself, and refuses further gated calls on that order: a second refund could pay twice. A tool
+can say how to find out:
+
+```yaml
+tools:
+  refund_order:
+    action: refund
+    target: order_id
+    read_back: {tool: get_order, done: "answer.status == 'refunded'"}   # a check over `answer` and `params`
+```
+
+```bash
+uv run toprope-proxy --resolve --domain shop.domain.yaml --binding binding.yaml --store sqlite:shop.db
+```
+
+`--resolve` reads back each unknown call:
+- **It happened:** its reply takes the read-back answer, and the order moves.
+- **It did not:** the call is failed, and the same refund can be sent again with a new key.
+- **The read fails too:** it stays unknown, and the command exits 1.
+
+A tool without `read_back` waits for a person:
+`--resolve-unknown <effect> --happened yes|no`, with `--identity`. `toprope-run` lists the
+call's status as `unknown`. See `tests/test_proxy_unknown.py`.

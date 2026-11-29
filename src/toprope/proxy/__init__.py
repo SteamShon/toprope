@@ -64,6 +64,7 @@ class ToolBinding:
     result: dict[str, str] = field(default_factory=dict)   # answer field -> service type
     hidden: set[str] = field(default_factory=set)          # optional arguments the gate never sees: not offered
     load: str | None = None            # a read tool that returns an object the gate has not seen yet
+    read_back: dict[str, str] | None = None   # {tool, done}: how to find out an unknown outcome (ADR-0062 §3)
 
 
 def digest(upstream: Any, tools: Any, sync: Any = None) -> str:
@@ -125,7 +126,7 @@ class Binding:
                                    "remove it, and let a person confirm with `toprope-proxy --confirm-binding`"))
         tools = {}
         known = {"read", "action", "target", "new_id", "target_value", "text_numbers", "params", "result",
-                 "load"}   # `hidden` is computed
+                 "load", "read_back"}   # `hidden` is computed
         for name, spec in data["tools"].items():
             spec = spec or {}
             bad = sorted(set(spec) - known) if isinstance(spec, dict) else ["(not a mapping)"]
@@ -133,6 +134,10 @@ class Binding:
                 raise SystemExit(fixed(f"the binding {path}: tool {name} has unknown key(s) {', '.join(bad)}",
                                        f"use only the keys {', '.join(sorted(known))}"))
             tb = ToolBinding(str(name), **spec)
+            if tb.read_back is not None and not (isinstance(tb.read_back, dict) and set(tb.read_back) == {"tool", "done"}):
+                raise SystemExit(fixed(f"the binding {path}: tool {name}'s `read_back` is `{{tool: <read tool>, done: <check>}}`",
+                                       "name the read tool that shows whether the call happened, and the check over "
+                                       "`answer` and `params` that says it did"))
             if tb.read == bool(tb.action):
                 raise SystemExit(fixed(f"the binding {path}: tool {name} is either `read: true` or an `action`",
                                        "bind it to a declared action, or mark it read-only"))
@@ -269,8 +274,9 @@ class UpstreamServices(KernelServices):
         try:
             res = self.upstream.call(tool, inputs)
         except Exception as e:                                    # no answer: it may or may not have acted
+            from ..kernel.services import NoAnswer
             self.last[key(tool, inputs)] = e
-            raise
+            raise NoAnswer(f"{type(e).__name__}: {e}") from e
         self.last[key(tool, inputs)] = res
         data = answer(res)
         if getattr(res, "is_error", False):
@@ -425,6 +431,18 @@ def check(d: Any, binding: Binding, *, confirmation: bool = True) -> list[str]:
         if bool(a.creates) != bool(tb.new_id):
             problems.append(fixed(f"tool {name}: action {tb.action} {'creates' if a.creates else 'targets'} an object",
                                   f"name its argument with `{'new_id' if a.creates else 'target'}:`"))
+    for name, tb in binding.tools.items():
+        if tb.read_back:
+            rb = tb.read_back["tool"]
+            if not (rb in binding.tools and binding.tools[rb].read):
+                problems.append(fixed(f"tool {name} reads back with {rb}, which the binding does not mark `read: true`",
+                                      f"bind {rb} as a read-only tool"))
+            try:
+                from ..expr import parse
+                parse(tb.read_back["done"])
+            except Exception as e:                                   # noqa: BLE001
+                problems.append(fixed(f"tool {name}: read_back `done` does not parse ({e})",
+                                      "write a check over `answer` (the read tool's answer) and `params` (the call's)"))
     for obj, spec in binding.sync.items():
         if obj not in d.objects:
             problems.append(fixed(f"sync names {obj}, which the declaration does not have",
@@ -656,6 +674,13 @@ def build_proxy(ex: Any, binding: Binding, upstream: Upstream, credentials: Any,
             with gate:
                 if tb.load:
                     load(name, tb, str(target), caller.actor.id)
+                if unknown := unknown_effects(ex, str(target)):        # it may have happened: never twice
+                    log({"tool": name, "caller": caller.actor.id, "args": args, "gated": True, "action": tb.action,
+                         "status": "denied", "code": "unknown"})
+                    raise ToolError(fixed(
+                        f"Refused: an earlier call on {target} got no answer, so it may have happened ({unknown[0]})",
+                        "find out first: `toprope-proxy --resolve` reads it back, or a person decides with "
+                        f"`--resolve-unknown {unknown[0]} --happened yes|no`"))
                 if (dr := drift_of(ex, str(target))) is not None:      # the gate's stage may no longer be true
                     log({"tool": name, "caller": caller.actor.id, "args": args, "gated": True, "action": tb.action,
                          "status": "denied", "code": "drift"})
@@ -682,12 +707,15 @@ def build_proxy(ex: Any, binding: Binding, upstream: Upstream, credentials: Any,
                 raw = services.last.pop(key(name, requested[0].payload.get("inputs") or {}), None)
             if not res:
                 raise ToolError(fixed(f"{name} was allowed but not sent", "ask again; nothing was sent upstream"))
-            result = res[0].payload.get("result") or {}
-            if isinstance(raw, Exception):
-                raise ToolError(fixed(f"{name}: the server did not answer ({type(raw).__name__}: {raw}); it may or may "
-                                      "not have acted", "read the object upstream before you call again, then call "
-                                      "with a new `idempotency_key`"))
-            if res[0].type == "EffectFailed":
+            result = res[-1].payload.get("result") or {}
+            if res[-1].type == "EffectUnknown":
+                why = f"{type(raw).__name__}: {raw}" if isinstance(raw, Exception) else res[-1].payload.get("reason")
+                raise ToolError(fixed(f"{name}: the server did not answer ({why}); it may or may not have acted. "
+                                      f"Recorded as unknown ({effect_id(requested[0])})",
+                                      "`toprope-proxy --resolve` reads it back, or a person decides with "
+                                      f"`--resolve-unknown {effect_id(requested[0])} --happened yes|no`; calls on "
+                                      f"{target} are held until then"))
+            if res[-1].type == "EffectFailed":
                 why = (raw is not None and answer(raw).get("result")) or result.get("error") or res[0].payload.get("reason")
                 raise ToolError(fixed(f"{name} failed upstream: {why}", "to try again, call with a new `idempotency_key`"))
             if raw is not None:
@@ -714,6 +742,92 @@ def build_proxy(ex: Any, binding: Binding, upstream: Upstream, credentials: Any,
                                    f"v{ex.d.version}: each call is checked against its rules before it is sent, "
                                    "and recorded."),
                      tools=[make(n, tb) for n, tb in binding.tools.items() if n in offered], **server_kwargs)
+
+
+# -- unknown outcomes (ADR-0062 §3) -----------------------------------------------------------------
+def unknown_effects(ex: Any, oid: str) -> list[str]:
+    """The ids of the effects on this object whose outcome is unknown."""
+    from ..handoff import EFFECT_PREFIX, effect_id
+    out = []
+    for e in ex.store.read(oid):
+        if e.kind == "outbox" and e.type == "EffectRequested":
+            evs = ex.store.read(f"{EFFECT_PREFIX}{effect_id(e)}")
+            if evs and evs[-1].type == "EffectUnknown":
+                out.append(effect_id(e))
+    return out
+
+
+def _settle(ex: Any, eid: str, happened: bool, answer_: dict[str, Any], how: dict[str, Any]) -> dict[str, Any]:
+    """Record what an unknown effect turned out to be: it happened (its reply takes the answer) or
+    it did not (failed, so the same call can be sent again with a new key)."""
+    from ..handoff import EFFECT_PREFIX, effect_id
+    from ..semantics.types import Event
+    stream = f"{EFFECT_PREFIX}{eid}"
+    unknown = ex.store.read(stream)[-1]
+    pl = unknown.payload
+    obj = pl["object"]
+    requested = next(e for e in ex.store.read(obj) if e.kind == "outbox" and effect_id(e) == eid)
+    if happened:
+        reply = ex.d.actions[pl["reply"]]
+        params = {k: v for k, v in {**answer_, "ok": True}.items() if k in reply.params}
+        o = ex.receive_kernel_reply(eid, pl["reply"], obj, params, requested_at=requested.version)
+        etype, detail = "EffectSucceeded", {"status": o.status, "code": o.code, "reason": o.reason,
+                                            "result": {"ok": True, **{k: v for k, v in answer_.items() if k in reply.params}}}
+    else:
+        etype, detail = "EffectFailed", {"status": "failed", "code": "did-not-happen", "reason": None,
+                                         "result": {"ok": False, "error": fixed("it did not happen", "send the call again with a new key")}}
+    ex.store.append(stream, ex.store.version(stream), [Event(
+        etype, stream, unknown.aggregate, at=datetime.now(UTC), actor=how.pop("actor", None), kind="handoff",
+        payload={"object": obj, "service": pl.get("service"), "reply": pl.get("reply"), **detail, **how},
+        domain_version=ex.d.version, causation=eid)])
+    return {"effect": eid, "object": obj, "happened": happened, **{k: detail[k] for k in ("status", "code")}}
+
+
+def resolve_unknown(ex: Any, binding: Binding, upstream: Upstream) -> dict[str, Any]:
+    """Read back every unknown effect whose tool names `read_back` (ADR-0062 §3)."""
+    from ..handoff import EFFECT_PREFIX, effect_id
+    from ..expr import Env, EvalError, evaluate, parse
+    report: dict[str, Any] = {"happened": [], "did_not_happen": [], "still_unknown": []}
+    for stream in ex.store.streams():
+        if not stream.startswith(EFFECT_PREFIX):
+            continue
+        evs = ex.store.read(stream)
+        if not evs or evs[-1].type != "EffectUnknown":
+            continue
+        eid, pl = stream[len(EFFECT_PREFIX):], evs[-1].payload
+        tool = str(pl.get("service") or "")[len(UPSTREAM):]
+        tb = binding.tools.get(tool)
+        if tb is None or not tb.read_back:
+            report["still_unknown"].append({"effect": eid, "why": f"{tool} has no `read_back`; a person decides"})
+            continue
+        args = {} if tb.target_value else {tb.target: pl["object"]}
+        try:
+            res = upstream.call(tb.read_back["tool"], args)
+            if getattr(res, "is_error", False):
+                raise RuntimeError(str(answer(res).get("result")))
+            ans = answer(res)
+            done = evaluate(parse(tb.read_back["done"]), Env({"answer": ans, "params": pl.get("inputs") or {}}))
+        except (Exception, EvalError) as e:                         # noqa: BLE001 - still no answer: stays unknown
+            report["still_unknown"].append({"effect": eid, "why": f"{type(e).__name__}: {e}"})
+            continue
+        if done is not True and done is not False:
+            report["still_unknown"].append({"effect": eid, "why": f"`done` gave {done!r}, not true or false"})
+            continue
+        r = _settle(ex, eid, done, ans if done else {}, {"read_back": True})
+        report["happened" if done else "did_not_happen"].append(r)
+    return report
+
+
+def resolve_unknown_by_person(ex: Any, eid: str, happened: bool, caller: Any) -> dict[str, Any]:
+    """A person decides an unknown effect that cannot be read back (ADR-0062 §3)."""
+    from ..handoff import EFFECT_PREFIX, effect_id
+    if caller is None or caller.actor.kind != "person":
+        raise PermissionError(fixed("only a person decides an unknown outcome (ADR-0062 §3)",
+                                    "ask the person the agent acts for to decide it"))
+    evs = ex.store.read(f"{EFFECT_PREFIX}{eid}")
+    if not evs or evs[-1].type != "EffectUnknown":
+        raise LookupError(fixed(f"{eid} is not an unknown effect", "run `toprope-proxy --resolve` to list the unknown ones"))
+    return _settle(ex, eid, happened, {}, {"decided_by": caller.actor.id, "actor": caller.actor.ref()})
 
 
 def confirm_binding(path: str | Path, caller: Any, at: str | None = None) -> str:
@@ -751,5 +865,5 @@ def confirm_binding(path: str | Path, caller: Any, at: str | None = None) -> str
     return b.digest
 
 
-__all__ = ["DRIFT", "Binding", "StoreLock", "drift_of", "record_from_server", "resolve_drift", "sync", "ToolBinding", "Upstream", "UpstreamServices", "answer", "build_proxy", "check",
+__all__ = ["DRIFT", "Binding", "resolve_unknown", "resolve_unknown_by_person", "unknown_effects", "StoreLock", "drift_of", "record_from_server", "resolve_drift", "sync", "ToolBinding", "Upstream", "UpstreamServices", "answer", "build_proxy", "check",
            "confirm_binding", "digest", "register"]
