@@ -69,6 +69,9 @@ umbrella is up to date with `develop`.
 - Its description lists the merged PRs and any change to the claim-status table.
 - Before it, a cleanup PR into `develop` trims `docs/STATUS.md` (see Progress) and sets
   `Cleaned for release: <name>`. The release PR's check fails until that name matches.
+- If the release builds what a gap signal names (ADR-0063 §6), the cleanup PR adds the version and
+  those coordinates to `src/toprope/gaps/closes.yaml`, and the release PR lists them. A
+  repository that recorded one is then told to remove its workaround.
 - Merge with a merge commit. Then tag `main` with `vX.Y.Z`.
 - Releases are cut by the maintainer.
 
@@ -194,6 +197,8 @@ check starts enforcing a rule, and drop a rule from the text once its mistake ca
 | M2's seeds come from the preregistered draw, not the researcher's choice (ADR-0054 §3) | `experiments/tools/m2_draw.py`: a public beacon round published after the bases reach `develop` decides with the salt; it refuses bases or a draw file not on `origin/develop`, changed there, or not frozen; `verify` recomputes every draw, the fallback and each request's frozen intent |
 | Raw run records stay outside the working tree; summaries stay in git (ADR-0055) | `checks` workflow (`tools/run_archive.py check`); Phase B refuses a split run without its records and names `restore` |
 | M2's held-out items stay unseen by agents until scoring (ADR-0054) | `experiments/tools/m2_heldout.py` (seal refuses a file inside the repository; prints counts, never content; `unseal` checks the sealed hash); `.claude/settings.json` denies agents' Read and Edit of `~/m2-private/**` |
+| What leaves a repository about a gap is its coordinate, or an anonymous shape, written by a person; Toprope sends nothing (ADR-0063 §4) | `toprope-gaps export` (an identity that is a person, a terminal, `y`; the shape renames every name and drops strings, numbers and fixtures); tested in `checks` (`tests/test_gaps_export.py`, on a declaration full of a company's names) |
+| A module defines each top-level function or class once (a merge once joined two copies) | `checks` workflow (`tests/test_no_redefinition.py`) |
 | Gold sets and sealed files are human-only | text only: review |
 | Real tests only; no skipped or weakened tests | text only: review |
 | No model identifiers in commits, PRs or code (run records excepted) | text only: review |

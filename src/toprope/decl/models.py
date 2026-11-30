@@ -26,8 +26,11 @@ class Strict(BaseModel):
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
 
 
-def not_yet(construct: str, milestone: str) -> ValueError:
-    """A construct defined in schema v1 but not implemented by this kernel (ADR-0023)."""
+def not_yet(construct: str, milestone: str, coord: str) -> ValueError:
+    """A construct defined in schema v1 but not implemented by this kernel (ADR-0023). It writes a
+    `not-built` signal with the schema path `coord` (ADR-0063 §1)."""
+    from ..gaps import record
+    record("not-built", f"schema:{coord}")
     return ValueError(f"`{construct}` is defined in schema v1 (docs/domain-schema.md) but not "
                       f"implemented until {milestone}; refusing to run it silently")
 
@@ -65,7 +68,7 @@ class Property(Strict):
             raise ValueError(fixed("a property has exactly one of `type` or `enum`",
                                    "give the property `type` or `enum`, not both"))
         if self.read is not None:
-            raise not_yet("read visibility (`read`)", "M0b")
+            raise not_yet("read visibility (`read`)", "M0b", "objects.properties.read")
         return self
 
 
@@ -77,7 +80,7 @@ class ObjectType(Provenance):
     @model_validator(mode="after")
     def _read_not_yet(self) -> ObjectType:
         if self.read is not None:
-            raise not_yet("read visibility (`read`)", "M0b")
+            raise not_yet("read visibility (`read`)", "M0b", "objects.read")
         return self
 
 
@@ -176,10 +179,10 @@ class Action(Provenance):
             raise ValueError(fixed("an action has exactly one of `target` or `creates`",
                                    "give the action `target` (it acts on an object) or `creates` (it makes one)"))
         if self.approvals is not None:
-            raise not_yet("approvals", "M0b")
+            raise not_yet("approvals", "M0b", "actions.approvals")
         for r in self.actor:
             if isinstance(r, str) and r.startswith("external:") and r != "external:kernel":
-                raise not_yet("external actors other than `external:kernel` (ADR-0028)", "M0b")
+                raise not_yet("external actors other than `external:kernel` (ADR-0028)", "M0b", "actions.actor.external")
         return self
 
     @property
@@ -272,7 +275,7 @@ class Step(Strict):
     @model_validator(mode="after")
     def _do_or_read(self) -> Step:
         if self.advance is not None:
-            raise not_yet("scenario `advance` steps", "M0b")
+            raise not_yet("scenario `advance` steps", "M0b", "scenarios.steps.advance")
         if (self.do is None) == (self.read is None):
             raise ValueError(fixed("a step has exactly one of `do` or `read`",
                                    "give the step `do` or `read`, not both"))
@@ -411,9 +414,29 @@ class Approval(Strict):
     distinct_from_author: bool = False
 
 
+class BuildsOn(Strict):
+    """The domain declaration an internal one builds on (ADR-0063 §2): `ads@3`, or a mapping with
+    the file (`from`, relative to the declaration) so the two can be compared."""
+    domain: Ident
+    version: Annotated[int, Field(ge=1)]
+    from_: str | None = Field(None, alias="from")
+
+    @model_validator(mode="before")
+    @classmethod
+    def _shorthand(cls, v: Any) -> Any:
+        if isinstance(v, str):
+            name, sep, ver = v.partition("@")
+            if not sep or not ver.isdigit():
+                raise ValueError(fixed(f"`builds_on: {v}` is not <domain>@<version>",
+                                       "write it as `ads@3`, or `{domain: ads, version: 3, from: <file>}`"))
+            return {"domain": name, "version": int(ver)}
+        return v
+
+
 class Domain(Strict):
     domain: Ident
     version: Annotated[int, Field(ge=1)]
+    builds_on: BuildsOn | None = None
     owner: str | None = None
     purpose: Purpose | None = None
     handoffs: dict[str, Handoff] = Field(default_factory=dict)
@@ -439,5 +462,5 @@ class Domain(Strict):
     def _not_yet(self) -> Domain:
         for key, milestone in NOT_YET.items():
             if getattr(self, key):
-                raise not_yet(key, milestone)
+                raise not_yet(key, milestone, key)
         return self

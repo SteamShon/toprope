@@ -6,6 +6,16 @@ import pytest
 from toprope.store import MemoryEventStore
 
 PG_DSN = os.environ.get("TOPROPE_PG_DSN")
+
+
+@pytest.fixture(autouse=True)
+def _no_gap_log(monkeypatch):
+    """Tests hit gaps on purpose; they write no signals unless a test asks (ADR-0063 §1)."""
+    from toprope import gaps
+    monkeypatch.setenv(gaps.ENV, "off")
+    gaps._forget()
+    yield
+    gaps._forget()
 KINDS = ["memory", "sqlite", "jsonl"] + (["postgres"] if PG_DSN else [])
 
 

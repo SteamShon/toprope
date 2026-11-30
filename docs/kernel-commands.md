@@ -434,3 +434,28 @@ What a deploy environment runs.
 | Argument | What |
 |---|---|
 | `--env` `ENV` | the environment directory, e.g. .toprope/env (required) |
+
+## `toprope-gaps`
+
+`toprope-gaps`: what Toprope lacked where you used it, and which layer fixes it (ADR-0063 §3).
+
+What Toprope lacked where you used it: docs/gaps.md.
+
+| Argument | What |
+|---|---|
+| `--log` `LOG` | the gap log (default: .toprope/gaps.jsonl here or above, or $TOPROPE_GAPS) |
+| `--domain` `DECLARATION` | compare a declaration with the domain it `builds_on` first (repeatable) (default `[]`) |
+| `--json` | print the rows as JSON |
+
+### `toprope-gaps export`
+
+As a person: write one gap's proposal file to send upstream.
+
+| Argument | What |
+|---|---|
+| `KIND` | the gap's kind, as `toprope-gaps` lists it |
+| `COORD` | the gap's coordinate, as `toprope-gaps` lists it |
+| `--identity` `IDENTITY` | static:FILE, jwt or git: who you are (a person) (required) |
+| `--shape` | add the anonymous shape (when the maintainers ask) |
+| `--from` `DECLARATION` | with --shape: the declaration the signal came from |
+| `--out` `OUT` | the file to write (default: gap-<kind>-<coordinate>.yaml here) |

@@ -332,6 +332,8 @@ class Joint:
                 if nxt in seen:
                     continue
                 if len(seen) >= max_states:
+                    from ..gaps import record
+                    record("left-out", "explore:max-states")      # the explorer's own limit (ADR-0063 §1)
                     report["complete"] = False
                     report["states"] = len(seen)
                     return report

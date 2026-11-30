@@ -125,7 +125,23 @@ Refs(F, ids, l, sid) == LET sel == SelectSeq(ids, LAMBDA x : x \in DOMAIN F /\ N
 
 
 class Unsupported(Exception):
-    """A construct the model does not cover yet; the action using it is left out."""
+    """A construct the model does not cover yet; the action using it is left out. With `gap`, the
+    construct is one the exporter has not built (not a property of this declaration's world): the
+    element left out for it writes a `left-out` signal with the coordinate `tla:<gap>` (`_left`,
+    ADR-0063 §1)."""
+
+    def __init__(self, message: str, gap: str | None = None):
+        super().__init__(message)
+        self.gap = gap
+
+
+def _left(left_out: dict[str, str], element: str, e: Unsupported) -> None:
+    """Leave `element` out for `e`, and write the exporter's own gap as a signal, the element as
+    its local place (ADR-0063 §1)."""
+    left_out[element] = f"it uses {e}"
+    if e.gap is not None:
+        from ..gaps import record as gap_signal
+        gap_signal("left-out", f"tla:{e.gap}", element)
 
 
 @dataclass
@@ -161,14 +177,14 @@ def value(v: Any) -> str:
     if isinstance(v, float):
         if v.is_integer():
             return f"I({int(v)})"
-        raise Unsupported(f"the non-integer number {v}")
+        raise Unsupported(f"the non-integer number {v}", gap="non-integer-number")
     if isinstance(v, str):
         return f"S({tla_str(v)})"
     if isinstance(v, (list, tuple)):
         return "L(<<" + ", ".join(value(x) for x in v) + ">>)"
     if isinstance(v, dict):
         return "R(" + record({k: value(x) for k, x in v.items()}) + ")"
-    raise Unsupported(f"the value {v!r}")
+    raise Unsupported(f"the value {v!r}", gap="value-type")
 
 
 def record(fields: dict[str, str]) -> str:
@@ -231,7 +247,7 @@ class Expr:
                 from ..expr.eval import bound_name
                 b = bound_name(n)
                 if b is None or len(args) != 3:
-                    raise Unsupported(f"the quantifier {name}() without a bare name")
+                    raise Unsupported(f"the quantifier {name}() without a bare name", gap="quantifier-not-bare")
                 var = f"q_{ident(b)}_{len(self.bound)}"
                 sub = Expr(self.d, self.obj, self.actor, self.params, self.joint, {**self.bound, b: var},
                            self.objvar, self.old)
@@ -244,29 +260,29 @@ class Expr:
                     raise Unsupported(f"referrers('{link}'), with no {src} in the model")
                 return f"Refs({self.objvar}, Seq_{ident(self.d.links[link].from_)}, {tla_str(link)}, Get(o, \"id\"))"
             case Call(name, _):
-                raise Unsupported(f"the function {name}()")
-        raise Unsupported(f"the expression {n!r}")
+                raise Unsupported(f"the function {name}()", gap=f"function:{name}")
+        raise Unsupported(f"the expression {n!r}", gap=f"expression:{type(n).__name__}")
 
     def path(self, root: str, attrs: tuple[str, ...]) -> str:
         if root == "new" and self.old is not None:
             root = "target"                             # a reaction's `when`: `new` is the changed object
         if root == "old" and self.old is not None:
             if attrs and attrs[0] in self.links:
-                raise Unsupported(f"the path old.{'.'.join(attrs)} (a link of the state before)")
+                raise Unsupported(f"the path old.{'.'.join(attrs)} (a link of the state before)", gap="old-link-path")
             out = f"R({self.old})"
             for a in attrs:
                 out = f"Attr({out}, {tla_str(a)})"
             return out
         if root in self.bound:                          # an item a quantifier binds: a linked object
             if len(attrs) > 1 and any(a in self.d.links for a in attrs[:-1]):
-                raise Unsupported(f"the path {root}.{'.'.join(attrs)} (a link of a bound item)")
+                raise Unsupported(f"the path {root}.{'.'.join(attrs)} (a link of a bound item)", gap="bound-item-link-path")
             out = self.bound[root]
             for a in attrs:
                 out = f"Attr({out}, {tla_str(a)})"
             return out
         if root == "target":
             if not attrs:
-                raise Unsupported("the whole target")
+                raise Unsupported("the whole target", gap="whole-target")
             if attrs[0] in self.links:
                 return self.link(attrs)
             base = "R(o)"
@@ -274,7 +290,7 @@ class Expr:
             base = self.actor
         elif root == "params":
             if not attrs:
-                raise Unsupported("the whole params")
+                raise Unsupported("the whole params", gap="whole-params")
             if attrs[0] not in self.params:
                 base, attrs = "N", ()                     # an undeclared or optional param is null
             else:
@@ -297,10 +313,10 @@ class Expr:
         out = f"Link{'Many' if many else 'One'}({src}, Get(o, {tla_str(attrs[0])}))"
         if len(attrs) > 1:
             if many:
-                raise Unsupported(f"the link path target.{'.'.join(attrs)} (a field of many)")
+                raise Unsupported(f"the link path target.{'.'.join(attrs)} (a field of many)", gap="link-path-many")
             if (not self.joint and attrs[1] in changed_fields(self.d).get(lk.to, set())) or \
                     any(l.from_ == lk.to and n == attrs[1] for n, l in self.d.links.items()):
-                raise Unsupported(f"the link path target.{'.'.join(attrs)} (a field that changes, or a link)")
+                raise Unsupported(f"the link path target.{'.'.join(attrs)} (a field that changes, or a link)", gap="link-path-changing")
             for a in attrs[1:]:
                 out = f"Attr({out}, {tla_str(a)})"
         return out
@@ -444,6 +460,8 @@ def export(d: Domain, name: str | None = None, bound: int = BOUND) -> Export:
                      f"/\\ Key_{q}(obj[x]) = k}}")
         if r.blocks:
             out.left_out[f"reservation {rid}"] = "its claims and blocks are modeled; a key closed by a blocks action is not"
+            from ..gaps import record as gap_signal
+            gap_signal("left-out", "tla:reservation-closed-key", f"reservation {rid}")
 
     # Invariants first: a step reads NextLag, which reads them (TLA+ defines before use).
     invs = []
@@ -454,7 +472,7 @@ def export(d: Domain, name: str | None = None, bound: int = BOUND) -> Export:
         try:
             body = Expr(d, inv.on, "N", {}, joint)(inv.check)
         except Unsupported as e:
-            out.left_out[f"invariant {inv.id}"] = f"it uses {e}"
+            _left(out.left_out, f"invariant {inv.id}", e)
             continue
         op = ident("Inv", inv.id)
         holds = f"(LET o == obj[i] IN Pass({body}))"
@@ -482,7 +500,7 @@ def export(d: Domain, name: str | None = None, bound: int = BOUND) -> Export:
             try:
                 steps = _create(d, name_, a, actors, ids, fresh[a.creates], joint, keep)
             except Unsupported as e:
-                out.left_out[name_] = f"it uses {e}"
+                _left(out.left_out, name_, e)
                 continue
             if not steps:
                 out.left_out[name_] = "no actor of the model may take it"
@@ -499,7 +517,7 @@ def export(d: Domain, name: str | None = None, bound: int = BOUND) -> Export:
         try:
             steps = _action(d, name_, a, tr, actors, ids, joint, keep)
         except Unsupported as e:
-            out.left_out[name_] = f"it uses {e}"
+            _left(out.left_out, name_, e)
             continue
         if not steps:
             out.left_out[name_] = "no actor of the model may take it, or no cell allows it"
@@ -513,7 +531,7 @@ def export(d: Domain, name: str | None = None, bound: int = BOUND) -> Export:
                 try:
                     steps = _system_move(d, kind, xid, x, lines, keep)
                 except Unsupported as e:
-                    out.left_out[f"{kind} {xid}"] = f"it uses {e}"
+                    _left(out.left_out, f"{kind} {xid}", e)
                     continue
                 lines += [s for _, s in steps]
                 out.steps += [o for o, _ in steps]
@@ -521,7 +539,7 @@ def export(d: Domain, name: str | None = None, bound: int = BOUND) -> Export:
         try:
             steps = _operation(d, op_name, op, actors, ids, lines, post)
         except Unsupported as e:
-            out.left_out[f"operation {op_name}"] = f"it uses {e}"
+            _left(out.left_out, f"operation {op_name}", e)
             continue
         lines += [s for _, s in steps]
         out.steps += [o for o, _ in steps]
@@ -569,7 +587,7 @@ def _action(d: Domain, name: str, a: Any, tr: Any, actors: dict[str, Any], ids: 
         from ..decl.rules import meets
         if tr is None:              # no matrix (joint model only): the action leaves the state as it is
             if covering(d, name, None):
-                raise Unsupported("an outcome rule on an object with no matrix")
+                raise Unsupported("an outcome rule on an object with no matrix", gap="outcome-rule-no-matrix")
             moves.append('<<"-", "-">>')
         for state, cells in (tr.matrix.items() if tr is not None else ()):
             to = _resolve(cells.get(name, "undecided"), actor.roles)
@@ -597,7 +615,7 @@ def _action(d: Domain, name: str, a: Any, tr: Any, actors: dict[str, Any], ids: 
         for e in a.effects:
             for key, v in (e.set or {}).items():
                 if key.startswith("new."):
-                    raise Unsupported("new.")
+                    raise Unsupported("new.", gap="new-path")
                 attr = key.split(".", 1)[1] if key.startswith("target.") else key
                 sets[attr] = f"Store({ex(v)})" if isinstance(v, str) else value(v)
         op = ident("Step", name, role)
@@ -729,7 +747,7 @@ def _operation(d: Domain, name: str, op: Any, actors: dict[str, Any], ids: list[
         if not any(o.startswith(ident("Do", step.do, "system") + "(") for o in defined):
             raise Unsupported(f"the step {step.do}, which the model leaves out")
         if any(p not in a.params or a.params[p].optional for p in step.params):
-            raise Unsupported(f"an optional param of {step.do} in a step")
+            raise Unsupported(f"an optional param of {step.do} in a step", gap="optional-param-in-step")
         ex = Expr(d, a.object_type, "Actor_system", ex_params, True)
         tid = ex(step.target)
         sargs = [ex(step.params[p]) for p, s in a.params.items() if not s.optional]
@@ -784,7 +802,7 @@ def _queued(d: Domain, modeled: list[str], lines: list[str], left_out: dict[str,
             body = Expr(d, r.on, "N", {}, True, objvar="F", old="p")(r.when)
             reach = _reach(d, r)
         except Unsupported as e:
-            left_out[f"reaction {rid}"] = f"it uses {e}"
+            _left(left_out, f"reaction {rid}", e)
             continue
         lines.append(f"When_{q}(F, o, p) == Pass({body})")
         lines.append(f"Reach_{q}(F, o) == {reach}")
@@ -834,7 +852,7 @@ def _system_move(d: Domain, kind: str, xid: str, x: Any, defined: list[str], kee
         raise Unsupported(f"its action {x.do}, which the model leaves out for `system`")
     a = d.actions[x.do]
     if any(not p.optional for p in a.params.values()):
-        raise Unsupported(f"its action {x.do}, which takes params")
+        raise Unsupported(f"its action {x.do}, which takes params", gap="system-move-params")
     rest = [k for k in keep if not k.startswith(("pending'", "fired'"))]
     tail = "".join(f"\n    /\\ {k}" for k in rest)
     q = tla_str(xid)

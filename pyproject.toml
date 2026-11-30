@@ -35,6 +35,7 @@ toprope-apply = "toprope.adapters.cli.apply:main"
 toprope-interview = "toprope.adapters.cli.interview:main"
 toprope-import = "toprope.importers.cli:main"
 toprope-proxy = "toprope.proxy.cli:main"
+toprope-gaps = "toprope.gaps.cli:main"
 
 [dependency-groups]
 dev = [
