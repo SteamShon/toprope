@@ -316,7 +316,19 @@ coordinate `error:<id>` (ADR-0063 §1); `toprope gaps` lists them.
 
 | Error | Fix |
 |---|---|
+| --shape needs --from | give the declaration the signal came from |
+| TOPROPE_TOKEN is missing or does not resolve to a caller | set TOPROPE_TOKEN to your token in the identity file |
+| exporting a gap requires a person at a terminal | run it yourself on your terminal, and read the file before you answer |
 | no gap log here: no `.toprope/` folder in this directory or above, and {…} is off or unset | run it in the repository that uses Toprope, or give --log |
+| not written | answer `y` to write it |
+| {…} is an agent; only a person exports a gap (ADR-0063 §4) | ask the person the agent acts for to run it |
+
+## `src/toprope/gaps/export.py`
+
+| Error | Fix |
+|---|---|
+| no {…} gap {…} in the log | copy the kind and coordinate from `toprope-gaps` |
+| nothing in the declaration raises {…} | give the declaration the signal came from with --domain, or export the coordinate only |
 
 ## `src/toprope/handoff/__init__.py`
 

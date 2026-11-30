@@ -47,3 +47,28 @@ An error that is the framework's own gap gives `fixed(…)` a `gap=` id: a kebab
 the function that raises it, never in a module-level constant (the signal is written when the
 message is built). A construct the exporter does not translate raises `Unsupported(…, gap=…)`.
 `tests/test_gaps.py` checks both.
+
+## Sending one upstream: `toprope-gaps export`
+
+```bash
+TOPROPE_TOKEN=<yours> uv run toprope-gaps export left-out tla:non-integer-number --identity static:ids.yaml
+TOPROPE_TOKEN=<yours> uv run toprope-gaps export left-out tla:non-integer-number --identity static:ids.yaml \
+    --shape --from billing.domain.yaml          # only when the maintainers ask for the shape
+```
+
+It writes one proposal file, `gap-<kind>-<coordinate>.yaml`, and Toprope sends nothing: you send
+it where the layer's maintainers take proposals.
+
+- **The coordinate** (the default): the kind, the coordinate, the layer, the versions, how many runs
+  and places. No place is named.
+- **The shape** (`--shape --from FILE`): also the smallest part of that declaration that raised the
+  signal: each element, the object it acts on, and that object's matrix. Every name is renamed
+  (`Object A`, `p1`, `a1`, `s1`, `r1`, `x1`, the same name to the same placeholder). Descriptions,
+  reasons and string literals become `…`, and numbers become `N`. Fixtures are never included.
+  Only the declaration language's own words stay: its keys, the check language's roots and
+  functions, and its fixed values.
+- **A person, at a terminal.** It needs `--identity`, and refuses an agent and a process with no
+  terminal. It prints the whole file and writes it only on `y`.
+
+A shape can still point at its source when its structure is unusual. The renaming guards against
+mistakes; it does not promise anonymity. Read the file before you answer.
