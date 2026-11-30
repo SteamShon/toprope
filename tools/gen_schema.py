@@ -88,6 +88,10 @@ domain = {
         {"days": {"type": "number"}, "hours": {"type": "number"}, "minutes": {"type": "number"}}, minProperties=1)},
     **obj({
         "domain": ID, "version": {"type": "integer", "minimum": 1}, "owner": {"type": "string"},
+        "builds_on": {"description": "the domain declaration this one builds on (ADR-0063 §2)", "oneOf": [
+            {"type": "string", "pattern": r"^[A-Za-z_][A-Za-z0-9_-]*@[0-9]+$"},
+            obj({"domain": ID, "version": {"type": "integer", "minimum": 1}, "from": {"type": "string"}},
+                ["domain", "version"])]},
         "purpose": obj({"problem": {"type": "string"},
                         "success_metric": obj({"name": {"type": "string"}, "definition": {"type": "string"},
                                                "direction": {"enum": ["up", "down"]}}, ["name", "direction"]),

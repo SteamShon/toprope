@@ -24,6 +24,7 @@ def _commands() -> list[tuple[str, Callable[[], argparse.ArgumentParser], str]]:
     from ..adapters.cli.interview import build_parser as interview
     from ..adapters.mcp.cli import build_parser as server
     from ..commits.cli import build_parser as commits
+    from ..gaps.cli import build_parser as gaps
     from ..harness.cli import build_parser as harness
     from ..importers.cli import build_parser as importer
     from ..proxy.cli import build_parser as proxy
@@ -48,6 +49,7 @@ def _commands() -> list[tuple[str, Callable[[], argparse.ArgumentParser], str]]:
         ("toprope-harness", harness, ""),
         ("toprope-worldmap", worldmap, ""),
         ("toprope-commits", commits, ""),
+        ("toprope-gaps", gaps, "What Toprope lacked where you used it: docs/gaps.md."),
     ]
 
 

@@ -17,6 +17,7 @@ readable schemas: [`schema/domain.v1.schema.json`](../schema/domain.v1.schema.js
 | `invariants` with `scope: aggregate` | core | implemented (M0a) |
 | `world` (fixtures, actors), `scenarios` (`do`, `read` steps) | core, scenarios | implemented (M0a) |
 | `purpose` (problem, success metric, announcement) | [Purpose](#purpose) | M0a (metadata only) |
+| `builds_on` (the domain declaration this one builds on) | [Building on a domain](#building-on-a-domain-adr-0063) | implemented (ADR-0063): compared by `toprope-gaps` |
 | `handoffs` | [Handoffs](#handoffs) | implemented (M0a, ADR-0024) |
 | composition files (`*.composition.yaml`: members and wiring) | [Handoffs](#handoffs) | implemented (M0a, ADR-0026) |
 | `approvals` on actions | [Approvals](#approvals) | defined; M0b |
@@ -312,6 +313,20 @@ purpose:
 
 Metadata only: it is shown in the world map and the change report, and it is the first
 interview topic. It never changes behavior.
+
+## Building on a domain (ADR-0063)
+
+A company's declaration can build on a shared domain declaration that holds nothing of one
+company (ADR-0063's three layers). `builds_on` names it:
+
+```yaml
+builds_on: {domain: ads, version: 3, from: ../atlas/ads.domain.yaml}   # or just `ads@3`
+```
+
+`toprope-gaps` compares the two. What this declaration adds to an object the domain declares (a
+property, a state, an action on it, an invariant over it) is an `extends-domain` gap signal: it may
+belong in the domain. What it declares on its own objects is local and raises nothing. It never
+changes behavior: the declaration runs as written, with or without `builds_on`.
 
 ## Handoffs
 

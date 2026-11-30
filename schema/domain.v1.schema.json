@@ -57,6 +57,36 @@
     "owner": {
       "type": "string"
     },
+    "builds_on": {
+      "description": "the domain declaration this one builds on (ADR-0063 \u00a72)",
+      "oneOf": [
+        {
+          "type": "string",
+          "pattern": "^[A-Za-z_][A-Za-z0-9_-]*@[0-9]+$"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "domain": {
+              "type": "string",
+              "pattern": "^[A-Za-z_][A-Za-z0-9_-]*$"
+            },
+            "version": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "from": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "domain",
+            "version"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
     "purpose": {
       "type": "object",
       "properties": {

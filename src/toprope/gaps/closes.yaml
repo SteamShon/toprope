@@ -1,0 +1,4 @@
+# The gap coordinates each Toprope release closes (ADR-0063 §6). A release adds its version and the
+# coordinates it builds; `toprope-gaps` then tells a repository that recorded one under an older
+# version to remove its workaround. Empty until the first release that closes one.
+{}

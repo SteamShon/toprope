@@ -25,7 +25,22 @@ exported.
 | `left-out` | the explorer stops at its state bound | `explore:max-states` |
 | `gap-error` | an error whose fix says Toprope does not do it yet; the catalog lists them under *Framework gaps* ([`errors.md`](errors.md)) | `error:<id>`, e.g. `error:proxy-shared-store-lock` |
 
-`around-gate`, `extends-domain` and `local-patch` come with the rest of ADR-0063.
+| `extends-domain` | a declaration that `builds_on` a domain adds a property, a state, an action or an invariant to an object the domain declares (recorded by `toprope-gaps --domain`, once per addition) | `domain:<domain>:objects.<Object>.<part>`: the domain's element, never the addition |
+
+`around-gate` and `local-patch` come with the rest of ADR-0063.
+
+## Reading it: `toprope-gaps`
+
+```bash
+uv run toprope-gaps                                   # the gaps this repository recorded
+uv run toprope-gaps --domain billing.domain.yaml      # and what it adds to the domain it builds on
+```
+
+One line per gap: the layer that fixes it (`framework` or `domain`; anything else is local and
+raises nothing), what was hit, how many runs (or places) hit it, and what to do meanwhile: the
+error's own fix for a gap error, otherwise the kind's. A gap that a newer release closes, as the
+installed version's `toprope/gaps/closes.yaml` lists it, says so and tells you to remove your
+workaround. `--json` prints the rows.
 
 ## Marking a gap in the code
 An error that is the framework's own gap gives `fixed(…)` a `gap=` id: a kebab-case literal, in
