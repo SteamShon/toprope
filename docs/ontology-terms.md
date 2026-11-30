@@ -73,7 +73,7 @@ uv run toprope-verify api.yaml --from openapi --domain shop                     
 |---|---|
 | MCP: `toprope-server` serves the declaration's actions as tools, and `verify`, so a platform's agent can check a proposed change; `toprope-proxy` puts the rules in front of an MCP server you already have | |
 | `toprope-verify`: one report with `report_version`, its shape in [`schema/verify-report.v1.schema.json`](../schema/verify-report.v1.schema.json); `--from KIND` verifies what an importer drafts | |
-| `toprope-import openapi \| sql \| workflow \| mcp \| rules`: a proposed draft from what you have | import from an OSDK `OntologyFullMetadata` JSON; import from LinkML and SHACL; export of the semantic layer to LinkML |
+| `toprope-import openapi \| sql \| workflow \| mcp \| rules \| osdk`: a proposed draft from what you have; `osdk` reads an OSDK `OntologyFullMetadata` JSON. Its submission criteria are not in that metadata, so each becomes a question | import from LinkML and SHACL; export of the semantic layer to LinkML |
 
 Imports write `proposed` elements only. What the source cannot say becomes a question, and a
 person confirms the draft before anything runs.

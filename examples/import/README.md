@@ -10,6 +10,8 @@ uv run toprope-import openapi examples/import/orders.openapi.yaml --domain shop 
 uv run toprope-import sql examples/import/orders.sql --domain shop --out /tmp/shop-db.domain.yaml
 uv run toprope-import workflow examples/import/support.workflow.json --domain support --out /tmp/support.domain.yaml
 uv run toprope-import rules examples/import/rules --via tree --questions /tmp/rules.yaml
+uv run toprope-import osdk examples/import/bike-rental.ontology.json --domain rental --out /tmp/rental.domain.yaml
+uv run toprope-verify examples/import/bike-rental.ontology.json --from osdk --domain rental   # and verify the draft
 ```
 
 | Source | Becomes |
@@ -19,6 +21,7 @@ uv run toprope-import rules examples/import/rules --via tree --questions /tmp/ru
 | SQL `CREATE TYPE … AS ENUM`, `CHECK (… IN …)` | enum facts of the table's thing |
 | a workflow export (`statuses`, `transitions` with `from`, `to`, `name`) | stages, actions, and a cell for each allowed move; every other cell stays `undecided`, for the interview |
 | an MCP server's tools (`mcp`, read with the `mcp` reader from its command or URL) | a proposed action for each tool that changes something, with its call and reply; read-only tools as read bindings; a draft binding (`--binding-out`) |
+| an ontology platform's full metadata (`osdk`: the OSDK `OntologyFullMetadata` JSON, ADR-0064) | things and their scalar facts (the id and a link's foreign key are left to the link); links with their cardinality; actions with typed or `ref` params, a range as a precondition, a closed list as an `enum`, `creates` or `target` and `set` effects from the full rules. Questions for what the metadata does not carry: each action's submission criteria, who may take it, each thing's stages, and every rule, argument or type a declaration cannot say. A field it does not know is refused by name (`unknown_fields: ask` in the profile's options asks instead). `bike-rental.ontology.json` was written for this example |
 | `AGENTS.md`, skill files, any Markdown (`rules`; a folder with `--via tree`) | no element: each sentence that binds someone (must, never, only, cannot, do not, always, before) becomes a question citing its file and line; two that say opposite things about the same thing are a conflict, both places named. Code, headings and skill front matter are skipped |
 
 `examples/import/rules/` holds an `AGENTS.md` and a skill that contradict each other on purpose

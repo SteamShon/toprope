@@ -447,6 +447,13 @@ coordinate `error:<id>` (ADR-0063 §1); `toprope gaps` lists them.
 |---|---|
 | {…} is not {…}: its top level is a {…}, not a mapping | give the {…} document itself |
 
+## `src/toprope/importers/extractors/osdk.py`
+
+| Error | Fix |
+|---|---|
+| {…} has field(s) the osdk importer does not know (@osdk/foundry.ontologies 2.89.0): {…} | set `unknown_fields: ask` in the profile's options to turn each into a question, or update the importer to the newer shape |
+| {…} is not JSON ({…}) | give the ontology's full metadata as a JSON file |
+
 ## `src/toprope/importers/loop.py`
 
 | Error | Fix |

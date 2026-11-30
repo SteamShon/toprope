@@ -85,11 +85,12 @@ def stages(out: Extraction, obj: str, field: str, states: list[str], ref: str) -
 
 from .mcp import McpExtractor
 from .openapi import OpenAPIExtractor
+from .osdk import OsdkExtractor
 from .rules import RulesExtractor
 from .sql import SQLExtractor
 from .workflow import WorkflowExtractor
 
-BUILTIN = [McpExtractor(), OpenAPIExtractor(), RulesExtractor(), SQLExtractor(), WorkflowExtractor()]
+BUILTIN = [McpExtractor(), OpenAPIExtractor(), OsdkExtractor(), RulesExtractor(), SQLExtractor(), WorkflowExtractor()]
 
 __all__ = ["BUILTIN", "TYPES", "Any", "Candidate", "Extraction", "Profile", "a_", "enum_fact", "ignored", "mapping", "pascal", "put",
            "singular", "snake", "stages"]
