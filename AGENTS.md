@@ -104,6 +104,14 @@ state; they link here. The README claim-status table stays in the README, becaus
 - **CI enforces this.** `.github/workflows/status.yml` runs `tools/status_check.py` on every
   PR. It also checks that the file keeps its sections: Summary, Next, Left from reviews,
   Open questions.
+- **The work log, [`notes/ko/worklog.md`](notes/ko/worklog.md)**, is how the researcher, who
+  follows part-time, and an agent starting a session find where things are.
+  - It is dated and newest first. Each entry says what was finished (PRs), what was decided
+    (ADRs), what to know, what is in progress, and **what is left for the researcher**.
+  - STATUS stays the full snapshot. The log links to it.
+  - **Every PR into `develop` adds to the log, or updates that day's entry.** For an umbrella,
+    its own PR does this, not each sub-PR. Otherwise the description has a line
+    `worklog: no change - <reason>`. The same `status` check enforces this.
 - **Each release trims it.** In the cleanup PR before a release: collapse what the release
   ships (the release PR description lists it) into one line per milestone, remove anything no
   longer true, handle review leftovers older than one release (resolve, keep with a reason,
@@ -151,6 +159,8 @@ state; they link here. The README claim-status table stays in the README, becaus
 
 ## Rules for coding agents
 
+- At the start of a session, read the work log's latest entry and `docs/STATUS.md` before
+  anything else.
 - Before starting, cut a work branch from `origin/develop`. If you are given a session
   branch, base it on `origin/develop`, and target your PR at `develop`.
 - Never push to `main` or `develop`, and never open a PR into `main` unless the
@@ -181,6 +191,7 @@ check starts enforcing a rule, and drop a rule from the text once its mistake ca
 |---|---|
 | `docs/STATUS.md` is current in every PR into `develop` or `umbrella/*` | `status` workflow (`tools/status_check.py`) |
 | A release PR follows a cleanup PR | `status` workflow (`Cleaned for release`) |
+| Every PR into `develop` adds to the work log (`notes/ko/worklog.md`) or says why not | `status` workflow (`tools/status_check.py`) |
 | Tests pass on the memory and SQLite stores | `checks` workflow (`uv run pytest -n auto`, in parallel) |
 | A frozen instrument changes only through `amend` | `checks` workflow (`instruments.py verify --run` for M1; `instruments.py verify experiments/m2` once M2's preregistration is frozen) |
 | A workspace source points at files that exist (#91) | `Workspace.stale_sources`, tested in `checks` |
