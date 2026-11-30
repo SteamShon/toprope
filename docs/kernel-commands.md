@@ -459,3 +459,21 @@ As a person: write one gap's proposal file to send upstream.
 | `--shape` | add the anonymous shape (when the maintainers ask) |
 | `--from` `DECLARATION` | with --shape: the declaration the signal came from |
 | `--out` `OUT` | the file to write (default: gap-<kind>-<coordinate>.yaml here) |
+
+## `toprope-verify`
+
+`toprope-verify`: can this ontology's rules be broken? One versioned JSON report (ADR-0064 §3).
+
+The report's shape: schema/verify-report.v1.schema.json.
+
+| Argument | What |
+|---|---|
+| `DECLARATION` | a *.domain.yaml (or, with --from, the source to import) |
+| `--from` `KIND` | draft the source with this importer first |
+| `--domain` `DOMAIN` | with --from: the draft's domain name |
+| `--via` `VIA` | with --from: the reader (default: a file) |
+| `--levels` `LEVELS` | comma-separated levels (default: all three) (default `model,execution,mcp`) |
+| `--tlc` `JAR` | model-check with this pinned tla2tools.jar |
+| `--depth` `DEPTH` | exploration depth (default `5`) |
+| `--examples` `EXAMPLES` | exploration examples (0 disables) (default `200`) |
+| `--json` `FILE` | write the report here (default: print it) |

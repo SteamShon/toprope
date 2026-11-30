@@ -63,16 +63,16 @@ the rules allow a state nobody meant to allow:
 - **Gaps**: where Toprope cannot check something, it says so (`toprope-gaps`, ADR-0063).
 
 ```bash
-uv run toprope-harness --domain shop.domain.yaml                       # the harness
-uv run toprope-harness --domain shop.domain.yaml --ci --json report.json --tlc tla2tools.jar
+uv run toprope-verify shop.domain.yaml --json report.json --tlc tla2tools.jar   # every check, one report
+uv run toprope-verify api.yaml --from openapi --domain shop                     # a draft from what you have
 ```
 
 ## Connecting it to your platform
 
 | Today | Planned (ADR-0064) |
 |---|---|
-| MCP: `toprope-server` serves the declaration's actions as tools; `toprope-proxy` puts the rules in front of an MCP server you already have | `verify` as an MCP tool, so a platform's agent can check a proposed change |
-| `toprope-harness --ci --json`: one report for CI | `toprope-verify`, with a versioned report and a published JSON Schema |
+| MCP: `toprope-server` serves the declaration's actions as tools, and `verify`, so a platform's agent can check a proposed change; `toprope-proxy` puts the rules in front of an MCP server you already have | |
+| `toprope-verify`: one report with `report_version`, its shape in [`schema/verify-report.v1.schema.json`](../schema/verify-report.v1.schema.json); `--from KIND` verifies what an importer drafts | |
 | `toprope-import openapi \| sql \| workflow \| mcp \| rules`: a proposed draft from what you have | import from an OSDK `OntologyFullMetadata` JSON; import from LinkML and SHACL; export of the semantic layer to LinkML |
 
 Imports write `proposed` elements only. What the source cannot say becomes a question, and a
