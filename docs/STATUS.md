@@ -6,7 +6,7 @@ this page); plans live in [`roadmap.md`](roadmap.md) and the milestone and exper
 Every PR into `develop` or an `umbrella/*` branch fixes any line here it makes untrue, or says
 why not; each release trims it ([`AGENTS.md`](../AGENTS.md), "Progress").
 
-Updated: 2026-11-29
+Updated: 2026-11-30
 
 Legend: ✅ done · 🟡 in part · ⬜ not started
 
@@ -471,7 +471,7 @@ the gate, guards over other objects, calls whose answer never came, and periodic
 | Sync: list tools (`sync:` in the binding, in its hash), `--sync` with a report, `DriftObserved` from sync and `load`, refusal of a gated call on drift, `--resolve-drift --keep gate\|server` by a person, `MissingOnServer` | ✅ | #290 |
 | Reservations: claims, capacity and `blocks` on a stream per key, undone when the object's append loses, claims held by seeded objects; `enforced_by`; the joint TLA+ export guards moves with them; stores list streams by type (`streams_of`, an index in SQLite and PostgreSQL, filled once for an older store); the `library` example and its no-reservation seeded break | ✅ | #291 |
 | Unknown outcomes: a service with no answer raises `NoAnswer`, recorded `EffectUnknown` (status `unknown`), never sent again by itself; gated calls on the object refused while unknown; `read_back: {tool, done}` and `--resolve`; `--resolve-unknown --happened` by a person | ✅ | #292 |
-| Periodic measurement: `toprope-proxy --tick-every` ticks in the proxy's process under the gate's lock, audited; a tool bound to an action only `system` takes is not offered to agents; both paths (timer + proxy, outside scheduler + a recording action) in `examples/proxy/README.md` | ✅ | |
+| Periodic measurement: `toprope-proxy --tick-every` ticks in the proxy's process under the gate's lock, audited; a tool bound to an action only `system` takes is not offered to agents; both paths (timer + proxy, outside scheduler + a recording action) in `examples/proxy/README.md` | ✅ | #293 |
 
 ## M0b, M2 to M5
 
@@ -538,6 +538,7 @@ Not started. Plans: [`roadmap.md`](roadmap.md).
    This needs a format change to the probe suite (an ADR). M1 keeps the hand-written setups in
    `experiments/m1/phase_b/probes.py`, built only from the approved tools on a separate domain
    (decided 2026-11-06).
+10. ADR-0063 (proposed): gaps found where Toprope is used reach the framework or the domain as gap signals, `toprope gaps`, and an anonymous shape a person sends. The researcher accepts or changes it; then it is built as an umbrella in four parts.
 
 ## Left from reviews
 
