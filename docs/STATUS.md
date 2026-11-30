@@ -538,7 +538,7 @@ Not started. Plans: [`roadmap.md`](roadmap.md).
    This needs a format change to the probe suite (an ADR). M1 keeps the hand-written setups in
    `experiments/m1/phase_b/probes.py`, built only from the approved tools on a separate domain
    (decided 2026-11-06).
-10. ADR-0063 (proposed): gaps found where Toprope is used reach the framework or the domain as gap signals, `toprope gaps`, and an anonymous shape a person sends. The researcher accepts or changes it; then it is built as an umbrella in four parts.
+10. ADR-0063 (accepted, #294): gap signals where Toprope runs, `toprope gaps`, and a coordinate or anonymous shape a person sends. Built in umbrella `umbrella/upstream-gaps`, in four parts.
 
 ## Left from reviews
 

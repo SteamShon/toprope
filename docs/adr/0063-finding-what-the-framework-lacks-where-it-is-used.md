@@ -1,11 +1,12 @@
 # ADR-0063: Finding what the framework lacks, where it is used
 
 - Link: ⑤ evolves (the framework and its domains change from what their use finds), ① iterate
-  safely (a gap is found by a check, not by luck) · Status: **proposed**, 2026-11-30. The
+  safely (a gap is found by a check, not by luck) · Status: **accepted**, 2026-11-30. The
   researcher asked for the way a gap found in a company's use reaches the framework or the
   domain, without the company having to see or generalize it ("A 해줘 … 인터널에서는 일반화하는
-  역량이 없잖아 … 발견도 못할 수 있어"). Drafted by the assistant. The researcher accepts it,
-  or changes it, before it is built.
+  역량이 없잖아 … 발견도 못할 수 있어"). Drafted by the assistant. The researcher accepted it
+  with the assistant's recommended answers to its three open questions ("추천대로 가자. 머지하고
+  umbrella 진행해"): §4's two levels, §5's thresholds by kind, §7.
 - Extends: ADR-0049 (every error names its fix), ADR-0052 (`toprope-proxy`), ADR-0059 §1 (the
   second, unrelated domain decides what is the framework's).
 
@@ -49,8 +50,8 @@ compiler runs on your machine and tells you, and its authors never hear of it.
 ### 1. The framework records gap signals where it runs
 Where Toprope already refuses, leaves something out, or sees work done around it, it writes a
 **gap signal** to a local log, `.toprope/gaps.jsonl`, in the repository it runs in. For a gap that
-shows in work going through Toprope, nobody has to notice. A signal holds its kind, its **framework coordinate** (below), the framework's version,
-and how often and when it was seen. It also holds a pointer into the local repository, which is
+shows in work going through Toprope, nobody has to notice. A signal holds its kind, its
+**framework coordinate** (below), the framework's version, and how often and when it was seen. It also holds a pointer into the local repository, which is
 never exported.
 
 | Kind | Raised by | Coordinate |
@@ -96,16 +97,22 @@ its own objects is local, and raises nothing.
 The person in the internal layer reads this list. They do not need to know how Toprope works to
 read it.
 
-### 4. What leaves is a shape, and a person sends it
-`toprope gaps export <gap>` writes a **proposal file** for one gap. It holds only:
-- the framework coordinate, the signal kind, the versions, the counts;
-- a **shape**: the smallest part of the declaration that raises the signal, made anonymous
-  mechanically:
+### 4. What leaves is a coordinate, or on request a shape, and a person sends it
+`toprope gaps export <gap>` writes a **proposal file** for one gap, at one of two levels:
+- **Coordinate** (the default): the framework coordinate, the signal kind, the versions, the
+  counts. It holds nothing of the company.
+- **Shape** (`--shape`, only when the layer's maintainers ask for one to generalize a gap they are
+  promoting): the coordinate, and the smallest part of the declaration that raises the signal,
+  made anonymous mechanically:
   - names renamed (`Object A`, `action a1`, `property p1`);
   - descriptions, strings, enum values, fixtures and numbers dropped;
   - expressions kept, with the renamed names.
 
 Nothing else is in it: no source, no log line, no data, no free text.
+
+The export does not measure the domain's size. A large domain's distinctive part identifies its
+source as well as a small one does. Promotion (§5) needs only coordinates; a shape is needed only
+to write the example, and by then the gap is known to be shared.
 
 - **A person sends it.** The command shows the whole file and asks for one confirmation at a
   terminal, as `--confirm-binding` does (ADR-0052 §7). An agent cannot export or send. The
@@ -117,15 +124,16 @@ Nothing else is in it: no source, no log line, no data, no free text.
   may refuse to send it.
 
 ### 5. Generalizing happens upstream, and is counted
-A layer's maintainers receive shapes from many uses. They generalize; the internal layer never
-has to:
-- **Same coordinate, two unrelated sources: promote.** That is ADR-0059 §1's test, now counted
-  instead of judged. The maintainers write the unrelated-domain example, the failing test and the
-  ADR, as ADR-0062 did by hand.
-- **One source: a candidate.** It is kept with its local workaround documented, until a second one
-  comes.
-- **A domain shape** goes to the domain's maintainers the same way, and becomes a domain change if a
-  second company needs it.
+A layer's maintainers receive coordinates from many uses. They generalize; the internal layer
+never has to. When a gap is promoted, they write the unrelated-domain example, the failing test
+and the ADR, as ADR-0062 did by hand. Until then it is a candidate, with its local workaround
+documented. How many sources promote a gap depends on its kind:
+
+| Kind | Promoted at | Why |
+|---|---|---|
+| `not-built`, `left-out`, `gap-error` | one source | The framework already names these as its own. A hit only moves them up its queue. |
+| `around-gate`, `local-patch` | two unrelated sources: other organizations, in other domains | They may be one company's habit. That is ADR-0059 §1's test, now counted instead of judged. |
+| `extends-domain` | two unrelated sources: other organizations, in the same domain | The same test, for the domain layer. |
 
 ### 6. Nobody waits
 - The internal repository pins the framework's version and the domain's (`builds_on`). Its
@@ -133,24 +141,30 @@ has to:
 - A release lists the coordinates it closes. When the pinned version is raised, `toprope gaps`
   reports each closed gap and the local workaround to remove.
 
+### 7. A domain with no maintainer
+Proposals for a domain that has no maintainer of its own go to the framework's maintainers,
+labelled with the domain's name, until it has one. Then the labelled queue moves to them whole.
+At this size the same people keep the framework and its first domains, so one queue costs least,
+and a domain whose proposals went nowhere would be a fork in all but name.
+
 ## Consequences
 - **New:**
   - the gap log;
   - `builds_on`;
-  - `toprope gaps` and `toprope gaps export`;
+  - `toprope gaps` and `toprope gaps export` (coordinate by default, `--shape` on request);
   - catalog ids and `gap` marks;
   - the proxy's `around-gate` signals;
   - a "closes" list in release notes.
 - **Built as an umbrella once accepted:**
   1. the gap log, with the `not-built`, `left-out` and `gap-error` signals;
   2. `builds_on`, `extends-domain` and `toprope gaps`;
-  3. the export with its anonymizer, tested against a declaration with every kind of name, string
-     and number in it;
+  3. the export at both levels, with the shape's anonymizer, tested against a declaration with
+     every kind of name, string and number in it;
   4. the proxy's signals and the release list.
 - **Unchanged:** nothing is sent by Toprope, ever. A repository that never runs `toprope gaps
   export` sends nothing.
 - **The rule-enforcement table in `AGENTS.md`** gains a row: "What leaves a repository as a
-  proposal is a mechanically anonymous shape, sent by a person". It is enforced by the export
+  proposal is a coordinate, or a mechanically anonymous shape, sent by a person". It is enforced by the export
   command and its anonymizer test.
 
 ## Rejected
@@ -163,36 +177,3 @@ has to:
   The forks drift apart, and the company's knowledge ends up in the shared layers.
 - **Relying on people to notice and write it up.** That is how it works now, and it fails for the
   reasons in the Context.
-
-## Open questions
-The assistant's recommendation follows each question. The researcher decides.
-
-1. **How small can a domain be before its shape identifies its source? Should the export refuse
-   below a size?**
-   - *Recommended:* do not measure the domain. Export in two levels:
-     - **Coordinate only** (the default): the kind, the coordinate, the versions, the counts. It
-       holds nothing of the company.
-     - **Shape**: opt-in, and only when upstream asks for one to generalize a gap it is promoting.
-   - *Why:*
-     - A large domain's distinctive part identifies its source as well as a small domain does, so
-       size is the wrong measure.
-     - Promotion (§5) needs only coordinates. A shape is needed only to write the example, and by
-       then the gap is known to be shared.
-2. **Where do proposals go for a domain with no maintainer yet?**
-   - *Recommended:* the framework's maintainers keep them, labelled with the domain's name, until
-     the domain has a maintainer of its own.
-   - *Why:*
-     - At this size the same people keep the framework and its first domains, so one queue costs
-       least.
-     - A domain whose proposals go nowhere is a fork in all but name.
-     - The label lets the queue move whole when a maintainer comes.
-3. **Is a count of two unrelated sources enough to promote, or should the threshold depend on the
-   kind of signal?**
-   - *Recommended:* it depends on the kind.
-     - **One source** for `not-built`, `left-out` and `gap-error`. The framework already names these
-       as its own; a hit only moves them up the queue.
-     - **Two unrelated sources** for `around-gate`, `local-patch` and `extends-domain`. These may be
-       one company's habit. For the framework, "unrelated" means another organization in another
-       domain. For a domain, it means another organization in the same domain.
-   - *Why:* ADR-0059 §1's test is about telling the general from the particular. A gap the framework
-     already declares needs no test; a workaround does.
