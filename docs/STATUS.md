@@ -484,8 +484,8 @@ coordinate or an anonymous shape a person sends.
 | ADR-0063: gap signals, `builds_on`, `toprope gaps`, export by a person, promotion by kind | ✅ | #294 |
 | Gap log (`.toprope/gaps.jsonl`, `TOPROPE_GAPS`, once per run), with `not-built` (schema paths), `left-out` (the exporter's own gaps as `tla:<code>`, not the world's; `explore:max-states`) and `gap-error` signals (`fixed(…, gap=…)`, listed under *Framework gaps* in `docs/errors.md`); ids go on gap entries only; [`docs/gaps.md`](gaps.md) | ✅ | #296 |
 | `builds_on` (`ads@3`, or with `from:`), `extends-domain` (the domain's element as the coordinate; recorded once per addition), `toprope-gaps` (the layer, how often, what to do meanwhile with a gap error's own fix, closed by a release in `toprope/gaps/closes.yaml`; `--json`) | ✅ | #297 |
-| `toprope-gaps export KIND COORD`: the coordinate by default; `--shape --from FILE` adds the smallest part that raised it, every name renamed, strings and numbers dropped, no fixtures (tested against a declaration full of a company's names, strings and numbers); `--identity`, a person at a terminal, `y` to write; Toprope sends nothing; `left-out` signals now name their element locally | ✅ | |
-| The proxy's `around-gate` signals; a release's list of the coordinates it closes; the `AGENTS.md` row | ⬜ | |
+| `toprope-gaps export KIND COORD`: the coordinate by default; `--shape --from FILE` adds the smallest part that raised it, every name renamed, strings and numbers dropped, no fixtures (tested against a declaration full of a company's names, strings and numbers); `--identity`, a person at a terminal, `y` to write; Toprope sends nothing; `left-out` signals now name their element locally | ✅ | #298 |
+| `around-gate` from the proxy (`proxy:drift`, `proxy:unknown-without-read-back`; an unbound tool used beside the gate cannot be seen, so it is not counted); `local-patch` (`RECORD` hash, a local checkout changed since its tag, a git install); `closes.yaml` in the release steps; two `AGENTS.md` rows; the proxy's unknown-outcome functions, defined twice by #293's merge, kept once, and a check that fails on such a copy | ✅ | |
 
 ## M0b, M2 to M5
 

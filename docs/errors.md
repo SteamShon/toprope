@@ -533,7 +533,6 @@ coordinate `error:<id>` (ADR-0063 §1); `toprope gaps` lists them.
 | Unknown or missing credentials | connect with a token the proxy's identity knows |
 | cannot read the binding {…}: {…} | give the binding's YAML file |
 | it did not happen | send the call again with a new key |
-| it did not happen | send the call again with a new key |
 | no kernel services in this proxy for {…} | call only `mcp:` tools from a declaration served by toprope-proxy |
 | the binding passes {…} to the server, and the proxy's environment does not set it | set {…} before starting the proxy |
 | the binding {…} has unknown key(s) {…} | keep only `upstream`, `tools`, `sync` and the `confirmed` record `toprope-proxy --confirm-binding` writes |

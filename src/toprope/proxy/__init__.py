@@ -518,6 +518,9 @@ def _drift_event(ex: Any, oid: str, obj_type: str, etype: str, payload: dict[str
     from ..semantics.model import SYSTEM
     from ..semantics.types import Event
     stream = DRIFT + oid
+    if etype == "DriftObserved":           # work done around the gate (ADR-0063 §1); the type stays local
+        from ..gaps import record
+        record("around-gate", "proxy:drift", obj_type)
     ex.store.append(stream, ex.store.version(stream), [Event(
         etype, stream, "Drift", at=datetime.now(UTC), actor=(actor or SYSTEM).ref(), kind="drift",
         payload={"object": oid, "type": obj_type, **payload}, domain_version=ex.d.version)])
@@ -885,92 +888,8 @@ def resolve_unknown_by_person(ex: Any, eid: str, happened: bool, caller: Any) ->
     evs = ex.store.read(f"{EFFECT_PREFIX}{eid}")
     if not evs or evs[-1].type != "EffectUnknown":
         raise LookupError(fixed(f"{eid} is not an unknown effect", "run `toprope-proxy --resolve` to list the unknown ones"))
-    return _settle(ex, eid, happened, {}, {"decided_by": caller.actor.id, "actor": caller.actor.ref()})
-
-
-# -- unknown outcomes (ADR-0062 §3) -----------------------------------------------------------------
-def unknown_effects(ex: Any, oid: str) -> list[str]:
-    """The ids of the effects on this object whose outcome is unknown."""
-    from ..handoff import EFFECT_PREFIX, effect_id
-    out = []
-    for e in ex.store.read(oid):
-        if e.kind == "outbox" and e.type == "EffectRequested":
-            evs = ex.store.read(f"{EFFECT_PREFIX}{effect_id(e)}")
-            if evs and evs[-1].type == "EffectUnknown":
-                out.append(effect_id(e))
-    return out
-
-
-def _settle(ex: Any, eid: str, happened: bool, answer_: dict[str, Any], how: dict[str, Any]) -> dict[str, Any]:
-    """Record what an unknown effect turned out to be: it happened (its reply takes the answer) or
-    it did not (failed, so the same call can be sent again with a new key)."""
-    from ..handoff import EFFECT_PREFIX, effect_id
-    from ..semantics.types import Event
-    stream = f"{EFFECT_PREFIX}{eid}"
-    unknown = ex.store.read(stream)[-1]
-    pl = unknown.payload
-    obj = pl["object"]
-    requested = next(e for e in ex.store.read(obj) if e.kind == "outbox" and effect_id(e) == eid)
-    if happened:
-        reply = ex.d.actions[pl["reply"]]
-        params = {k: v for k, v in {**answer_, "ok": True}.items() if k in reply.params}
-        o = ex.receive_kernel_reply(eid, pl["reply"], obj, params, requested_at=requested.version)
-        etype, detail = "EffectSucceeded", {"status": o.status, "code": o.code, "reason": o.reason,
-                                            "result": {"ok": True, **{k: v for k, v in answer_.items() if k in reply.params}}}
-    else:
-        etype, detail = "EffectFailed", {"status": "failed", "code": "did-not-happen", "reason": None,
-                                         "result": {"ok": False, "error": fixed("it did not happen", "send the call again with a new key")}}
-    ex.store.append(stream, ex.store.version(stream), [Event(
-        etype, stream, unknown.aggregate, at=datetime.now(UTC), actor=how.pop("actor", None), kind="handoff",
-        payload={"object": obj, "service": pl.get("service"), "reply": pl.get("reply"), **detail, **how},
-        domain_version=ex.d.version, causation=eid)])
-    return {"effect": eid, "object": obj, "happened": happened, **{k: detail[k] for k in ("status", "code")}}
-
-
-def resolve_unknown(ex: Any, binding: Binding, upstream: Upstream) -> dict[str, Any]:
-    """Read back every unknown effect whose tool names `read_back` (ADR-0062 §3)."""
-    from ..handoff import EFFECT_PREFIX, effect_id
-    from ..expr import Env, EvalError, evaluate, parse
-    report: dict[str, Any] = {"happened": [], "did_not_happen": [], "still_unknown": []}
-    for stream in ex.store.streams():
-        if not stream.startswith(EFFECT_PREFIX):
-            continue
-        evs = ex.store.read(stream)
-        if not evs or evs[-1].type != "EffectUnknown":
-            continue
-        eid, pl = stream[len(EFFECT_PREFIX):], evs[-1].payload
-        tool = str(pl.get("service") or "")[len(UPSTREAM):]
-        tb = binding.tools.get(tool)
-        if tb is None or not tb.read_back:
-            report["still_unknown"].append({"effect": eid, "why": f"{tool} has no `read_back`; a person decides"})
-            continue
-        args = {} if tb.target_value else {tb.target: pl["object"]}
-        try:
-            res = upstream.call(tb.read_back["tool"], args)
-            if getattr(res, "is_error", False):
-                raise RuntimeError(str(answer(res).get("result")))
-            ans = answer(res)
-            done = evaluate(parse(tb.read_back["done"]), Env({"answer": ans, "params": pl.get("inputs") or {}}))
-        except (Exception, EvalError) as e:                         # noqa: BLE001 - still no answer: stays unknown
-            report["still_unknown"].append({"effect": eid, "why": f"{type(e).__name__}: {e}"})
-            continue
-        if done is not True and done is not False:
-            report["still_unknown"].append({"effect": eid, "why": f"`done` gave {done!r}, not true or false"})
-            continue
-        r = _settle(ex, eid, done, ans if done else {}, {"read_back": True})
-        report["happened" if done else "did_not_happen"].append(r)
-    return report
-
-
-def resolve_unknown_by_person(ex: Any, eid: str, happened: bool, caller: Any) -> dict[str, Any]:
-    """A person decides an unknown effect that cannot be read back (ADR-0062 §3)."""
-    from ..handoff import EFFECT_PREFIX, effect_id
-    if caller is None or caller.actor.kind != "person":
-        raise PermissionError(fixed("only a person decides an unknown outcome (ADR-0062 §3)",
-                                    "ask the person the agent acts for to decide it"))
-    evs = ex.store.read(f"{EFFECT_PREFIX}{eid}")
-    if not evs or evs[-1].type != "EffectUnknown":
-        raise LookupError(fixed(f"{eid} is not an unknown effect", "run `toprope-proxy --resolve` to list the unknown ones"))
+    from ..gaps import record                 # a person had to find out what the proxy could not (ADR-0063 §1)
+    record("around-gate", "proxy:unknown-without-read-back", str(evs[-1].payload.get("service") or ""))
     return _settle(ex, eid, happened, {}, {"decided_by": caller.actor.id, "actor": caller.actor.ref()})
 
 
