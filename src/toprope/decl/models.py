@@ -414,9 +414,29 @@ class Approval(Strict):
     distinct_from_author: bool = False
 
 
+class BuildsOn(Strict):
+    """The domain declaration an internal one builds on (ADR-0063 §2): `ads@3`, or a mapping with
+    the file (`from`, relative to the declaration) so the two can be compared."""
+    domain: Ident
+    version: Annotated[int, Field(ge=1)]
+    from_: str | None = Field(None, alias="from")
+
+    @model_validator(mode="before")
+    @classmethod
+    def _shorthand(cls, v: Any) -> Any:
+        if isinstance(v, str):
+            name, sep, ver = v.partition("@")
+            if not sep or not ver.isdigit():
+                raise ValueError(fixed(f"`builds_on: {v}` is not <domain>@<version>",
+                                       "write it as `ads@3`, or `{domain: ads, version: 3, from: <file>}`"))
+            return {"domain": name, "version": int(ver)}
+        return v
+
+
 class Domain(Strict):
     domain: Ident
     version: Annotated[int, Field(ge=1)]
+    builds_on: BuildsOn | None = None
     owner: str | None = None
     purpose: Purpose | None = None
     handoffs: dict[str, Handoff] = Field(default_factory=dict)

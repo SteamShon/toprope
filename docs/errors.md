@@ -261,6 +261,7 @@ coordinate `error:<id>` (ADR-0063 §1); `toprope gaps` lists them.
 
 | Error | Fix |
 |---|---|
+| `builds_on: {…}` is not <domain>@<version> | write it as `ads@3`, or `{domain: ads, version: 3, from: <file>}` |
 | `enforced_by` is only valid on `scope: cross` invariants | remove `enforced_by`, or make the invariant `scope: cross` |
 | `with` and `reply` belong to a `call` effect | add `call:`, or remove `with` and `reply` |
 | `within` is only valid on `scope: cross` invariants: the gate guards an aggregate one, so it is never broken | remove `within`, or make it `scope: cross` |
@@ -305,11 +306,17 @@ coordinate `error:<id>` (ADR-0063 §1); `toprope gaps` lists them.
 | {…} is started by {…}. | ask someone with one of those roles |
 | {…} needs the param {…}. | send the operation again with a value for {…} |
 
-## `src/toprope/gaps.py`
+## `src/toprope/gaps/__init__.py`
 
 | Error | Fix |
 |---|---|
 | unknown gap kind {…} | use one of {…} |
+
+## `src/toprope/gaps/cli.py`
+
+| Error | Fix |
+|---|---|
+| no gap log here: no `.toprope/` folder in this directory or above, and {…} is off or unset | run it in the repository that uses Toprope, or give --log |
 
 ## `src/toprope/handoff/__init__.py`
 

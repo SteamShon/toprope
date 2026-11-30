@@ -69,11 +69,13 @@ class Signal:
                            "at": self.at, "where": self.where}, sort_keys=True)
 
 
-def record(kind: str, coord: str, where: str = "") -> Signal | None:
+def record(kind: str, coord: str, where: str = "", *, once: bool = False) -> Signal | None:
     """Write one gap signal, once per process. Never raises: a signal that cannot be written is
-    dropped, and the work that hit the gap goes on as it would have."""
+    dropped, and the work that hit the gap goes on as it would have. With `once`, a signal the log
+    already holds (same kind, coordinate and place) is not written again: for a fact about the
+    declaration, not an event of a run."""
     if kind not in KINDS:
-        from .errors import fixed
+        from ..errors import fixed
         raise ValueError(fixed(f"unknown gap kind {kind!r}", f"use one of {', '.join(KINDS)}"))
     key = (kind, coord, where)
     with _lock:
@@ -82,6 +84,8 @@ def record(kind: str, coord: str, where: str = "") -> Signal | None:
         _seen.add(key)
     path = log_path()
     if path is None:
+        return None
+    if once and any((e["kind"], e["coord"], e.get("where", "")) == key for e in read(path)):
         return None
     s = Signal(kind, coord, version(), datetime.now(UTC).isoformat(timespec="seconds"), where)
     try:

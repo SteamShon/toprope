@@ -434,3 +434,15 @@ What a deploy environment runs.
 | Argument | What |
 |---|---|
 | `--env` `ENV` | the environment directory, e.g. .toprope/env (required) |
+
+## `toprope-gaps`
+
+`toprope-gaps`: what Toprope lacked where you used it, and which layer fixes it (ADR-0063 §3).
+
+What Toprope lacked where you used it: docs/gaps.md.
+
+| Argument | What |
+|---|---|
+| `--log` `LOG` | the gap log (default: .toprope/gaps.jsonl here or above, or $TOPROPE_GAPS) |
+| `--domain` `DECLARATION` | compare a declaration with the domain it `builds_on` first (repeatable) (default `[]`) |
+| `--json` | print the rows as JSON |
