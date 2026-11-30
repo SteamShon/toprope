@@ -6,7 +6,7 @@ this page); plans live in [`roadmap.md`](roadmap.md) and the milestone and exper
 Every PR into `develop` or an `umbrella/*` branch fixes any line here it makes untrue, or says
 why not; each release trims it ([`AGENTS.md`](../AGENTS.md), "Progress").
 
-Updated: 2026-11-28
+Updated: 2026-11-29
 
 Legend: ✅ done · 🟡 in part · ⬜ not started
 
@@ -459,6 +459,19 @@ The three items ADR-0060 left.
 | Boundary cases at a precondition's number threshold (the value that just passes, the one that just fails; counted as `boundaries`); the refunds implementation off by one at 7 days now fails | ✅ | #286 |
 | Reactions and timers in the joint TLA+ export (`pending`, `fired`, `Trig`, `Rearm`, `Deliver_`, `Fire_`; actions on objects with no matrix) and replay; `late-view`, two views and timer variants as seeded breaks, found by TLC as the explorer's shortest flows; `within: 1` checked by both | ✅ | #287 |
 | `--explore-handoffs`: a composition's members explored together, handoffs late and in any order, `handoff-refused` and members' invariants as findings, told in domain words; the `system` actor in a harness world where an action names it; the `shop-shipping` example | ✅ | |
+
+## When another system holds the record (umbrella `umbrella/external-system-of-record`, ADR-0062, link: ③ ①)
+
+The gate in front of a system that already holds its records: its objects, changes made around
+the gate, guards over other objects, calls whose answer never came, and periodic measurement.
+
+| Item | Status | PR |
+|---|---|---|
+| ADR-0062: sync and drift, reservations with `blocks`, unknown outcomes, periodic measurement | ✅ | |
+| Sync: list tools (`sync:` in the binding, in its hash), `--sync` with a report, `DriftObserved` from sync and `load`, refusal of a gated call on drift, `--resolve-drift --keep gate\|server` by a person, `MissingOnServer` | ✅ | #290 |
+| Reservations: claims, capacity and `blocks` on a stream per key, undone when the object's append loses, claims held by seeded objects; `enforced_by`; the joint TLA+ export guards moves with them; stores list streams by type (`streams_of`, an index in SQLite and PostgreSQL, filled once for an older store); the `library` example and its no-reservation seeded break | ✅ | #291 |
+| Unknown outcomes: a service with no answer raises `NoAnswer`, recorded `EffectUnknown` (status `unknown`), never sent again by itself; gated calls on the object refused while unknown; `read_back: {tool, done}` and `--resolve`; `--resolve-unknown --happened` by a person | ✅ | #292 |
+| Periodic measurement: `toprope-proxy --tick-every` ticks in the proxy's process under the gate's lock, audited; a tool bound to an action only `system` takes is not offered to agents; both paths (timer + proxy, outside scheduler + a recording action) in `examples/proxy/README.md` | ✅ | |
 
 ## M0b, M2 to M5
 

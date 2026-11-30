@@ -141,6 +141,9 @@ class Outbox:
         reply = self.ex.d.actions.get(e.payload["reply"])
         # the service's own failure first: a failed call still replies (ADR-0028)
         entry["status"] = "failed" if result.get("ok") is False else res.payload.get("status") or res.type
+        last = self.ex.store.read(Pending(eid, None, "effect").stream)[-1]   # type: ignore[arg-type]
+        if last.type == "EffectUnknown":
+            entry["status"] = "unknown"
         if entry["status"] == "ok":               # a refused reply made nothing
             entry["object"] = result.get("id") if reply is not None and reply.creates else res.payload.get("object")
         if result.get("error") or res.payload.get("reason"):
@@ -210,9 +213,15 @@ class Outbox:
             return {"id": p.id, "result": "pending",
                     "reason": fixed(f"no service {pl['service']} in this process",
                                     "run it where `toprope-proxy` registers that upstream tool")}
-        result = (svc.failure(fixed(f"mapping-error: {pl['error']}", "fix the call's `with` mapping in the declaration"))
-                  if pl.get("error")
-                  else services.call(pl["service"], pl["inputs"], caller=p.event.actor))
+        from ..kernel.services import NoAnswer
+        try:
+            result = (svc.failure(fixed(f"mapping-error: {pl['error']}", "fix the call's `with` mapping in the declaration"))
+                      if pl.get("error")
+                      else services.call(pl["service"], pl["inputs"], caller=p.event.actor))
+        except NoAnswer as e:                 # it may have acted: never sent again by itself (ADR-0062 §3)
+            return self._resolve(p, "EffectUnknown", {"service": pl["service"], "reply": pl["reply"],
+                                                      "status": "unknown", "code": "unknown", "reason": str(e),
+                                                      "inputs": pl.get("inputs") or {}})
         reply = self.ex.d.actions[pl["reply"]]
         params = {k: result[k] for k in reply.params if k in result}
         if reply.creates is not None:

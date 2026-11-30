@@ -490,30 +490,40 @@ to do about it. `{…}` is filled in when the error is raised.
 
 | Error | Fix |
 |---|---|
+| --keep {…} | keep `gate` (the gate's stage) or `server` (the server's) |
+| --tick-every must be a number of seconds above 0, not {…} | give how often to tick, e.g. `--tick-every 300` |
 | Refused by the declaration ({…}): {…} | if the declaration is wrong, a person changes it |
+| Refused: an earlier call on {…} got no answer, so it may have happened ({…}) | find out first: `toprope-proxy --resolve` reads it back, or a person decides with `--resolve-unknown {…} --happened yes\|no` |
+| Refused: {…} drifted, its stage is {…} here and {…} on the server | a person decides with `toprope-proxy --resolve-drift {…} --keep gate\|server` |
 | Unknown or missing credentials | connect with a token the proxy's identity knows |
 | cannot read the binding {…}: {…} | give the binding's YAML file |
+| it did not happen | send the call again with a new key |
+| it did not happen | send the call again with a new key |
 | no kernel services in this proxy for {…} | call only `mcp:` tools from a declaration served by toprope-proxy |
 | the binding passes {…} to the server, and the proxy's environment does not set it | set {…} before starting the proxy |
-| the binding {…} has unknown key(s) {…} | keep only `upstream`, `tools` and the `confirmed` record `toprope-proxy --confirm-binding` writes |
+| the binding {…} has unknown key(s) {…} | keep only `upstream`, `tools`, `sync` and the `confirmed` record `toprope-proxy --confirm-binding` writes |
 | the binding {…} needs `upstream:` and `tools:` mappings | see `toprope-proxy --help` for the binding's shape |
 | the binding {…}: `confirmed` is not a confirmation record | remove it, and let a person confirm with `toprope-proxy --confirm-binding` |
+| the binding {…}: `sync` maps an object type to `{list: <read tool>, id: <field>}` | give each object type the read tool that lists them and the field that holds the id |
 | the binding {…}: `upstream.pass_env` is a list of variable names, for a `command` | list the names whose values the server reads from the proxy's environment, e.g. `pass_env: [API_KEY]`; never write the values in the binding |
 | the binding {…}: `upstream` has exactly one of `command` or `url` | give `command: [program, args…]` for stdio, or `url:` for streamable HTTP |
 | the binding {…}: tool {…} has unknown key(s) {…} | use only the keys {…} |
 | the binding {…}: tool {…} is either `read: true` or an `action` | bind it to a declared action, or mark it read-only |
 | the binding {…}: tool {…} names exactly one of `target` or `new_id`, or `target_value` for a tool with no object argument | name the argument that identifies the object, or with `target_value:` the one object a tool without such an argument acts on |
+| the binding {…}: tool {…}'s `read_back` is `{tool: <read tool>, done: <check>}` | name the read tool that shows whether the call happened, and the check over `answer` and `params` that says it did |
 | the upstream MCP server did not start: {…} | check the binding's `upstream` command or URL, and that the server runs on its own |
 | toprope-proxy needs POSIX file locks, which this system lacks | run the proxy on Linux or macOS |
+| {…} could not list {…}: {…} | check the list tool on the server, then sync again; nothing was recorded |
+| {…} did not answer with a list of {…} | make it return a list of objects, or `{items: [...]}` |
 | {…} failed upstream: {…} | to try again, call with a new `idempotency_key` |
 | {…} from {…} cannot be checked: {…} | make {…} return {…} with their declared types; nothing was sent |
 | {…} is an agent; only a person confirms a binding (ADR-0041) | ask the person the agent acts for to run it |
 | {…} needs `{…}`, the object it acts on | call it again with `{…}` |
 | {…} was allowed but not sent | ask again; nothing was sent upstream |
 | {…}: could not read {…} with {…} ({…}: {…}) | ask again when the server answers; nothing was sent |
-| {…}: the confirmation could not be written so that it reads back | write `upstream:` and `tools:` as top-level keys, then confirm again |
+| {…}: the confirmation could not be written so that it reads back | write `upstream:`, `tools:` and `sync:` as top-level keys, then confirm again |
 | {…}: the same call is still running | ask again in a moment |
-| {…}: the server did not answer ({…}: {…}); it may or may not have acted | read the object upstream before you call again, then call with a new `idempotency_key` |
+| {…}: the server did not answer ({…}); it may or may not have acted. Recorded as unknown ({…}) | `toprope-proxy --resolve` reads it back, or a person decides with `--resolve-unknown {…} --happened yes\|no`; calls on {…} are held until then |
 | {…}: {…} could not read {…}: {…} | check that {…} exists on the server; nothing was sent |
 | {…}: {…} was recorded, but calls nothing upstream | check the declaration's effect for this action |
 
@@ -522,9 +532,13 @@ to do about it. `{…}` is filled in when the error is raised.
 | Error | Fix |
 |---|---|
 | --confirm-binding needs --identity | give the identity that says who you are |
+| --resolve-drift needs --identity and --keep | give who you are, and `--keep gate` or `--keep server` |
+| --resolve-unknown needs --identity and --happened | give who you are, and `--happened yes` or `--happened no` |
+| --sync, --resolve and the person's decisions need --store | give the store the proxy serves from |
 | TOPROPE_TOKEN is missing or does not resolve to a caller | set TOPROPE_TOKEN to your token in the identity file |
 | TOPROPE_TOKEN is missing or does not resolve to a caller | set TOPROPE_TOKEN to a token in the identity file |
 | the proxy needs --store and --identity to serve | give both, or --check to only check the binding |
+| {…} has no `sync` | add `sync: {<Object>: {list: <read tool>, id: <field>}}` |
 | {…} is an agent; only a person confirms a binding (ADR-0041) | ask the person the agent acts for to run it |
 | {…} would not start, so it was not confirmed | fix what is listed, then confirm it again |
 

@@ -31,6 +31,11 @@ APPROVAL_RUNS = ".toprope/approval-runs.jsonl"   # written by tools/human_reques
 _CALLER: ContextVar[dict[str, Any] | None] = ContextVar("kernel_caller", default=None)
 
 
+class NoAnswer(Exception):
+    """A service gave no answer (a timeout, a dropped connection): it may or may not have acted.
+    The outbox records the effect as unknown instead of failed (ADR-0062 §3)."""
+
+
 class KernelServices(ABC):
     @property
     def caller(self) -> dict[str, Any] | None:
@@ -54,6 +59,8 @@ class KernelServices(ABC):
         token = _CALLER.set(caller)
         try:
             return complete(svc, self.run(service, {k: inputs[k] for k in svc.inputs if k in inputs}))
+        except NoAnswer:         # it may have acted: not a failure, an unknown outcome (ADR-0062 §3)
+            raise
         except Exception as e:   # a failure still replies: the declaration decides what it means
             return svc.failure(f"{type(e).__name__}: {e}")
         finally:

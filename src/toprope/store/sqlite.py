@@ -20,6 +20,9 @@ CREATE TABLE IF NOT EXISTS attempts (
   seq INTEGER PRIMARY KEY AUTOINCREMENT, stream TEXT NOT NULL, body TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS idempotency (
   key TEXT PRIMARY KEY, outcome TEXT);   -- NULL outcome = claimed, pending
+CREATE TABLE IF NOT EXISTS aggregates (     -- each stream's object type, as it began (ADR-0062 §2)
+  seq INTEGER PRIMARY KEY AUTOINCREMENT, stream TEXT NOT NULL UNIQUE, aggregate TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS aggregates_by_type ON aggregates (aggregate);
 """
 
 
@@ -33,6 +36,11 @@ class SQLiteEventStore(EventStore):
         self._db.execute("PRAGMA journal_mode=WAL")
         self._db.executescript(SCHEMA)
         self._lock = threading.RLock()
+        with self._lock:                       # a store written before the index: fill it once
+            if self._db.execute("SELECT COUNT(*) FROM aggregates").fetchone()[0] == 0:
+                rows = self._db.execute("SELECT stream, body FROM events WHERE version=1 ORDER BY seq").fetchall()
+                self._db.executemany("INSERT OR IGNORE INTO aggregates (stream, aggregate) VALUES (?, ?)",
+                                     [(st, event_from_json(b).aggregate) for st, b in rows])
 
     def close(self) -> None:
         self._db.close()
@@ -51,6 +59,9 @@ class SQLiteEventStore(EventStore):
                     raise ConcurrencyError(f"{stream}: expected v{expected_version}, at v{self.version(stream)}")
                 self._db.executemany("INSERT INTO events (stream, version, body) VALUES (?, ?, ?)",
                                      [(stream, e.version, event_to_json(e)) for e in out])
+                if expected_version == 0 and out:
+                    self._db.execute("INSERT OR IGNORE INTO aggregates (stream, aggregate) VALUES (?, ?)",
+                                     (stream, out[0].aggregate))
                 self._db.execute("COMMIT")
             except sqlite3.IntegrityError as exc:
                 self._db.execute("ROLLBACK")
@@ -79,6 +90,11 @@ class SQLiteEventStore(EventStore):
     def streams(self) -> list[str]:
         with self._lock:
             return [r[0] for r in self._db.execute("SELECT stream FROM events GROUP BY stream ORDER BY MIN(seq)")]
+
+    def streams_of(self, aggregate: str) -> list[str]:
+        with self._lock:
+            return [r[0] for r in self._db.execute("SELECT stream FROM aggregates WHERE aggregate=? ORDER BY seq",
+                                                   (aggregate,))]
 
     def claim(self, key: tuple[Any, ...]):
         with self._lock:
