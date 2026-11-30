@@ -36,12 +36,20 @@ unrelated domains. That route does not scale:
 So finding a gap, placing it in a layer and generalizing it are the framework's work. The internal
 layer should only have to read what the framework found, and send it if it agrees.
 
+**Where this runs.** "The framework finds it" does not mean the upper layers watch the internal
+one. Toprope is installed in the internal repository and runs there: the schema check, the
+kernel, the harness and the proxy are the company's processes, on the company's machines. The
+places where a gap shows are already in that code (a refusal, an omission, an error). The
+framework's code, running there, writes a line to a local file at those places. The upper layers
+see nothing until a person sends something (§4). A compiler's warnings work the same way: the
+compiler runs on your machine and tells you, and its authors never hear of it.
+
 ## Decision
 
 ### 1. The framework records gap signals where it runs
 Where Toprope already refuses, leaves something out, or sees work done around it, it writes a
-**gap signal** to a local log, `.toprope/gaps.jsonl`, in the repository it runs in. Nobody has to
-notice. A signal holds its kind, its **framework coordinate** (below), the framework's version,
+**gap signal** to a local log, `.toprope/gaps.jsonl`, in the repository it runs in. For a gap that
+shows in work going through Toprope, nobody has to notice. A signal holds its kind, its **framework coordinate** (below), the framework's version,
 and how often and when it was seen. It also holds a pointer into the local repository, which is
 never exported.
 
@@ -58,6 +66,16 @@ never exported.
   source, beside its `fixed(…)`, so the scan that builds the catalog also lists the gap errors.
 - **Cost.** A signal is a line in a local file, written where the refusal or the omission already
   happens. Nothing is sent anywhere.
+- **What it cannot see.** Only work that goes through Toprope's code raises a signal:
+  - **Seen:** a declaration checked, a harness or TLC run, a call through the proxy, the comparison
+    with the domain (§2).
+  - **Seen only by its traces:** a script that changes the server beside the gate. The proxy sees
+    the drift it leaves, not the script.
+  - **Not seen:** work that never touches Toprope, such as a rule kept as a code comment or a job
+    that edits the database directly.
+
+  Those gaps are still found by people and reviews, as now. Signals narrow what people must catch,
+  and do not replace them.
 
 ### 2. An internal declaration names the domain it builds on
 `builds_on: <domain>@<version>` in the internal declaration names the domain declaration it
@@ -147,8 +165,34 @@ has to:
   reasons in the Context.
 
 ## Open questions
-- How small can a domain be before its shape identifies its source? Should the export refuse below
-  a size?
-- Where do proposals go for a domain with no maintainer yet?
-- Is a count of two unrelated sources enough to promote, or should the threshold depend on the
-  kind of signal?
+The assistant's recommendation follows each question. The researcher decides.
+
+1. **How small can a domain be before its shape identifies its source? Should the export refuse
+   below a size?**
+   - *Recommended:* do not measure the domain. Export in two levels:
+     - **Coordinate only** (the default): the kind, the coordinate, the versions, the counts. It
+       holds nothing of the company.
+     - **Shape**: opt-in, and only when upstream asks for one to generalize a gap it is promoting.
+   - *Why:*
+     - A large domain's distinctive part identifies its source as well as a small domain does, so
+       size is the wrong measure.
+     - Promotion (§5) needs only coordinates. A shape is needed only to write the example, and by
+       then the gap is known to be shared.
+2. **Where do proposals go for a domain with no maintainer yet?**
+   - *Recommended:* the framework's maintainers keep them, labelled with the domain's name, until
+     the domain has a maintainer of its own.
+   - *Why:*
+     - At this size the same people keep the framework and its first domains, so one queue costs
+       least.
+     - A domain whose proposals go nowhere is a fork in all but name.
+     - The label lets the queue move whole when a maintainer comes.
+3. **Is a count of two unrelated sources enough to promote, or should the threshold depend on the
+   kind of signal?**
+   - *Recommended:* it depends on the kind.
+     - **One source** for `not-built`, `left-out` and `gap-error`. The framework already names these
+       as its own; a hit only moves them up the queue.
+     - **Two unrelated sources** for `around-gate`, `local-patch` and `extends-domain`. These may be
+       one company's habit. For the framework, "unrelated" means another organization in another
+       domain. For a domain, it means another organization in the same domain.
+   - *Why:* ADR-0059 §1's test is about telling the general from the particular. A gap the framework
+     already declares needs no test; a workaround does.
