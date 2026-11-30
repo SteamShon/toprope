@@ -482,7 +482,7 @@ coordinate or an anonymous shape a person sends.
 | Item | Status | PR |
 |---|---|---|
 | ADR-0063: gap signals, `builds_on`, `toprope gaps`, export by a person, promotion by kind | ✅ | #294 |
-| Gap log (`.toprope/gaps.jsonl`), with `not-built`, `left-out` and `gap-error` signals; catalog ids and `gap` marks | ⬜ | |
+| Gap log (`.toprope/gaps.jsonl`, `TOPROPE_GAPS`, once per run), with `not-built` (schema paths), `left-out` (the exporter's own gaps as `tla:<code>`, not the world's; `explore:max-states`) and `gap-error` signals (`fixed(…, gap=…)`, listed under *Framework gaps* in `docs/errors.md`); ids go on gap entries only; [`docs/gaps.md`](gaps.md) | ✅ | |
 | `builds_on`, `extends-domain`, `toprope gaps` (which layer, the workaround, closed by a version) | ⬜ | |
 | `toprope gaps export`: the coordinate by default, `--shape` anonymized; a person confirms at a terminal | ⬜ | |
 | The proxy's `around-gate` signals; a release's list of the coordinates it closes; the `AGENTS.md` row | ⬜ | |
