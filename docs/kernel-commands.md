@@ -460,6 +460,19 @@ As a person: write one gap's proposal file to send upstream.
 | `--from` `DECLARATION` | with --shape: the declaration the signal came from |
 | `--out` `OUT` | the file to write (default: gap-<kind>-<coordinate>.yaml here) |
 
+## `toprope-export`
+
+`toprope-export`: a declaration in another format, and what that format cannot hold (ADR-0064).
+
+A declaration in another format, and what it cannot hold: docs/ontology-terms.md.
+
+| Argument | What |
+|---|---|
+| `KIND` | the format (see --list) |
+| `DECLARATION` | a *.domain.yaml |
+| `--out` `OUT` | write here (default: print) |
+| `--list` | list the exporters installed |
+
 ## `toprope-verify`
 
 `toprope-verify`: can this ontology's rules be broken? One versioned JSON report (ADR-0064 §3).

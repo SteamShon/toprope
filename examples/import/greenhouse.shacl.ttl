@@ -1,0 +1,18 @@
+# The same greenhouse as SHACL shapes, written for Toprope's import example (ADR-0064).
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+@prefix ex: <https://example.org/greenhouse#> .
+
+ex:BedShape a sh:NodeShape ;
+  sh:targetClass ex:Bed ;
+  sh:description "A raised bed of soil." ;
+  sh:property [ sh:path ex:capacity ; sh:datatype xsd:integer ; sh:minCount 1 ; sh:minInclusive 1 ; sh:maxInclusive 40 ] ;
+  sh:property [ sh:path ex:label ; sh:datatype xsd:string ] .
+
+ex:PlantingShape a sh:NodeShape ;
+  sh:targetClass ex:Planting ;
+  sh:property [ sh:path ex:bed ; sh:class ex:Bed ; sh:minCount 1 ; sh:maxCount 1 ] ;
+  sh:property [ sh:path ex:stage ; sh:in ( "sown" "growing" "harvested" ) ; sh:minCount 1 ] ;
+  sh:property [ sh:path ex:seedlings ; sh:datatype xsd:integer ; sh:minInclusive 0 ] ;
+  sh:property [ sh:path ex:sownOn ; sh:datatype xsd:date ; sh:pattern "^20" ] ;
+  sh:property [ sh:path ex:neighbours ; sh:class ex:Planting ] .
