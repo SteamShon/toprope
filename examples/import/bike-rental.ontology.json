@@ -1,0 +1,500 @@
+{
+  "ontology": {
+    "apiName": "bike-rental",
+    "displayName": "Bike rental",
+    "description": "A city bike rental, written for Toprope's tests.",
+    "rid": "ri.ontology.test.1",
+    "defaultBranchOntologyVersion": "1"
+  },
+  "objectTypes": {
+    "Bike": {
+      "objectType": {
+        "apiName": "Bike",
+        "displayName": "Bike",
+        "status": "ACTIVE",
+        "description": "A bike in the fleet.",
+        "pluralDisplayName": "Bikes",
+        "icon": {
+          "type": "blueprint",
+          "name": "cycle",
+          "color": "#000"
+        },
+        "primaryKey": "bikeId",
+        "properties": {
+          "bikeId": {
+            "dataType": {
+              "type": "string"
+            },
+            "rid": "p1",
+            "typeClasses": [],
+            "dataConstraints": {
+              "nullability": "NOT_NULLABLE"
+            }
+          },
+          "status": {
+            "dataType": {
+              "type": "string"
+            },
+            "rid": "p2",
+            "typeClasses": []
+          },
+          "model": {
+            "dataType": {
+              "type": "string"
+            },
+            "rid": "p3",
+            "typeClasses": []
+          },
+          "dailyRate": {
+            "dataType": {
+              "type": "double"
+            },
+            "rid": "p4",
+            "typeClasses": [],
+            "dataConstraints": {
+              "nullability": "NOT_NULLABLE"
+            }
+          },
+          "photo": {
+            "dataType": {
+              "type": "attachment"
+            },
+            "rid": "p5",
+            "typeClasses": []
+          }
+        },
+        "rid": "ri.ot.bike",
+        "titleProperty": "model",
+        "aliases": [],
+        "datasources": []
+      },
+      "linkTypes": [
+        {
+          "apiName": "rentals",
+          "displayName": "Rentals",
+          "status": "ACTIVE",
+          "objectTypeApiName": "Rental",
+          "cardinality": "MANY",
+          "linkTypeRid": "ri.lt.bike-rental"
+        }
+      ],
+      "implementsInterfaces": [],
+      "implementsInterfaces2": {},
+      "sharedPropertyTypeMapping": {}
+    },
+    "Rental": {
+      "objectType": {
+        "apiName": "Rental",
+        "displayName": "Rental",
+        "status": "ACTIVE",
+        "description": "One rental of one bike.",
+        "pluralDisplayName": "Rentals",
+        "icon": {
+          "type": "blueprint",
+          "name": "time",
+          "color": "#000"
+        },
+        "primaryKey": "rentalId",
+        "properties": {
+          "rentalId": {
+            "dataType": {
+              "type": "string"
+            },
+            "rid": "p6",
+            "typeClasses": [],
+            "dataConstraints": {
+              "nullability": "NOT_NULLABLE"
+            }
+          },
+          "days": {
+            "dataType": {
+              "type": "integer"
+            },
+            "rid": "p7",
+            "typeClasses": [],
+            "dataConstraints": {
+              "nullability": "NOT_NULLABLE"
+            }
+          },
+          "plan": {
+            "dataType": {
+              "type": "string"
+            },
+            "rid": "p8",
+            "typeClasses": []
+          },
+          "startedAt": {
+            "dataType": {
+              "type": "timestamp"
+            },
+            "rid": "p9",
+            "typeClasses": []
+          },
+          "bikeId": {
+            "dataType": {
+              "type": "string"
+            },
+            "rid": "p10",
+            "typeClasses": []
+          }
+        },
+        "rid": "ri.ot.rental",
+        "titleProperty": "rentalId",
+        "aliases": [],
+        "datasources": []
+      },
+      "linkTypes": [
+        {
+          "apiName": "bike",
+          "displayName": "Bike",
+          "status": "ACTIVE",
+          "objectTypeApiName": "Bike",
+          "cardinality": "ONE",
+          "foreignKeyPropertyApiName": "bikeId",
+          "linkTypeRid": "ri.lt.bike-rental"
+        }
+      ],
+      "implementsInterfaces": [],
+      "implementsInterfaces2": {},
+      "sharedPropertyTypeMapping": {}
+    }
+  },
+  "actionTypes": {
+    "startRental": {
+      "apiName": "startRental",
+      "description": "Start a rental of a bike.",
+      "displayName": "Start rental",
+      "status": "ACTIVE",
+      "rid": "ri.at.start",
+      "parameters": {
+        "bike": {
+          "displayName": "Bike",
+          "dataType": {
+            "type": "object",
+            "objectApiName": "Bike",
+            "objectTypeApiName": "Bike"
+          },
+          "required": true,
+          "typeClasses": []
+        },
+        "days": {
+          "displayName": "Days",
+          "dataType": {
+            "type": "integer"
+          },
+          "required": true,
+          "typeClasses": [],
+          "validation": {
+            "defaultValidation": {
+              "allowedValues": {
+                "type": "range",
+                "gte": {
+                  "type": "static",
+                  "value": 1
+                },
+                "lte": {
+                  "type": "static",
+                  "value": 30
+                }
+              }
+            }
+          }
+        },
+        "plan": {
+          "displayName": "Plan",
+          "dataType": {
+            "type": "string"
+          },
+          "required": true,
+          "typeClasses": [],
+          "validation": {
+            "defaultValidation": {
+              "allowedValues": {
+                "type": "oneOf",
+                "options": [
+                  {
+                    "displayName": "Basic",
+                    "value": "basic"
+                  },
+                  {
+                    "displayName": "Plus",
+                    "value": "plus"
+                  }
+                ],
+                "otherValuesAllowed": false
+              }
+            }
+          }
+        }
+      },
+      "operations": [
+        {
+          "type": "createObject",
+          "objectTypeApiName": "Rental"
+        },
+        {
+          "type": "createLink",
+          "linkTypeApiNameAtoB": "bike",
+          "linkTypeApiNameBtoA": "rentals",
+          "aSideObjectTypeApiName": "Rental",
+          "bSideObjectTypeApiName": "Bike"
+        }
+      ]
+    },
+    "retireBike": {
+      "apiName": "retireBike",
+      "description": "Take a bike out of the fleet.",
+      "displayName": "Retire bike",
+      "status": "ACTIVE",
+      "rid": "ri.at.retire",
+      "parameters": {
+        "bike": {
+          "displayName": "Bike",
+          "dataType": {
+            "type": "object",
+            "objectApiName": "Bike",
+            "objectTypeApiName": "Bike"
+          },
+          "required": true,
+          "typeClasses": []
+        }
+      },
+      "operations": [
+        {
+          "type": "modifyObject",
+          "objectTypeApiName": "Bike"
+        }
+      ]
+    },
+    "purgeRental": {
+      "apiName": "purgeRental",
+      "description": "Remove a rental record.",
+      "displayName": "Purge rental",
+      "status": "ACTIVE",
+      "rid": "ri.at.purge",
+      "parameters": {
+        "rental": {
+          "displayName": "Rental",
+          "dataType": {
+            "type": "object",
+            "objectApiName": "Rental",
+            "objectTypeApiName": "Rental"
+          },
+          "required": true,
+          "typeClasses": []
+        }
+      },
+      "operations": [
+        {
+          "type": "deleteObject",
+          "objectTypeApiName": "Rental"
+        }
+      ]
+    }
+  },
+  "actionTypesFullMetadata": {
+    "startRental": {
+      "actionType": {
+        "apiName": "startRental",
+        "description": "Start a rental of a bike.",
+        "displayName": "Start rental",
+        "status": "ACTIVE",
+        "rid": "ri.at.start",
+        "parameters": {
+          "bike": {
+            "displayName": "Bike",
+            "dataType": {
+              "type": "object",
+              "objectApiName": "Bike",
+              "objectTypeApiName": "Bike"
+            },
+            "required": true,
+            "typeClasses": []
+          },
+          "days": {
+            "displayName": "Days",
+            "dataType": {
+              "type": "integer"
+            },
+            "required": true,
+            "typeClasses": [],
+            "validation": {
+              "defaultValidation": {
+                "allowedValues": {
+                  "type": "range",
+                  "gte": {
+                    "type": "static",
+                    "value": 1
+                  },
+                  "lte": {
+                    "type": "static",
+                    "value": 30
+                  }
+                }
+              }
+            }
+          },
+          "plan": {
+            "displayName": "Plan",
+            "dataType": {
+              "type": "string"
+            },
+            "required": true,
+            "typeClasses": [],
+            "validation": {
+              "defaultValidation": {
+                "allowedValues": {
+                  "type": "oneOf",
+                  "options": [
+                    {
+                      "displayName": "Basic",
+                      "value": "basic"
+                    },
+                    {
+                      "displayName": "Plus",
+                      "value": "plus"
+                    }
+                  ],
+                  "otherValuesAllowed": false
+                }
+              }
+            }
+          }
+        },
+        "operations": [
+          {
+            "type": "createObject",
+            "objectTypeApiName": "Rental"
+          },
+          {
+            "type": "createLink",
+            "linkTypeApiNameAtoB": "bike",
+            "linkTypeApiNameBtoA": "rentals",
+            "aSideObjectTypeApiName": "Rental",
+            "bSideObjectTypeApiName": "Bike"
+          }
+        ]
+      },
+      "fullLogicRules": [
+        {
+          "type": "createObject",
+          "objectTypeApiName": "Rental",
+          "propertyArguments": {
+            "days": {
+              "type": "parameterId",
+              "parameterId": "days"
+            },
+            "plan": {
+              "type": "parameterId",
+              "parameterId": "plan"
+            },
+            "startedAt": {
+              "type": "currentTime"
+            }
+          },
+          "structPropertyArguments": {}
+        },
+        {
+          "type": "createLink",
+          "linkTypeApiName": "bike",
+          "sourceObject": "rental",
+          "targetObject": "bike"
+        }
+      ]
+    },
+    "retireBike": {
+      "actionType": {
+        "apiName": "retireBike",
+        "description": "Take a bike out of the fleet.",
+        "displayName": "Retire bike",
+        "status": "ACTIVE",
+        "rid": "ri.at.retire",
+        "parameters": {
+          "bike": {
+            "displayName": "Bike",
+            "dataType": {
+              "type": "object",
+              "objectApiName": "Bike",
+              "objectTypeApiName": "Bike"
+            },
+            "required": true,
+            "typeClasses": []
+          }
+        },
+        "operations": [
+          {
+            "type": "modifyObject",
+            "objectTypeApiName": "Bike"
+          }
+        ]
+      },
+      "fullLogicRules": [
+        {
+          "type": "modifyObject",
+          "objectToModify": "bike",
+          "propertyArguments": {
+            "status": {
+              "type": "staticValue",
+              "value": "retired"
+            }
+          },
+          "structPropertyArguments": {}
+        }
+      ]
+    },
+    "purgeRental": {
+      "actionType": {
+        "apiName": "purgeRental",
+        "description": "Remove a rental record.",
+        "displayName": "Purge rental",
+        "status": "ACTIVE",
+        "rid": "ri.at.purge",
+        "parameters": {
+          "rental": {
+            "displayName": "Rental",
+            "dataType": {
+              "type": "object",
+              "objectApiName": "Rental",
+              "objectTypeApiName": "Rental"
+            },
+            "required": true,
+            "typeClasses": []
+          }
+        },
+        "operations": [
+          {
+            "type": "deleteObject",
+            "objectTypeApiName": "Rental"
+          }
+        ]
+      },
+      "fullLogicRules": [
+        {
+          "type": "deleteObject",
+          "objectToDelete": "rental"
+        }
+      ]
+    }
+  },
+  "queryTypes": {},
+  "interfaceTypes": {
+    "Rentable": {
+      "rid": "ri.it.rentable",
+      "apiName": "Rentable",
+      "displayName": "Rentable",
+      "properties": {},
+      "allProperties": {},
+      "propertiesV2": {},
+      "allPropertiesV2": {},
+      "extendsInterfaces": [],
+      "allExtendsInterfaces": [],
+      "implementedByObjectTypes": [
+        "Bike"
+      ],
+      "links": {},
+      "allLinks": {}
+    }
+  },
+  "sharedPropertyTypes": {},
+  "valueTypes": {}
+}
