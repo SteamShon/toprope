@@ -101,6 +101,8 @@ def main(argv: list[str] | None = None) -> None:
                          + (f"; {c['newer']}" if c.get("newer") else ""))
         else:
             notes.append(f"{decl}: no `builds_on`, so there is no domain to compare with")
+    from .patch import record_patches
+    record_patches()
     rows = report(read(path) if path else [])
     if a.cmd == "export":
         export(a, rows)

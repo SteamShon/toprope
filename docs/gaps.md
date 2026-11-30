@@ -27,7 +27,12 @@ exported.
 
 | `extends-domain` | a declaration that `builds_on` a domain adds a property, a state, an action or an invariant to an object the domain declares (recorded by `toprope-gaps --domain`, once per addition) | `domain:<domain>:objects.<Object>.<part>`: the domain's element, never the addition |
 
-`around-gate` and `local-patch` come with the rest of ADR-0063.
+| `around-gate` | the proxy records drift (the server changed an object's stage around the gate), or a person decides an unknown outcome for a tool with no `read_back` | `proxy:drift`, `proxy:unknown-without-read-back` |
+| `local-patch` | Toprope runs with changes of the repository's own: an installed file whose hash differs from the wheel's `RECORD`; a local checkout changed since its last tag (not when you work in that checkout); an install from a git URL (`toprope-gaps` checks, once per change) | `module:<path>`, `source:vcs` |
+
+Not seen: an upstream tool called beside the gate. The proxy sees only the calls that go through
+it, so "a server tool used often but never bound" (ADR-0063 §1) cannot be counted; drift is
+how such calls show.
 
 ## Reading it: `toprope-gaps`
 
