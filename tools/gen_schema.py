@@ -225,9 +225,44 @@ composition = {   # ADR-0026: a system of domains, joined only through published
           ["composition", "version", "members"]),
 }
 
+STR = {"type": "string"}
+NULL_OR = lambda t: {"anyOf": [t, {"type": "null"}]}                    # noqa: E731
+verify_report = {   # ADR-0064 §3: the stable contract of `toprope-verify`; a breaking change raises report_version
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://toprope.dev/schema/verify-report.v1.schema.json",
+    "title": "toprope-verify report, version 1 (ADR-0064)",
+    **obj({
+        "report_version": {"const": 1},
+        "ok": {"type": "boolean"},
+        "toprope": obj({"version": STR}, ["version"], extra=True),
+        "ontology": obj({"name": STR, "version": {"type": "integer"},
+                         "source": obj({"kind": STR}, ["kind"], extra=True)}, ["name", "version", "source"]),
+        "checks": obj({
+            "harness": obj({"ok": {"type": "boolean"}, "levels": {"type": "array", "items": STR},
+                            "cells": {"type": "object"}}, ["ok", "levels", "cells"]),
+            "mutants": obj({"total": {"type": "integer"}, "killed": {"type": "integer"},
+                            "survived": {"type": "array", "items": STR}}, ["total", "killed", "survived"]),
+            "exploration": NULL_OR(obj({"mode": STR, "depth": {"type": "integer"}, "max_states": {"type": "integer"},
+                                        "states": {"type": "integer"}, "complete": {"type": "boolean"}},
+                                       extra=True)),
+            "tlc": NULL_OR(obj({"verdict": STR, "passes": {"type": "boolean"},
+                                "distinct_states": NULL_OR({"type": "integer"})}, ["verdict", "passes"])),
+        }, ["harness", "mutants", "exploration", "tlc"]),
+        "findings": {"type": "array", "items": obj(
+            {"check": {"enum": ["harness", "mutants", "tlc"]}, "kind": STR, "level": STR, "case": STR,
+             "detail": {"type": "object"}}, ["check", "kind", "level", "case", "detail"])},
+        "stories": {"type": "array", "items": STR},
+        "left_out": obj({"tla": {"type": "object", "additionalProperties": STR}, "exploration": STR}, ["tla"]),
+        "proposed": {"type": "array", "items": STR},
+        "summary": STR,
+    }, ["report_version", "ok", "toprope", "ontology", "checks", "findings", "stories", "left_out", "proposed",
+        "summary"]),
+}
+
 out = Path(__file__).resolve().parents[1] / "schema"
 out.mkdir(exist_ok=True)
 (out / "domain.v1.schema.json").write_text(json.dumps(domain, indent=2) + "\n")
 (out / "representation.v1.schema.json").write_text(json.dumps(representation, indent=2) + "\n")
 (out / "composition.v1.schema.json").write_text(json.dumps(composition, indent=2) + "\n")
+(out / "verify-report.v1.schema.json").write_text(json.dumps(verify_report, indent=2) + "\n")
 print("wrote", out / "domain.v1.schema.json", out / "representation.v1.schema.json", out / "composition.v1.schema.json")

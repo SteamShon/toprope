@@ -496,7 +496,7 @@ from the formats the ontology platforms use.
 |---|---|---|
 | ADR-0064: the verifier, not a platform; the terms; interfaces in the field's order | ✅ | |
 | `docs/ontology-terms.md` (each element under Palantir's semantic and kinetic terms and the W3C ones, how Toprope checks it, what it adds, how to connect, what it does not do) and the README's opening | ✅ | |
-| `toprope-verify`: a versioned JSON report and its schema; `verify` as an MCP tool | ⬜ | |
+| `toprope-verify` (a declaration, or `--from KIND` through any importer; the checks of `--ci`): a report with `report_version` 1 and `schema/verify-report.v1.schema.json` (findings by check, stories, bounds, mutants, TLC, `left_out`, unconfirmed `proposed` elements); `verify` as a read-only MCP tool on `toprope-server` | ✅ | |
 | The `osdk` extractor: `OntologyFullMetadata` to a proposed draft, with questions for what it cannot say | ⬜ | |
 | LinkML and SHACL import; the LinkML export of the semantic half; each with what it loses | ⬜ | |
 
