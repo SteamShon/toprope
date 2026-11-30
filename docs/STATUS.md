@@ -485,7 +485,20 @@ coordinate or an anonymous shape a person sends.
 | Gap log (`.toprope/gaps.jsonl`, `TOPROPE_GAPS`, once per run), with `not-built` (schema paths), `left-out` (the exporter's own gaps as `tla:<code>`, not the world's; `explore:max-states`) and `gap-error` signals (`fixed(…, gap=…)`, listed under *Framework gaps* in `docs/errors.md`); ids go on gap entries only; [`docs/gaps.md`](gaps.md) | ✅ | #296 |
 | `builds_on` (`ads@3`, or with `from:`), `extends-domain` (the domain's element as the coordinate; recorded once per addition), `toprope-gaps` (the layer, how often, what to do meanwhile with a gap error's own fix, closed by a release in `toprope/gaps/closes.yaml`; `--json`) | ✅ | #297 |
 | `toprope-gaps export KIND COORD`: the coordinate by default; `--shape --from FILE` adds the smallest part that raised it, every name renamed, strings and numbers dropped, no fixtures (tested against a declaration full of a company's names, strings and numbers); `--identity`, a person at a terminal, `y` to write; Toprope sends nothing; `left-out` signals now name their element locally | ✅ | #298 |
-| `around-gate` from the proxy (`proxy:drift`, `proxy:unknown-without-read-back`; an unbound tool used beside the gate cannot be seen, so it is not counted); `local-patch` (`RECORD` hash, a local checkout changed since its tag, a git install); `closes.yaml` in the release steps; two `AGENTS.md` rows; the proxy's unknown-outcome functions, defined twice by #293's merge, kept once, and a check that fails on such a copy | ✅ | |
+| `around-gate` from the proxy (`proxy:drift`, `proxy:unknown-without-read-back`; an unbound tool used beside the gate cannot be seen, so it is not counted); `local-patch` (`RECORD` hash, a local checkout changed since its tag, a git install); `closes.yaml` in the release steps; two `AGENTS.md` rows; the proxy's unknown-outcome functions, defined twice by #293's merge, kept once, and a check that fails on such a copy | ✅ | #299 |
+
+## Verify kinetic ontologies, and connect to their platforms (umbrella `umbrella/verify-ontologies`, ADR-0064, link: ③ ② ④)
+
+Toprope explained in the field's terms, its verification as a stable interface, and imports
+from the formats the ontology platforms use.
+
+| Item | Status | PR |
+|---|---|---|
+| ADR-0064: the verifier, not a platform; the terms; interfaces in the field's order | ✅ | |
+| `docs/ontology-terms.md` and the README's opening | ⬜ | |
+| `toprope-verify`: a versioned JSON report and its schema; `verify` as an MCP tool | ⬜ | |
+| The `osdk` extractor: `OntologyFullMetadata` to a proposed draft, with questions for what it cannot say | ⬜ | |
+| LinkML and SHACL import; the LinkML export of the semantic half; each with what it loses | ⬜ | |
 
 ## M0b, M2 to M5
 
@@ -552,7 +565,7 @@ Not started. Plans: [`roadmap.md`](roadmap.md).
    This needs a format change to the probe suite (an ADR). M1 keeps the hand-written setups in
    `experiments/m1/phase_b/probes.py`, built only from the approved tools on a separate domain
    (decided 2026-11-06).
-10. ADR-0063 (accepted, #294): built in umbrella `umbrella/upstream-gaps`, in four parts (see its section).
+10. ADR-0064 (accepted): Toprope as the verifier of a kinetic ontology, connected to the platforms that hold one. Built in umbrella `umbrella/verify-ontologies`, in four parts (see its section).
 
 ## Left from reviews
 
