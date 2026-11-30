@@ -16,6 +16,12 @@ builds it.
 - **Build what you need.** Declare the domain in the style of domain-driven design, and the
   software for it is generated and tested, instead of written by a coding agent line by line.
 
+**In ontology terms:** Toprope is a gate and a verifier for the *kinetic* part of an ontology,
+its actions with their preconditions and effects. It checks each request against the rules. It
+also checks the rules themselves: every order of a flow, every point where it can stop, and a
+model check, all before a change ships. It connects to the platform that holds your ontology,
+and does not replace it ([`docs/ontology-terms.md`](docs/ontology-terms.md)).
+
 > Status: **a research prototype.** *Built* below means it runs today; *planned* names the
 > milestone ([Terms](#terms)). What is done and what is left: [`docs/STATUS.md`](docs/STATUS.md).
 
