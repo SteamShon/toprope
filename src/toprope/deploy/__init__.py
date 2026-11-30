@@ -260,7 +260,8 @@ class LocalEnvironment:
             raise DeployRefused("stranded", fixed(
                 f"{len(stranded)} object(s) would be stranded: " + ", ".join(stranded[:5])
                 + " (migration plans come in M0b)",
-                "keep the states and types those objects are in, or finish them before the change"))
+                "keep the states and types those objects are in, or finish them before the change",
+                gap="deploy-migration-plan"))
         return build
 
     def stranded(self, d: Domain) -> list[str]:

@@ -294,11 +294,11 @@ class StoreLock:
 
     def __init__(self, store: str):
         kind, _, where = store.partition(":")
-        refuse = fixed(f"toprope-proxy cannot share its gate over the store {store!r}",
-                       "use `--store sqlite:FILE` (or `jsonl:DIR`) with a real path; a memory store forgets what "
-                       "was done, and several proxies on one database need a shared lock M0b brings")
         if kind not in ("sqlite", "jsonl") or not where.strip() or where.startswith((":memory:", "file:")):
-            raise SystemExit(refuse)
+            raise SystemExit(fixed(f"toprope-proxy cannot share its gate over the store {store!r}",
+                                   "use `--store sqlite:FILE` (or `jsonl:DIR`) with a real path; a memory store forgets "
+                                   "what was done, and several proxies on one database need a shared lock M0b brings",
+                                   gap="proxy-shared-store-lock"))
         try:
             import fcntl  # noqa: F401  (POSIX file locks; checked at start, not at the first call)
         except ImportError:
