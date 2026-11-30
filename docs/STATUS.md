@@ -473,6 +473,20 @@ the gate, guards over other objects, calls whose answer never came, and periodic
 | Unknown outcomes: a service with no answer raises `NoAnswer`, recorded `EffectUnknown` (status `unknown`), never sent again by itself; gated calls on the object refused while unknown; `read_back: {tool, done}` and `--resolve`; `--resolve-unknown --happened` by a person | ✅ | #292 |
 | Periodic measurement: `toprope-proxy --tick-every` ticks in the proxy's process under the gate's lock, audited; a tool bound to an action only `system` takes is not offered to agents; both paths (timer + proxy, outside scheduler + a recording action) in `examples/proxy/README.md` | ✅ | #293 |
 
+## Finding what the framework lacks, where it is used (umbrella `umbrella/upstream-gaps`, ADR-0063, link: ⑤ ①)
+
+Gaps a company's use hits reach the framework or the domain without the company having to notice
+or generalize them: signals written where Toprope runs, a report of which layer fixes each, and a
+coordinate or an anonymous shape a person sends.
+
+| Item | Status | PR |
+|---|---|---|
+| ADR-0063: gap signals, `builds_on`, `toprope gaps`, export by a person, promotion by kind | ✅ | #294 |
+| Gap log (`.toprope/gaps.jsonl`), with `not-built`, `left-out` and `gap-error` signals; catalog ids and `gap` marks | ⬜ | |
+| `builds_on`, `extends-domain`, `toprope gaps` (which layer, the workaround, closed by a version) | ⬜ | |
+| `toprope gaps export`: the coordinate by default, `--shape` anonymized; a person confirms at a terminal | ⬜ | |
+| The proxy's `around-gate` signals; a release's list of the coordinates it closes; the `AGENTS.md` row | ⬜ | |
+
 ## M0b, M2 to M5
 
 Not started. Plans: [`roadmap.md`](roadmap.md).
@@ -538,7 +552,7 @@ Not started. Plans: [`roadmap.md`](roadmap.md).
    This needs a format change to the probe suite (an ADR). M1 keeps the hand-written setups in
    `experiments/m1/phase_b/probes.py`, built only from the approved tools on a separate domain
    (decided 2026-11-06).
-10. ADR-0063 (accepted, #294): gap signals where Toprope runs, `toprope gaps`, and a coordinate or anonymous shape a person sends. Built in umbrella `umbrella/upstream-gaps`, in four parts.
+10. ADR-0063 (accepted, #294): built in umbrella `umbrella/upstream-gaps`, in four parts (see its section).
 
 ## Left from reviews
 
