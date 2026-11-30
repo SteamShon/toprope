@@ -108,14 +108,16 @@ def report(signals: list[dict[str, Any]] | None = None, closed: dict[str, list[s
     for e in signals:
         r = rows.setdefault((e["kind"], e["coord"]), {
             "kind": e["kind"], "coord": e["coord"], "layer": LAYER[e["kind"]], "runs": 0,
-            "first": e.get("at"), "last": e.get("at"), "version": e.get("version"), "where": []})
-        r["runs"] += 1
+            "first": e.get("at"), "last": e.get("at"), "version": e.get("version"), "where": [], "_at": set()})
+        r["_at"].add(e.get("at"))
+        r["runs"] = len(r["_at"])                 # a run writes its signals at one time; several places, one run
         r["last"] = max(r["last"] or "", e.get("at") or "")
         r["version"] = max(r["version"] or "0", e.get("version") or "0", key=_v)
         if e.get("where") and e["where"] not in r["where"]:
             r["where"].append(e["where"])
     fixes = _gap_fixes() if any(k == "gap-error" for k, _ in rows) else {}
     for r in rows.values():
+        r.pop("_at")
         sub = r["coord"].split(":", 1)[0]
         r["meanwhile"] = (fixes.get(r["coord"][len("error:"):]) if r["kind"] == "gap-error" else None) \
             or MEANWHILE.get(f"{r['kind']}:{sub}") or MEANWHILE[r["kind"]]

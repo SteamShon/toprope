@@ -126,16 +126,22 @@ Refs(F, ids, l, sid) == LET sel == SelectSeq(ids, LAMBDA x : x \in DOMAIN F /\ N
 
 class Unsupported(Exception):
     """A construct the model does not cover yet; the action using it is left out. With `gap`, the
-    construct is one the exporter has not built (not a property of this declaration's world): it
-    writes a `left-out` signal with the coordinate `tla:<gap>` (ADR-0063 §1). Every Unsupported
-    raised is caught into `Export.left_out`, so raising one means it is left out."""
+    construct is one the exporter has not built (not a property of this declaration's world): the
+    element left out for it writes a `left-out` signal with the coordinate `tla:<gap>` (`_left`,
+    ADR-0063 §1)."""
 
     def __init__(self, message: str, gap: str | None = None):
         super().__init__(message)
         self.gap = gap
-        if gap is not None:
-            from ..gaps import record
-            record("left-out", f"tla:{gap}")
+
+
+def _left(left_out: dict[str, str], element: str, e: Unsupported) -> None:
+    """Leave `element` out for `e`, and write the exporter's own gap as a signal, the element as
+    its local place (ADR-0063 §1)."""
+    left_out[element] = f"it uses {e}"
+    if e.gap is not None:
+        from ..gaps import record as gap_signal
+        gap_signal("left-out", f"tla:{e.gap}", element)
 
 
 @dataclass
@@ -455,7 +461,7 @@ def export(d: Domain, name: str | None = None, bound: int = BOUND) -> Export:
         if r.blocks:
             out.left_out[f"reservation {rid}"] = "its claims and blocks are modeled; a key closed by a blocks action is not"
             from ..gaps import record as gap_signal
-            gap_signal("left-out", "tla:reservation-closed-key")
+            gap_signal("left-out", "tla:reservation-closed-key", f"reservation {rid}")
 
     # Invariants first: a step reads NextLag, which reads them (TLA+ defines before use).
     invs = []
@@ -466,7 +472,7 @@ def export(d: Domain, name: str | None = None, bound: int = BOUND) -> Export:
         try:
             body = Expr(d, inv.on, "N", {}, joint)(inv.check)
         except Unsupported as e:
-            out.left_out[f"invariant {inv.id}"] = f"it uses {e}"
+            _left(out.left_out, f"invariant {inv.id}", e)
             continue
         op = ident("Inv", inv.id)
         holds = f"(LET o == obj[i] IN Pass({body}))"
@@ -494,7 +500,7 @@ def export(d: Domain, name: str | None = None, bound: int = BOUND) -> Export:
             try:
                 steps = _create(d, name_, a, actors, ids, fresh[a.creates], joint, keep)
             except Unsupported as e:
-                out.left_out[name_] = f"it uses {e}"
+                _left(out.left_out, name_, e)
                 continue
             if not steps:
                 out.left_out[name_] = "no actor of the model may take it"
@@ -511,7 +517,7 @@ def export(d: Domain, name: str | None = None, bound: int = BOUND) -> Export:
         try:
             steps = _action(d, name_, a, tr, actors, ids, joint, keep)
         except Unsupported as e:
-            out.left_out[name_] = f"it uses {e}"
+            _left(out.left_out, name_, e)
             continue
         if not steps:
             out.left_out[name_] = "no actor of the model may take it, or no cell allows it"
@@ -525,7 +531,7 @@ def export(d: Domain, name: str | None = None, bound: int = BOUND) -> Export:
                 try:
                     steps = _system_move(d, kind, xid, x, lines, keep)
                 except Unsupported as e:
-                    out.left_out[f"{kind} {xid}"] = f"it uses {e}"
+                    _left(out.left_out, f"{kind} {xid}", e)
                     continue
                 lines += [s for _, s in steps]
                 out.steps += [o for o, _ in steps]
@@ -533,7 +539,7 @@ def export(d: Domain, name: str | None = None, bound: int = BOUND) -> Export:
         try:
             steps = _operation(d, op_name, op, actors, ids, lines, post)
         except Unsupported as e:
-            out.left_out[f"operation {op_name}"] = f"it uses {e}"
+            _left(out.left_out, f"operation {op_name}", e)
             continue
         lines += [s for _, s in steps]
         out.steps += [o for o, _ in steps]
@@ -796,7 +802,7 @@ def _queued(d: Domain, modeled: list[str], lines: list[str], left_out: dict[str,
             body = Expr(d, r.on, "N", {}, True, objvar="F", old="p")(r.when)
             reach = _reach(d, r)
         except Unsupported as e:
-            left_out[f"reaction {rid}"] = f"it uses {e}"
+            _left(left_out, f"reaction {rid}", e)
             continue
         lines.append(f"When_{q}(F, o, p) == Pass({body})")
         lines.append(f"Reach_{q}(F, o) == {reach}")

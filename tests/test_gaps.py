@@ -76,6 +76,7 @@ def test_what_the_exporter_has_not_built_is_a_signal_and_what_the_world_lacks_is
     e = export(Domain.model_validate(r))
     assert any("non-integer" in v for v in e.left_out.values())
     assert signals(log) == [("left-out", "tla:non-integer-number")]
+    assert gaps.read(log)[0]["where"] == "invariant held-seat-is-booked"     # the element, kept local
 
 
 def test_an_explorer_that_hits_its_bound_is_a_signal(log):
