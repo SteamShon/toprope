@@ -307,6 +307,12 @@ coordinate `error:<id>` (ADR-0063 §1); `toprope gaps` lists them.
 | {…} is started by {…}. | ask someone with one of those roles |
 | {…} needs the param {…}. | send the operation again with a value for {…} |
 
+## `src/toprope/exporters/cli.py`
+
+| Error | Fix |
+|---|---|
+| give a format and a declaration | e.g. `toprope-export linkml shop.domain.yaml` |
+
 ## `src/toprope/gaps/__init__.py`
 
 | Error | Fix |
@@ -446,6 +452,13 @@ coordinate `error:<id>` (ADR-0063 §1); `toprope gaps` lists them.
 | Error | Fix |
 |---|---|
 | {…} is not {…}: its top level is a {…}, not a mapping | give the {…} document itself |
+
+## `src/toprope/importers/extractors/linkml.py`
+
+| Error | Fix |
+|---|---|
+| reading SHACL needs rdflib | install it: `pip install 'toprope[ontology]'` |
+| {…} is not RDF this importer can read ({…}: {…}) | give SHACL in Turtle, or set `rdf_format` in the profile's options |
 
 ## `src/toprope/importers/loop.py`
 
