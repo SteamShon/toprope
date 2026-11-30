@@ -69,15 +69,18 @@ uv run toprope-verify api.yaml --from openapi --domain shop                     
 
 ## Connecting it to your platform
 
-| Today | Planned (ADR-0064) |
+| Interface | What it does |
 |---|---|
-| MCP: `toprope-server` serves the declaration's actions as tools, and `verify`, so a platform's agent can check a proposed change; `toprope-proxy` puts the rules in front of an MCP server you already have | |
-| `toprope-verify`: one report with `report_version`, its shape in [`schema/verify-report.v1.schema.json`](../schema/verify-report.v1.schema.json); `--from KIND` verifies what an importer drafts | |
-| `toprope-import linkml \| shacl`: the semantic layer from a LinkML schema or SHACL shapes (with numeric bounds as invariants, and a question for the actions neither format has); `toprope-export linkml`: the semantic layer out, with every part LinkML cannot hold listed, and from LinkML its generators give OWL, SHACL and JSON Schema | |
-| `toprope-import openapi \| sql \| workflow \| mcp \| rules \| osdk`: a proposed draft from what you have; `osdk` reads an OSDK `OntologyFullMetadata` JSON. Its submission criteria are not in that metadata, so each becomes a question | |
+| MCP | `toprope-server` serves the declaration's actions as tools, and `verify`, so a platform's agent can check a proposed change; `toprope-proxy` puts the rules in front of an MCP server you already have |
+| `toprope-verify` | one report with `report_version`, its shape in [`schema/verify-report.v1.schema.json`](../schema/verify-report.v1.schema.json); `--from KIND` verifies what an importer drafts |
+| `toprope-import linkml \| shacl` | the semantic layer from a LinkML schema or SHACL shapes (with numeric bounds as invariants, and a question for the actions neither format has); `toprope-export linkml`: the semantic layer out, with every part LinkML cannot hold listed, and from LinkML its generators give OWL, SHACL and JSON Schema |
+| `toprope-import openapi \| sql \| workflow \| mcp \| rules \| osdk` | a proposed draft from what you have; `osdk` reads an OSDK `OntologyFullMetadata` JSON. Its submission criteria are not in that metadata, so each becomes a question |
 
 Imports write `proposed` elements only. What the source cannot say becomes a question, and a
 person confirms the draft before anything runs.
+
+Not yet (ADR-0064 §4): a SPARQL endpoint, OWL reasoning, subclass hierarchies, and an export
+back to the OSDK shape.
 
 ## What Toprope does not do
 
