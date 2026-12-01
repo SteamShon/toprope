@@ -68,6 +68,19 @@ What is left of ADR-0049, with its targets as ADR-0053 restated them:
 | The grader frozen with M2's instruments; its validity against the expert's labels | ⬜ | |
 | **M2's domain.** The researcher is moving M2 from paper trading to a data-loading and versioning domain, declared in a separate repository that depends on a Toprope release. An ADR superseding ADR-0054 decides it; the preregistration and the held-out items are then set again for the new domain, the items by the researcher | ⬜ | |
 
+## Approvals and fan-out (umbrella `umbrella/approvals-and-fan-out`, ADR-0066, link: ① ③)
+
+What a change flow between teams needs from Toprope: every team signs off, and the work reaches each
+object it touches.
+
+| Item | Status | PR |
+|---|---|---|
+| ADR-0066: the harness reaches every action; approvals with `from_each`; fan-out steps | ✅ | |
+| The harness: actions on objects with no matrix get cases; string candidates include role names and the world's strings | ⬜ | |
+| Approvals (ADR-0015) with `from_each`: `pending` until met, counted by people, reset on change | ⬜ | |
+| Fan-out steps (`for_each`, `from`, `item`): each item keyed, resumable, explored | ⬜ | |
+| The recall example, the schema and the docs | ⬜ | |
+
 ## M0b, M2 to M5
 
 Not started. Plans: [`roadmap.md`](roadmap.md).
@@ -96,7 +109,7 @@ Not started. Plans: [`roadmap.md`](roadmap.md).
    `main`. Then make `tla` and `cla` required checks.
 2. M2's new domain: the researcher's refined spec and a separate repository; an ADR superseding
    ADR-0054; the preregistration and held-out items set again.
-3. The gaps the first declaration of that spec showed in Toprope: the harness's cell expectations
+3. The gaps the first declarations of the data-loading spec and of SEAM-01 showed in Toprope: the harness reach, approvals and fan-out are in umbrella `umbrella/approvals-and-fan-out` (ADR-0066); left: the harness's cell expectations do not account for reservations; a precondition that compares ids disagrees with the harness's cloned samples; TLC's trace for an operation with a string param does not replay; identities from outside (a GitHub user to an actor).
    do not account for reservations; a precondition that compares ids disagrees with the harness's
    cloned samples; TLC's trace for an operation with a string param does not replay.
 4. ADR-0049's left items (above).
