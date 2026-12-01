@@ -176,6 +176,21 @@ In this example, approving updates Toprope's own record. Calling the ad platform
 4. Put one write action behind it: the one that would hurt most if the agent got it wrong.
 5. Connect it to the system that action changes (adapters: *planned*, M0b).
 
+### Use it from your own repository
+
+Toprope's own repository holds the framework; your declarations, bindings and tools live in yours
+(ADR-0063's layers). Pin a release tag:
+
+```bash
+uv add "toprope @ git+https://github.com/steamshon/toprope@v0.2.0"            # or pip install "toprope @ git+…"
+uv add "toprope[ontology] @ git+https://github.com/steamshon/toprope@v0.2.0"  # with SHACL import (rdflib)
+```
+
+Then `toprope-verify`, `toprope-harness`, `toprope-import`, `toprope-server` and the other
+commands run in your repository. `toprope-gaps` there tells you what Toprope lacked for your
+domain ([`docs/gaps.md`](docs/gaps.md)). The `package` check builds and installs each change this
+way, outside the checkout.
+
 ## Two graphs
 
 A Toprope domain keeps two kinds of knowledge apart.
@@ -285,5 +300,5 @@ Working notes in Korean: [`notes/ko/`](notes/ko/).
 
 ## License
 
-No license yet, so all rights are reserved. The repository is private until M1 reports, and
-Apache-2.0 is the proposed license (ADR-0005).
+No license yet, so all rights are reserved. The repository is public; Apache-2.0 is the proposed
+license (ADR-0005), and the maintainer decides it.

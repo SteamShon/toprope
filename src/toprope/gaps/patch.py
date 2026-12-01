@@ -7,8 +7,9 @@ Three ways a repository can run a changed Toprope, and how each is seen:
   `src/toprope/` changed since the checkout's last tag, or since its last commit when it has no tag.
   Coordinate `module:<path>`. Working on Toprope itself (the working directory is inside that
   checkout) is not a patch.
-- **Installed from a git URL:** the commit cannot be compared without the network, so it is one
-  signal, `source:vcs`.
+- **Installed from a git URL other than Toprope's own** (a fork): the commit cannot be compared
+  without the network, so it is one signal, `source:vcs`. Toprope's own repository, at a release
+  tag or any commit of it, is not a patch.
 
 The coordinate names Toprope's file, never the change; the source stays local in `where`.
 """
@@ -21,6 +22,16 @@ import subprocess
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlparse
+
+
+OFFICIAL = ("github.com/steamshon/toprope",)
+
+
+def _official(url: str) -> bool:
+    u = urlparse(url)
+    path = f"{u.hostname or ''}{u.path}".lower().rstrip("/")
+    path = path[:-4] if path.endswith(".git") else path
+    return path in OFFICIAL
 
 
 def _record_mismatches(dist: Any) -> list[str]:
@@ -65,7 +76,7 @@ def local_patches(dist: Any = None, cwd: Path | None = None) -> list[tuple[str, 
     if not direct:
         return [(f"module:{m}", "installed") for m in _record_mismatches(dist)]
     if "vcs_info" in direct:
-        return [("source:vcs", direct.get("url", ""))]
+        return [] if _official(direct.get("url", "")) else [("source:vcs", direct.get("url", ""))]
     if "dir_info" in direct:
         root = Path(unquote(urlparse(direct.get("url", "")).path)).resolve()
         here = (cwd or Path.cwd()).resolve()
