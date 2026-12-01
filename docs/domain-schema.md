@@ -20,7 +20,7 @@ readable schemas: [`schema/domain.v1.schema.json`](../schema/domain.v1.schema.js
 | `builds_on` (the domain declaration this one builds on) | [Building on a domain](#building-on-a-domain-adr-0063) | implemented (ADR-0063): compared by `toprope-gaps` |
 | `handoffs` | [Handoffs](#handoffs) | implemented (M0a, ADR-0024) |
 | composition files (`*.composition.yaml`: members and wiring) | [Handoffs](#handoffs) | implemented (M0a, ADR-0026) |
-| `approvals` on actions | [Approvals](#approvals) | defined; M0b |
+| `approvals` on actions | [Approvals](#approvals) | implemented (ADR-0066), with `from_each` |
 | `approval: {distinct_from_author}` | the commit's author may not approve it (ADR-0046) | implemented; off by default |
 | `read` on objects and properties | [Read visibility](#read-visibility-adr-0042) | defined; M0b |
 | `invariants` with `scope: cross`, no `enforced_by`; `within` | [Cross invariants, checked](#cross-invariants-checked-adr-0060) | implemented (ADR-0060): checked by the harness, not guarded |
@@ -388,7 +388,8 @@ cross domains.
 
 ## Approvals
 
-An action may need several distinct approvers before it fires (ADR-0015).
+An action may need several people to approve it before it applies (ADR-0015, ADR-0066 §2): a
+number of people holding one role, one person from each of several roles, or both.
 
 ```yaml
 actions:
@@ -397,16 +398,31 @@ actions:
     actor: [approver]
     target: Experiment
     approvals: {count: 2, from_role: approver, distinct: true}
+  start_recall:
+    description: Start the recall.
+    actor: [quality, legal]
+    target: Recall
+    approvals: {from_each: [quality, legal], within: {hours: 48}}
 ```
 
-Each call records an `ApprovalRecorded` event and returns `pending` until the count is
-reached. Then the transition fires as a normal command (docs/semantics.md step 7). Rules:
-- An approval counts only if its caller passes the action's actor rule **and** holds
-  `from_role`.
-- `distinct` counts **people**. An agent's approval counts as its principal's, so one person
-  cannot meet a two-person rule through agents.
-- Approvals are bound to the target's version. Any change to the target resets them, and
-  firing the action resets them too. An optional `within: {hours: 48}` expires them.
+Each call that does not complete the approvals appends an `ApprovalRecorded` event to the
+object's stream and returns `pending`; the object does not change. The call that completes them
+applies the action as a normal command (docs/semantics.md step 7). Its event lists the approvals
+in `approved_by`. Rules:
+- **What counts.** The call must pass every other check first: the actor rule, `requires: human`,
+  the matrix, the outcome rules, the preconditions and the invariants. Its approval counts for
+  `from_role` if the caller holds it and the count is not yet met, and for the first role of
+  `from_each` the caller holds that no one has covered yet. A call that would count for nothing is
+  `denied: approvals`, and says what is still needed.
+- **People, once.** An agent's approval is its principal's. One person approves an action once, so
+  one person holding two roles cannot cover both. `distinct: false` is refused.
+- **The same command.** An approval counts only toward a call with the same params.
+- **Reset.** Any change to the object resets the approvals, and so does applying the action. With
+  `within`, an approval older than that no longer counts.
+- **Checks.** The harness checks that each approval but the last is `pending` and changes nothing,
+  that the last applies the action, that a second approval by the same person does not count, and
+  that a change in between resets them. The TLA+ export leaves an action with approvals out, names
+  it, and writes a `left-out` signal (ADR-0063).
 
 ## Quantifiers and reverse references (ADR-0059)
 

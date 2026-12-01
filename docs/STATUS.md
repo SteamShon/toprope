@@ -77,7 +77,7 @@ object it touches.
 |---|---|---|
 | ADR-0066: the harness reaches every action; approvals with `from_each`; fan-out steps | ✅ | |
 | The harness: actions on objects with no matrix get cases; string candidates include role names and the world's strings; an `admit` case meets a failing precondition by a param or one property of the world; preconditions read `referrers()` while planning | ✅ | this PR |
-| Approvals (ADR-0015) with `from_each`: `pending` until met, counted by people, reset on change | ⬜ | |
+| Approvals (ADR-0015) with `from_each`: `pending` until met, counted by people, reset on change; harness sequences and mutants; joint explorer moves; left out of TLA+ with a signal | ✅ | this PR |
 | Fan-out steps (`for_each`, `from`, `item`): each item keyed, resumable, explored | ⬜ | |
 | The recall example, the schema and the docs | ⬜ | |
 
@@ -87,6 +87,14 @@ object it touches.
   property of the target, keeping every invariant, so the action's effects are checked. The planner
   now gives `referrers()` the world's objects; before, every precondition using it failed while
   planning, so no case reached the action. The joint explorer also acts on objects with no matrix.
+- **Approvals are built.** `approvals: {count, from_role}` and `{from_each: [...]}` (or both), with
+  `within`. A call that does not complete them appends `ApprovalRecorded` and answers `pending`;
+  the gate decides it after every other check, invariants included. An approval counts once per
+  person (an agent's is its principal's), only toward the same params, and any change to the object
+  resets them. The harness runs each sequence (approve in turn, approve twice, a change in
+  between); three mutant operators (`skip-approvals`, `lower-count`, `drop-approver`) must be
+  caught. The joint explorer takes each approval as a move. TLA+ leaves such an action out
+  (`tla:approvals`).
 
 ## M0b, M2 to M5
 

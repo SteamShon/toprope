@@ -45,6 +45,8 @@ class Case:
     expect: dict[str, Any] = field(default_factory=dict)
     gap: str | None = None
     agent: bool = False               # taken by an agent on behalf of the role's person (rule cases)
+    actor: Actor | None = None        # who takes it, when not the role's actor (a second approver)
+    prelude: tuple[tuple[Actor, str, dict[str, Any]], ...] = ()   # (actor, action, params) taken first
 
 
 def raw_cell(d: Domain, obj: str, state: str, action: str, role: str) -> Any:
@@ -64,6 +66,19 @@ def undecided_cells(d: Domain, world: Any) -> list[str]:
     return sorted({f"{obj}.{st}.{a}" for obj, tr in d.transitions.items() for st in tr.matrix
                    for a, act in d.actions.items() if act.target == obj and act.creates is None
                    for role in world.actors if raw_cell(d, obj, st, a, role) == "undecided"})
+
+
+def approval_expectation(spec: Any, roles: tuple[str, ...]) -> str:
+    """What one call, with no approvals before it, gets from `approvals` (ADR-0066 §2), read from
+    the declaration: "ok" if it completes them alone, "denied" if it counts for nothing, else
+    "pending"."""
+    counts = spec.count is not None and spec.from_role in roles
+    each = next((r for r in spec.from_each or [] if r in roles), None)
+    if not counts and each is None:
+        return "denied"
+    done_count = spec.count is None or (counts and spec.count == 1)
+    done_each = not spec.from_each or (len(spec.from_each) == 1 and each is not None)
+    return "ok" if done_count and done_each else "pending"
 
 
 def cell_expectation(d: Domain, obj: str, state: str, action: str, role: str, c: Any) -> dict[str, Any]:
@@ -161,6 +176,72 @@ class Planner:
                 out += self._admit_cases(name, a)
                 out += self._precondition_cases(name, a)
                 out += self._boundary_cases(name, a)
+        return self._with_approvals(out)
+
+    # -- approvals (ADR-0066 §2) -------------------------------------------------------------------
+    def _with_approvals(self, cases: list[Case]) -> list[Case]:
+        """A case of an action with approvals that one call does not complete expects `pending`
+        (or `denied: approvals`, where the role counts for nothing). Each state where the action is
+        allowed also gets the sequence: the approvals in turn, the last applying it; a second
+        approval by the same person; and a change to the object in between, which resets them."""
+        ok_cells: dict[tuple[str, str | None, str], Case] = {}
+        for c in cases:
+            if c.kind == "cell" and c.expect.get("status") == "ok" and not c.gap:
+                ok_cells[(c.action, c.state, c.role)] = c
+        extra: list[Case] = []
+        done: set[tuple[str, str | None]] = set()
+        for c in cases:
+            spec = self.d.actions[c.action].approvals
+            if spec is None or c.expect.get("status") != "ok":
+                continue
+            ok_expect = c.expect
+            got = approval_expectation(spec, self.w.actors[c.role].roles)
+            if got != "ok":
+                c.expect = {"status": got, "code": "approvals"}
+            if c.kind == "cell" and got == "pending" and (c.action, c.state) not in done:
+                done.add((c.action, c.state))
+                extra += self._approval_sequence(c, ok_expect, ok_cells)
+        return cases + extra
+
+    def _approvers(self, spec: Any) -> list[Actor] | None:
+        """People who complete `spec` together: `count` people with `from_role` (the world's actor,
+        then copies of it), and the world's actor of each other role in `from_each`."""
+        out: list[Actor] = []
+        if spec.count is not None:
+            base = self.w.actors.get(spec.from_role)
+            if base is None:
+                return None
+            out += [base] + [Actor(f"{base.id}~{k}", base.kind, base.roles, base.attrs) for k in range(1, spec.count)]
+        for r in spec.from_each or []:
+            if spec.count is not None and r == spec.from_role:
+                continue
+            if r not in self.w.actors:
+                return None
+            out.append(self.w.actors[r])
+        return out if len({a.id for a in out}) == len(out) else None
+
+    def _approval_sequence(self, c: Case, ok_expect: dict[str, Any], ok_cells: dict) -> list[Case]:
+        spec = self.d.actions[c.action].approvals
+        people = self._approvers(spec)
+        if not people or len(people) < 2 or any((c.action, c.state, p.roles[0]) not in ok_cells for p in people):
+            return []
+        at = f"{c.obj}.{c.state}.{c.action}"
+        first = [(p, c.action, c.params) for p in people[:-1]]
+        last = people[-1]
+        out = [Case(f"approve:{at}", "approval", c.obj, c.state, c.action, last.roles[0], c.instance, c.params,
+                    ok_expect, actor=last, prelude=tuple(first)),
+               Case(f"approve-twice:{at}", "approval", c.obj, c.state, c.action, people[0].roles[0], c.instance,
+                    c.params, {"status": "denied", "code": "approvals"}, actor=people[0], prelude=tuple(first[:1]))]
+        # A change in between: another action allowed here that leaves the object in this state.
+        tr = self.d.transitions.get(c.obj)
+        change = next((o for (act, st, _), o in ok_cells.items() if st == c.state and act != c.action
+                       and self.d.actions[act].approvals is None and o.instance is not None
+                       and o.instance.data.get("id") == c.instance.data.get("id")
+                       and (tr is None or o.expect.get("to") in (None, c.state))), None)
+        if change is not None:
+            out.append(Case(f"approve-reset:{at}", "approval", c.obj, c.state, c.action, last.roles[0], c.instance,
+                            c.params, {"status": "pending", "code": "approvals"}, actor=last,
+                            prelude=(*first, (self.w.actors[change.role], change.action, change.params))))
         return out
 
     def _cell_cases(self, name: str, a: Action) -> list[Case]:

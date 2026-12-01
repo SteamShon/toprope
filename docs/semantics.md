@@ -44,9 +44,11 @@ Evaluation stops at the first failure, and each failure has its own outcome:
    - `undecided` → `denied: undecided`
 6. **Non-state preconditions**, in declared order. The first failure →
    `denied: <precondition id>`.
-7. **Approvals** (ADR-0015, ADR-0023): if more are needed, record the partial approval →
-   `pending`. It counts only if the caller passes step 4 and holds `from_role`; `distinct`
-   counts people (an agent counts as its principal); any change to the target resets them.
+7. **Approvals** (ADR-0015, ADR-0066 §2): if more are needed, record the partial approval →
+   `pending`. It is decided once the other checks pass, invariants included (step 10). It counts
+   for `from_role` and for a role of `from_each` not yet covered that the caller holds; a call
+   that counts for nothing → `denied: approvals`. People count once (an agent counts as its
+   principal), only toward the same params, and any change to the target resets them.
 8. **Reservations** for cross-aggregate invariants (ADR-0015):
    - The reservation is claimed by a **separate command** on the reservation aggregate,
      issued before this one by the generated saga.

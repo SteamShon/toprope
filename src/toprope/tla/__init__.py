@@ -31,7 +31,8 @@ whole number of days from the clock gives `days_since` an error value, failing c
 
 Left out of the model, and named in `Export.left_out`: actions whose object has no matrix, a
 link path to a field some action changes or through a second link, `new.` on a non-creating action, an unknown function, a non-integer number, or a param of a type the model
-cannot enumerate, and an action no actor of the model may take.
+cannot enumerate, an action no actor of the model may take, and an action with approvals
+(ADR-0066 §2).
 """
 
 from __future__ import annotations
@@ -507,6 +508,9 @@ def export(d: Domain, name: str | None = None, bound: int = BOUND) -> Export:
                 continue
             lines += [s for _, s in steps]
             out.steps += [op for op, _ in steps if op]
+            continue
+        if a.approvals is not None:                     # ADR-0066 §2: not modeled yet
+            _left(out.left_out, name_, Unsupported("approvals, which the model does not count yet", "approvals"))
             continue
         if tr is None and not joint:
             out.left_out[name_] = f"{obj} has no matrix"
