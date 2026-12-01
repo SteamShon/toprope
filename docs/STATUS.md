@@ -128,13 +128,12 @@ Not started. Plans: [`roadmap.md`](roadmap.md).
 
 ## Next
 
-1. Release `v0.2.0`: the release PR (`develop` → `main`, a merge commit), then the maintainer tags
-   `main`. Then make `tla` and `cla` required checks.
+1. Make `tla` and `cla` required checks (`v0.2.0` is released and tagged).
 2. M2's new domain: the researcher's refined spec and a separate repository; an ADR superseding
    ADR-0054; the preregistration and held-out items set again.
-3. The gaps the first declarations of the data-loading spec and of SEAM-01 showed in Toprope. The
-   harness reach, approvals and fan-out are built in umbrella `umbrella/approvals-and-fan-out`
-   (ADR-0066). Left:
+3. The gaps the first declarations of the data-loading spec and of a seam between teams (both kept
+   outside this repository) showed in Toprope. The harness reach, approvals and fan-out are built
+   in umbrella `umbrella/approvals-and-fan-out` (ADR-0066). Left:
    - the harness's cell expectations do not account for reservations;
    - a precondition that compares an instance's id with a stored string disagrees with the
      harness's copies (objects that link to it are now copied; other stored ids are not);

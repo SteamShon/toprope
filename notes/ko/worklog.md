@@ -19,6 +19,13 @@ Link: none (enabler). 파트타임으로 따라오는 연구자와, 세션마다
 ## 2026-12-01
 
 **끝난 것 (develop):**
+- **#311 모든 팀의 승인과 집합 단위 작업 (ADR-0066):** 이 항목은 이 umbrella와 함께 들어가요.
+  - #312 하네스가 모든 action을 돌려요. matrix가 없는 객체의 action에도 케이스가 생기고, 문자열 후보에 역할 이름과 world의 문자열이 들어가요. 계획할 때 `referrers()`도 읽어요.
+  - #313 승인(`approvals`): `from_each`(역할마다 한 명), `count`+`from_role`, `within`. 다 모이기 전의 호출은 `pending`이고 객체를 바꾸지 않아요. 한 사람은 한 번만 세고, 에이전트의 승인은 그 주인의 것이에요. 객체가 바뀌면 승인은 처음부터예요.
+  - #314 fan-out 단계: `for_each`와 `from`. 단계에 이르렀을 때 집합을 읽고, 항목마다 키(`op:<run>:<k>:<item>`)가 달라서 재개해도 두 번 쓰지 않아요.
+  - #315 `examples/recall/` 예제. 이 예제가 하네스의 빈틈 하나를 찾았어요. 케이스가 돌던 복사본을 가리키는 객체가 없었는데, 이제 함께 복사해요.
+- **#310 릴리스 `v0.2.0`:** `main`에 merge commit으로 들어갔고, 태그와 GitHub 릴리스도 올렸어요(연구자). #309가 그 전에 STATUS를 정리했어요.
+- **#308 Apache-2.0과 CLA (ADR-0065).**
 - **#305 작업 로그(이 파일)와 그 검사.** develop으로 가는 PR은 이 로그에 항목을 남기거나, `worklog: no change - <이유>`를 적어요. 에이전트는 세션을 시작하면 이 로그 맨 위와 STATUS부터 읽어요.
 - **#300 kinetic 온톨로지 검증과 플랫폼 연동 (ADR-0064):** 이 항목은 이 umbrella와 함께 들어가요.
   - #301 `docs/ontology-terms.md`: Palantir의 semantic·kinetic 두 층과 W3C 용어로 Toprope을 설명해요. README 첫머리도 고쳤어요.
@@ -45,12 +52,13 @@ Link: none (enabler). 파트타임으로 따라오는 연구자와, 세션마다
 - **SHACL 읽기에는 rdflib이 필요해요.** 선택 설치(`toprope[ontology]`)로 두고, 개발 의존성에도 넣어서 CI에서 테스트가 돌아요.
 - **예제는 이번에 새로 썼어요.** `bike-rental.ontology.json`, `greenhouse.linkml.yaml`, `greenhouse.shacl.ttl`이고, 어떤 플랫폼의 문서나 데이터도 복사하지 않았어요.
 
-**진행 중:** 릴리스 `v0.2.0`.
-- 정리 PR: STATUS를 603줄에서 147줄로 다듬었어요. 이번 릴리스가 담는 것을 영역마다 한 줄로 줄이고, `Cleaned for release: v0.2.0`을 적었어요.
-- 이게 머지되면 release PR(develop → `main`)을 올려요.
+- **ADR-0066은 연구자가 요청한 "정책이 바뀌면 각 팀이 확인하고, 바뀌어야 할 곳마다 변경이 가고, 사람이 승인하는" 흐름의 Toprope 쪽이에요.** 그 흐름을 쓰는 도메인 선언은 비공개라서 이 리포 밖에 있어요. 이 리포의 예제는 관련 없는 도메인(리콜)이에요.
+- **TLA+는 승인과 fan-out을 아직 모델링하지 않아요.** 해당 action과 operation은 빠지고, 이름이 남고, `left-out` 신호가 기록돼요. 남은 빈틈 목록은 STATUS의 *Next* 3번에 있어요.
+
+**진행 중:** umbrella #311 (ADR-0066). 하위 PR 넷이 다 들어갔고, 당신의 머지를 기다려요.
 
 **당신이 할 일:**
-1. 릴리스: 정리 PR을 머지하고, 이어서 release PR을 merge commit으로 머지해요. `main`에 `v0.2.0` 태그를 달고, `tla`를 required check로 지정해요.
+1. #311을 보고 괜찮으면 "머지해"라고 해 주세요. develop에 merge commit으로 들어가요. 그리고 `tla`와 `cla`를 required check로 지정해요.
 2. 회사 내용을 뺀 레지스트리 스펙 정제본을 주세요. 별도 리포도 만들어 주세요. 리포 만들기는 제가 할 수 없어요.
 3. M2를 새 도메인으로 바꾸는 결정을 ADR로 남겨요. ADR-0054를 대체하는 ADR이에요. 사전등록과 held-out 문항은 새 도메인에 맞게 다시 정하고, 문항은 당신이 써요.
 4. ADR-0049 F2: 처음 써 보는 사람을 찾아서 ADR-0053의 경로로 진행해요.
