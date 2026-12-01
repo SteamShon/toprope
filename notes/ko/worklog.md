@@ -45,16 +45,17 @@ Link: none (enabler). 파트타임으로 따라오는 연구자와, 세션마다
 - **SHACL 읽기에는 rdflib이 필요해요.** 선택 설치(`toprope[ontology]`)로 두고, 개발 의존성에도 넣어서 CI에서 테스트가 돌아요.
 - **예제는 이번에 새로 썼어요.** `bike-rental.ontology.json`, `greenhouse.linkml.yaml`, `greenhouse.shacl.ttl`이고, 어떤 플랫폼의 문서나 데이터도 복사하지 않았어요.
 
-**진행 중:** 릴리스 `v0.2.0` 준비. 정리 PR(STATUS 다듬기, `Cleaned for release: v0.2.0`)과 release PR이 이어서 올라가요.
+**진행 중:** 릴리스 `v0.2.0`.
+- 정리 PR: STATUS를 603줄에서 147줄로 다듬었어요. 이번 릴리스가 담는 것을 영역마다 한 줄로 줄이고, `Cleaned for release: v0.2.0`을 적었어요.
+- 이게 머지되면 release PR(develop → `main`)을 올려요.
 
 **당신이 할 일:**
-1. 라이선스 PR을 머지해요 (Apache-2.0: `LICENSE`, `NOTICE`, ADR-0065).
+1. 릴리스: 정리 PR을 머지하고, 이어서 release PR을 merge commit으로 머지해요. `main`에 `v0.2.0` 태그를 달고, `tla`를 required check로 지정해요.
 2. 회사 내용을 뺀 레지스트리 스펙 정제본을 주세요. 별도 리포도 만들어 주세요. 리포 만들기는 제가 할 수 없어요.
-3. 릴리스: 정리 PR과 release PR을 머지하고, `main`에 `v0.2.0` 태그를 달아요. `tla`는 required check로 지정해요.
-4. M2를 새 도메인으로 바꾸는 결정을 ADR로 남겨요. ADR-0054를 대체하는 ADR이에요. 사전등록과 held-out 문항은 새 도메인에 맞게 다시 정하고, 문항은 당신이 써요.
-5. ADR-0049 F2: 처음 써 보는 사람을 찾아서 ADR-0053의 경로로 진행해요.
-6. ADR-0051 §4–5 (Sources 도메인): 지금 proposed라 결정이 필요해요.
-7. 외부 기여를 받기 전에 할 일이에요.
+3. M2를 새 도메인으로 바꾸는 결정을 ADR로 남겨요. ADR-0054를 대체하는 ADR이에요. 사전등록과 held-out 문항은 새 도메인에 맞게 다시 정하고, 문항은 당신이 써요.
+4. ADR-0049 F2: 처음 써 보는 사람을 찾아서 ADR-0053의 경로로 진행해요.
+5. ADR-0051 §4–5 (Sources 도메인): 지금 proposed라 결정이 필요해요.
+6. 외부 기여를 받기 전에 할 일이에요.
    - CLA 본문을 골라요. Apache Individual CLA를 바탕으로 한 표준 템플릿을 추천해요.
    - GitHub 설정에서 `cla`를 required check로 지정해요.
    - 상표 사용 조건을 한 줄로 정해요.
