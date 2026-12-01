@@ -192,6 +192,7 @@ check starts enforcing a rule, and drop a rule from the text once its mistake ca
 | `docs/STATUS.md` is current in every PR into `develop` or `umbrella/*` | `status` workflow (`tools/status_check.py`) |
 | A release PR follows a cleanup PR | `status` workflow (`Cleaned for release`) |
 | Every PR into `develop` adds to the work log (`notes/ko/worklog.md`) or says why not | `status` workflow (`tools/status_check.py`) |
+| A pull request's author has signed the contributor agreement (ADR-0065) | `cla` workflow (`tools/cla_check.py`, with the signers list read from the base branch) |
 | The package builds, installs outside the repository and runs (another repository can depend on it) | `package` workflow |
 | Tests pass on the memory and SQLite stores | `checks` workflow (`uv run pytest -n auto`, in parallel) |
 | A frozen instrument changes only through `amend` | `checks` workflow (`instruments.py verify --run` for M1; `instruments.py verify experiments/m2` once M2's preregistration is frozen) |

@@ -40,7 +40,8 @@ Link: none (enabler). 파트타임으로 따라오는 연구자와, 세션마다
 - **라이선스: Apache-2.0 (ADR-0065, 연구자 결정).**
   - 코어만 오픈해요. 도메인 패키지와 SaaS는 이 리포 밖에 두고, 각자의 라이선스를 붙여요.
   - "Toprope"라는 이름은 코드와 함께 라이선스되지 않아요.
-  - 외부 기여를 받기 전에 CLA(또는 DCO)를 둬요.
+  - 외부 기여에는 CLA 서명이 필요해요(연구자 결정). 나중에 라이선스를 바꾸거나 이중 라이선스를 할 수 있게 하려는 거예요.
+  - `cla` CI가 서명자 목록(`.github/cla-signers.txt`) 밖의 작성자가 연 PR을 막아요. 목록은 base 브랜치에서 읽어요.
 - **SHACL 읽기에는 rdflib이 필요해요.** 선택 설치(`toprope[ontology]`)로 두고, 개발 의존성에도 넣어서 CI에서 테스트가 돌아요.
 - **예제는 이번에 새로 썼어요.** `bike-rental.ontology.json`, `greenhouse.linkml.yaml`, `greenhouse.shacl.ttl`이고, 어떤 플랫폼의 문서나 데이터도 복사하지 않았어요.
 
@@ -53,7 +54,10 @@ Link: none (enabler). 파트타임으로 따라오는 연구자와, 세션마다
 4. M2를 새 도메인으로 바꾸는 결정을 ADR로 남겨요. ADR-0054를 대체하는 ADR이에요. 사전등록과 held-out 문항은 새 도메인에 맞게 다시 정하고, 문항은 당신이 써요.
 5. ADR-0049 F2: 처음 써 보는 사람을 찾아서 ADR-0053의 경로로 진행해요.
 6. ADR-0051 §4–5 (Sources 도메인): 지금 proposed라 결정이 필요해요.
-7. 나중에: 외부 기여를 받기 전에 CLA(또는 DCO)를 정하고, 상표 사용 조건을 한 줄로 정해요.
+7. 외부 기여를 받기 전에 할 일이에요.
+   - CLA 본문을 골라요. Apache Individual CLA를 바탕으로 한 표준 템플릿을 추천해요.
+   - GitHub 설정에서 `cla`를 required check로 지정해요.
+   - 상표 사용 조건을 한 줄로 정해요.
 
 **에이전트가 다음에 할 것:** *Left from reviews*에 남은 6개를 정리해요.
 

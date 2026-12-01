@@ -22,18 +22,26 @@
   covers domain declarations and packages, bindings and hosted services. The core's examples stay
   in unrelated domains (as ADR-0062 and ADR-0064 already do), so nothing that belongs in such a
   package lands here.
-- **Before the first outside contribution, a contributor agreement is set up.** Until then the
-  maintainer is the only contributor.
+- **Outside contributions need a signed contributor license agreement (CLA)**, which the
+  researcher chose ("아파치 2.0 CLA로 가자"). It keeps the maintainer able to license later
+  versions, including contributions, under other terms (dual licensing, or a change of license).
+  - The `cla` check refuses a pull request whose author is not in `.github/cla-signers.txt`. It
+    reads that list from the base branch.
+  - Until the agreement's text is published, only the maintainer is listed.
 
 ## Consequences
 - **Other repositories can depend on a release** (`toprope @ git+…@v0.2.0`), as the `package`
   check exercises.
 - **Copyright headers in source files are not required by Apache-2.0**, and none are added.
 - **Left for the maintainer:**
-  - the contributor agreement (CLA or DCO);
+  - the CLA's text: a standard one, such as one based on the Apache Individual CLA, possibly with a
+    signing service;
+  - making `cla` a required check;
   - a one-line trademark policy for the name.
 
 ## Rejected
+- **A DCO instead of a CLA.** It is lighter for contributors, but it gives no right to relicense:
+  changing the license later would need every contributor's consent.
 - **MIT.** It has no patent grant and says nothing about the name. It is simpler, but those two
   matter for a core others build services on.
 - **A source-available license (BSL, Elastic License) or AGPL**, to stop a host from offering the
