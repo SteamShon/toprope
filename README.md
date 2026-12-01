@@ -300,5 +300,5 @@ Working notes in Korean: [`notes/ko/`](notes/ko/).
 
 ## License
 
-No license yet, so all rights are reserved. The repository is public; Apache-2.0 is the proposed
-license (ADR-0005), and the maintainer decides it.
+[Apache-2.0](LICENSE) (ADR-0065). The name "Toprope" is not licensed with the code; see
+[`NOTICE`](NOTICE).
