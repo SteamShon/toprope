@@ -60,7 +60,7 @@ Link: none (enabler). 파트타임으로 따라오는 연구자와, 세션마다
    - GitHub 설정에서 `cla`를 required check로 지정해요.
    - 상표 사용 조건을 한 줄로 정해요.
 
-**에이전트가 다음에 할 것:** *Left from reviews*에 남은 6개를 정리해요.
+**에이전트가 다음에 할 것:** 스펙 1차 선언에서 드러난 Toprope 빈틈 세 가지를 고쳐요. reservation을 모르는 하네스 기대값, id 비교와 표본 복제, 문자열 파라미터가 있는 operation의 TLC 재생이에요. *Left from reviews* 6개는 아직 사실이라 남겼어요.
 
 ## 2026-11-30
 
