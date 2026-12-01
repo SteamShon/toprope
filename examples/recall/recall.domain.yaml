@@ -1,0 +1,88 @@
+domain: recall
+version: 1
+purpose:
+  problem: >-
+    A recalled lot must come off the shelf in every store that stocked it. Quality and legal each
+    sign off before a recall starts; the lot is then pulled store by store, a set known only when
+    the run gets there; two quality leads close the recall once every shelf is clear. This
+    declaration shows approvals from several roles and a step that fans out (ADR-0066).
+roles: [quality, legal]
+objects:
+  Recall:
+    description: A recall of one lot.
+    properties:
+      state: {enum: [draft, started, closed]}
+      lot: {type: string}
+      reason: {type: string, optional: true}
+  Store:
+    description: A store that stocked a lot.
+    properties:
+      state: {enum: [stocked, pulled]}
+links:
+  stocked: {from: Store, to: Recall, cardinality: many-to-one, required: true}
+actions:
+  start_recall:
+    description: Start the recall, once quality and legal have each signed off.
+    actor: [quality, legal]
+    target: Recall
+    params:
+      reason: {type: string}
+    effects:
+      - set: {target.reason: params.reason}
+    approvals: {from_each: [quality, legal], within: {hours: 48}}
+  pull_lot:
+    description: Take the lot off this store's shelf.
+    actor: [system]
+    target: Store
+    preconditions:
+      - id: recall-started
+        check: "target.stocked.state == 'started'"
+        reason: A lot comes off the shelf only for a recall that has started.
+  close_recall:
+    description: Close the recall, once two quality leads agree every shelf is clear.
+    actor: [quality]
+    target: Recall
+    preconditions:
+      - id: every-shelf-clear
+        check: "all(referrers('stocked'), s, s.state == 'pulled')"
+        reason: A recall closes only when the lot is off every shelf that stocked it.
+    approvals: {count: 2, from_role: quality}
+transitions:
+  Recall:
+    field: state
+    matrix:
+      draft: {start_recall: started, close_recall: {deny: The recall has not started.}}
+      started: {start_recall: {deny: The recall has already started.}, close_recall: closed}
+      closed: {start_recall: {deny: The recall is closed.}, close_recall: {deny: The recall is closed.}}
+  Store:
+    field: state
+    matrix:
+      stocked: {pull_lot: pulled}
+      pulled: {pull_lot: {deny: The lot is already off this shelf.}}
+operations:
+  pull_from_shelves:
+    description: Pull the lot from every store that stocked it.
+    actor: [quality]
+    params:
+      recall: {ref: Recall}
+    steps:
+      - do: pull_lot
+        for_each: "referrers('stocked')"
+        from: params.recall
+        target: item
+    resume: true
+invariants:
+  - id: closed-means-clear
+    'on': Recall
+    scope: cross
+    check: "target.state != 'closed' or all(referrers('stocked'), s, s.state == 'pulled')"
+    reason: A closed recall has no lot left on a shelf.
+world:
+  fixtures:
+    - Recall: {id: R-1, state: draft, lot: L-7}
+    - Recall: {id: R-2, state: started, lot: L-8, reason: mislabelled allergen}
+    - Recall: {id: R-3, state: started, lot: L-9, reason: broken seal}
+    - Store: {id: S-1, state: stocked, stocked: R-1}
+    - Store: {id: S-2, state: stocked, stocked: R-2}
+    - Store: {id: S-3, state: stocked, stocked: R-2}
+    - Store: {id: S-4, state: pulled, stocked: R-3}
