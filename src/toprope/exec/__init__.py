@@ -12,7 +12,9 @@ from datetime import datetime, timezone
 from typing import Any
 
 from ..decl.models import Domain
+from ..errors import fixed
 from ..identity import Caller, Identity
+from ..semantics.interpreter import NO_TARGET, no_action
 from ..semantics.model import ReferenceModel
 from ..types import Actor, Command, Event, Outcome
 from ..store import EventStore
@@ -34,7 +36,18 @@ class Execution:
         self.accepts = accepts
         self.services = services          # KernelServices: runs this domain's kernel calls (ADR-0028)
         self._dispatching = False
+        self._reaction_depth = 0
         self._model = ReferenceModel(domain, store, clock=self.clock, seed_world=False)
+
+    @property
+    def person_route(self) -> str | None:
+        """How a person takes a step an agent is refused, in this deployment: added to such
+        refusals' fix. Set by the adapter from its configuration; None says only to ask a person."""
+        return self._model.interp.person_route
+
+    @person_route.setter
+    def person_route(self, route: str | None) -> None:
+        self._model.interp.person_route = route or None
 
     # -- commands ----------------------------------------------------------------------------
     def submit(self, credentials: str | None, action: str, target: str | None,
@@ -43,24 +56,167 @@ class Execution:
         # Step 0 (command validation) before step 1 (identity), as in docs/semantics.md.
         spec = self.d.actions.get(action)
         if spec is None:
-            return Outcome("rejected", "unknown-action", f"No action {action}.")
+            return Outcome("rejected", "unknown-action", no_action(action))
         if target is None:
-            return Outcome("rejected", "invalid-command", "A target id is required.")
+            return Outcome("rejected", "invalid-command", NO_TARGET)
         if not idempotency_key:
             # Every command from outside the process carries a key (docs/semantics.md §1).
-            return Outcome("rejected", "invalid-command", "An idempotency key is required.")
+            return Outcome("rejected", "invalid-command", fixed("An idempotency key is required.",
+                                                                "give each command a key of its own, and the same "
+                                                                "key when you send it again"))
         bad = self._model.interp.invalid_params(spec, dict(params or {}))
         if bad:
             return Outcome("rejected", "invalid-command", bad)
         caller = self.identity.resolve(credentials)
         if caller is None:
-            return Outcome("rejected", "unauthenticated", "Unknown or missing credentials.")
+            return Outcome("rejected", "unauthenticated", fixed("Unknown or missing credentials.",
+                                                                "give a token or git identity the identity file lists"))
         cmd = Command(caller.actor, action, target, dict(params or {}), idempotency_key, self.clock(),
                       caller.on_behalf_of, caller.grant, thread_id, run_id)
         return self._after(self._model.execute(cmd))
 
+    # -- the system acts: timers and reactions (ADR-0059) ---------------------------------------
+    REACTION_DEPTH = 3
+
+    def _as_system(self, action: str, target: str, key: str, causation: str | None = None,
+                   params: dict[str, Any] | None = None) -> Outcome:
+        from ..semantics.model import SYSTEM
+        cmd = Command(SYSTEM, action, target, dict(params or {}), key, self.clock(), causation=causation)
+        return self._after(self._model.execute(cmd))
+
+    # -- operations: one request that writes several objects in order (ADR-0060 §2) ------------
+    def run_operation(self, credentials: str | None, name: str, params: dict[str, Any] | None,
+                      run_id: str) -> list[dict[str, Any]]:
+        """Take an operation's steps in order, as `system` (its worker), each with the key
+        `op:<run_id>:<k>`. It stops at the first step that is not admitted. Called again with the
+        same `run_id`, it resumes: a written step returns its stored outcome and is not applied
+        twice. It is not a durable engine: whatever runs it (a worker, a scheduler) calls it again
+        after a stop."""
+        from ..expr import EvalError, evaluate, parse
+        from ..semantics.model import SYSTEM
+        op = self.d.operations.get(name)
+        if op is None:
+            return [{"status": "rejected", "code": "unknown-operation",
+                     "reason": fixed(f"No operation named {name!r}.", "use one the declaration's `operations` lists")}]
+        caller = self.identity.resolve(credentials)
+        if caller is None:
+            return [{"status": "rejected", "code": "unauthenticated",
+                     "reason": fixed("Unknown or missing credentials.", "give a token or git identity the identity file lists")}]
+        if not set(caller.actor.roles) & set(op.actor):
+            return [{"status": "denied", "code": "actor",
+                     "reason": fixed(f"{name} is started by {', '.join(op.actor)}.", "ask someone with one of those roles")}]
+        params = dict(params or {})
+        bad = next((p for p, spec in op.params.items() if not spec.optional and p not in params), None)
+        if bad:
+            return [{"status": "rejected", "code": "invalid-command",
+                     "reason": fixed(f"{name} needs the param {bad}.", f"send the operation again with a value for {bad}")}]
+        out = []
+        for k, step in enumerate(op.steps):
+            env = self._model.interp._env(None, SYSTEM, params)
+            try:
+                target = evaluate(parse(step.target), env)
+                sparams = {p: evaluate(parse(src), env) for p, src in step.params.items()}
+            except EvalError as e:
+                out.append({"step": k + 1, "action": step.do, "status": "rejected", "code": "invalid-command",
+                            "reason": fixed(f"step {k + 1} of {name}: {e}", "fix the step's expressions, or the params")})
+                break
+            o = self._as_system(step.do, str(target), f"op:{run_id}:{k}", f"operation:{name}:{run_id}", sparams)
+            out.append({"step": k + 1, "action": step.do, "target": target, "status": o.status, "code": o.code,
+                        "reason": o.reason})
+            if not o.ok:
+                break
+        return out
+
+    def tick(self) -> list[dict[str, Any]]:
+        """Fire every due timer (ADR-0059): an object that has been in a timer's `in_state` for its
+        `after` gets the timer's action, taken by `system`, once per entry into that state. Safe to
+        run as often as wanted: the key names the entry, so a fired timer never fires twice."""
+        from ..semantics.model import project
+        now, report = self.clock(), []
+        for tid, t in self.d.timers.items():
+            tr = self.d.transitions.get(t.on)
+            if tr is None:
+                continue
+            for oid, state in self._model.scan(t.on):
+                if state.get(tr.field) != t.in_state:
+                    continue
+                entered_v, entered_at, before = None, None, None
+                domain = [e for e in self.store.read(oid) if e.kind == "domain"]
+                for i, e in enumerate(domain):
+                    now_v = (project(domain[:i + 1]) or {}).get(tr.field)
+                    if now_v == t.in_state and before != t.in_state:
+                        entered_v, entered_at = e.version, e.at
+                    before = now_v
+                delay = t.after.seconds(state)
+                if entered_at is None or delay is None:
+                    continue
+                at = entered_at if entered_at.tzinfo else entered_at.replace(tzinfo=timezone.utc)
+                if (now - at).total_seconds() < delay:
+                    continue
+                out = self._as_system(t.do, oid, f"timer:{tid}:{oid}:{entered_v}")
+                report.append({"timer": tid, "object": oid, "action": t.do, "status": out.status, "code": out.code})
+        return report
+
+    def _react(self, out: Outcome) -> None:
+        """Issue the reactions a successful command triggers (ADR-0059): for each changed object,
+        each reaction on its type whose `when` became true, its action on every object `to` names."""
+        from ..expr import Env, EvalError, evaluate, parse
+        from ..semantics.interpreter import ObjectView
+        from ..semantics.model import SYSTEM, project
+        if not self.d.reactions or not out.ok:
+            return
+        if self._reaction_depth >= self.REACTION_DEPTH:
+            for e in out.events:
+                if e.kind == "domain" and any(r.on == e.aggregate for r in self.d.reactions.values()):
+                    self.store.append_attempt(Event(
+                        "ReactionDepthReached", e.stream, e.aggregate, at=self.clock(), actor=SYSTEM.ref(),
+                        payload={"code": "reaction-depth", "depth": self._reaction_depth}, kind="attempt"))
+            return
+        lookup = self._model.lookup
+        for e in [e for e in out.events if e.kind == "domain"]:
+            domain = [x for x in self.store.read(e.stream) if x.kind == "domain"]
+            k = next((i for i, x in enumerate(domain) if x.version == e.version), None)
+            if k is None:
+                continue
+            old, new = project(domain[:k]), project(domain[:k + 1])
+            for rid, r in self.d.reactions.items():
+                if r.on != e.aggregate:
+                    continue
+                views = {n: ObjectView(self.d, r.on, st, lookup) if st is not None else None
+                         for n, st in (("old", old), ("new", new))}
+
+                def holds(which: str) -> bool:
+                    if views[which] is None:
+                        return False
+                    env = Env({"new": views[which], "old": views["old"], "target": views[which],
+                               "actor": None, "params": {}}, clock=self.clock,
+                              functions={"referrers": self._model.interp._referrers(views[which])})
+                    try:
+                        return evaluate(parse(r.when), env) is True
+                    except EvalError:
+                        return False                       # fail closed: no reaction
+                if not holds("new") or holds("old"):
+                    continue
+                for oid in self._reached(r, views["new"]):
+                    self._reaction_depth += 1
+                    try:
+                        self._as_system(r.do, oid, f"reaction:{rid}:{e.stream}@{e.version}:{oid}",
+                                        causation=f"reaction:{rid}")
+                    finally:
+                        self._reaction_depth -= 1
+
+    def _reached(self, r: Any, view: Any) -> list[str]:
+        import re
+        m = re.fullmatch(r"""referrers\(\s*['"]([A-Za-z_][A-Za-z0-9_]*)['"]\s*\)""", r.to.strip())
+        if m:
+            return [v["id"] for v in self._model.interp._referrers(view)(m.group(1))]
+        v = view._s.get(r.to.strip()) if view is not None else None
+        return [x for x in (v if isinstance(v, list) else [v]) if isinstance(x, str)]
+
     def _after(self, out: Outcome) -> Outcome:
-        """Step 12: send the outbox after the append. It never changes the sender's outcome."""
+        """Step 12: send the outbox after the append, then issue the reactions it triggers
+        (ADR-0059). Neither changes the sender's outcome."""
+        self._react(out)
         if ((self.transport is not None or self.services is not None) and not self._dispatching
                 and any(e.kind == "outbox" for e in out.events)):
             try:
@@ -91,7 +247,8 @@ class Execution:
         the services. A reply may call again; that is sent in the next round, up to `rounds`."""
         from ..handoff import Outbox
         if self.transport is None and self.services is None:
-            raise RuntimeError("no handoff transport or kernel services configured")
+            raise RuntimeError(fixed("no handoff transport or kernel services configured",
+                                     "give the execution a transport or kernel services before dispatching"))
         report: list[dict[str, Any]] = []
         self._dispatching = True
         try:
@@ -105,20 +262,49 @@ class Execution:
         return report
 
     def receive_kernel_reply(self, effect_id: str, action: str, target: str,
-                             params: dict[str, Any]) -> Outcome:
+                             params: dict[str, Any], requested_at: int | None = None) -> Outcome:
         """A kernel service's result (ADR-0028): a command from `external:kernel` to the reply
         action, keyed by the effect id, so it is applied at most once. It goes through the
-        domain's rules like any other command. Only the outbox calls this."""
+        domain's rules like any other command. Only the outbox calls this. `requested_at` is
+        the version of the target's stream that holds the call: a reply that comes after the
+        target left the state it was called in is late, recorded and not applied."""
         from ..kernel import KERNEL
         spec = self.d.actions.get(action)
         if spec is None:
-            return Outcome("rejected", "unknown-action", f"No action {action}.")
+            return Outcome("rejected", "unknown-action", no_action(action))
         bad = self._model.interp.invalid_params(spec, dict(params))
         if bad:
             return Outcome("rejected", "invalid-command", bad)
+        late = self._moved_since(target, requested_at) if requested_at is not None else None
+        if late:
+            return Outcome("denied", "late-reply", late)
         cmd = Command(Actor(KERNEL, "system", (KERNEL,)), action, target, dict(params), effect_id, self.clock(),
                       causation=effect_id)
         return self._after(self._model.execute(cmd))
+
+    def _moved_since(self, target: str, version: int) -> str | None:
+        """Why a reply is late: after the call, someone other than the kernel (a person, an
+        agent, a handoff) moved the target out of its state (its matrix field). Another reply
+        of the same call's action may move it: that is the action's own result, not moving on."""
+        from ..kernel import KERNEL
+        from ..semantics.model import project
+        evs = self.store.read(target)
+        tr = self.d.transitions.get(evs[0].aggregate) if evs else None
+        if tr is None:
+            return None
+        domain = [e for e in evs if e.kind == "domain"]
+        then = (project([e for e in domain if e.version <= version]) or {}).get(tr.field)
+        for i, e in enumerate(domain):
+            if e.version <= version or (e.actor or {}).get("id") == KERNEL:
+                continue
+            before = (project(domain[:i]) or {}).get(tr.field)
+            after = (project(domain[:i + 1]) or {}).get(tr.field)
+            if before != after:
+                return fixed(f"Late reply: {target} was {then} when the kernel was called; "
+                             f"{(e.payload or {}).get('action')} moved it to {after} since. "
+                             "The reply is recorded, not applied.",
+                             f"take the action that calls the kernel again from {after}, if it still applies")
+        return None
 
     def receive_handoff(self, handoff: str, action: str, target: str, params: dict[str, Any],
                         handoff_id: str, origin: dict[str, Any] | None) -> Outcome:
@@ -128,13 +314,14 @@ class Execution:
         transports call this; it never goes through credentials, so no caller can impersonate it."""
         spec = self.d.actions.get(action)
         if spec is None:
-            return Outcome("rejected", "unknown-action", f"No action {action}.")
+            return Outcome("rejected", "unknown-action", no_action(action))
         bad = self._model.interp.invalid_params(spec, dict(params or {}))
         if bad:
             return Outcome("rejected", "invalid-command", bad)
         actor = Actor(f"handoff:{handoff}", "system", ("system",))
         if self.accepts is not None and handoff not in self.accepts.get(action, set()):
-            reason = f"{handoff} is not wired to {action} in this composition."
+            reason = fixed(f"{handoff} is not wired to {action} in this composition.",
+                           f"wire the handoff to {action} in the composition, or send it to an action it is wired to")
             self.store.append_attempt(Event(
                 "DeniedAttempt", target, spec.object_type, kind="attempt", at=self.clock(), actor=actor.ref(),
                 domain_version=self.d.version, causation=handoff_id,

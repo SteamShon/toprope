@@ -1,0 +1,100 @@
+domain: library
+version: 1
+purpose:
+  problem: 'The library without its reservation: a book on loan can be withdrawn,
+    which the cross invariant forbids (ADR-0062 §2).'
+roles:
+- librarian
+objects:
+  Book:
+    description: A book in the catalog.
+    properties:
+      status:
+        enum:
+        - on_shelf
+        - withdrawn
+  Loan:
+    description: A loan of one book to a member.
+    properties:
+      status:
+        enum:
+        - requested
+        - active
+        - returned
+links:
+  book:
+    from: Loan
+    to: Book
+    cardinality: many-to-one
+    required: true
+actions:
+  start_loan:
+    description: Hand the book to the member.
+    actor:
+    - librarian
+    target: Loan
+    preconditions:
+    - id: book-on-shelf
+      check: target.book.status == 'on_shelf'
+      reason: Only a book on the shelf is lent.
+  return_loan:
+    description: Take the book back.
+    actor:
+    - librarian
+    target: Loan
+  withdraw_book:
+    description: Take the book out of the catalog.
+    actor:
+    - librarian
+    target: Book
+transitions:
+  Book:
+    field: status
+    matrix:
+      on_shelf:
+        withdraw_book: withdrawn
+      withdrawn:
+        withdraw_book:
+          deny: The book is already withdrawn.
+  Loan:
+    field: status
+    matrix:
+      requested:
+        start_loan: active
+        return_loan:
+          deny: The loan has not started.
+      active:
+        return_loan: returned
+        start_loan:
+          deny: The loan has already started.
+      returned:
+        start_loan:
+          deny: The loan is over.
+        return_loan:
+          deny: The loan is over.
+invariants:
+- id: no-loan-on-a-withdrawn-book
+  'on': Loan
+  scope: cross
+  check: target.status != 'active' or target.book.status != 'withdrawn'
+  reason: No active loan is of a withdrawn book.
+world:
+  fixtures:
+  - Book:
+      id: B-1
+      status: on_shelf
+  - Book:
+      id: B-2
+      status: on_shelf
+  - Loan:
+      id: L-1
+      status: requested
+      book: B-1
+  - Loan:
+      id: L-2
+      status: requested
+      book: B-1
+  - Loan:
+      id: L-3
+      status: active
+      book: B-2

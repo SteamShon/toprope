@@ -57,6 +57,36 @@
     "owner": {
       "type": "string"
     },
+    "builds_on": {
+      "description": "the domain declaration this one builds on (ADR-0063 \u00a72)",
+      "oneOf": [
+        {
+          "type": "string",
+          "pattern": "^[A-Za-z_][A-Za-z0-9_-]*@[0-9]+$"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "domain": {
+              "type": "string",
+              "pattern": "^[A-Za-z_][A-Za-z0-9_-]*$"
+            },
+            "version": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "from": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "domain",
+            "version"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
     "purpose": {
       "type": "object",
       "properties": {
@@ -142,6 +172,13 @@
                 },
                 "max": {
                   "type": "number"
+                },
+                "read": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "roles that may read it (ADR-0042); defined, M0b"
                 }
               },
               "required": [],
@@ -159,6 +196,13 @@
                 }
               ]
             }
+          },
+          "read": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "roles that may read objects of this type (ADR-0042); defined, M0b"
           },
           "source": {
             "$ref": "#/$defs/source"
@@ -379,13 +423,22 @@
                         "world_map",
                         "read_source",
                         "fetch_source",
+                        "search_sources",
+                        "stage_questions",
+                        "propose_element",
+                        "record_answer",
+                        "confirm_element",
+                        "skip_stage",
                         "commit",
+                        "cite_evidence",
                         "diff",
                         "checkout",
+                        "merge_main",
                         "change_check",
                         "approve_commit",
                         "preview",
-                        "deploy"
+                        "deploy",
+                        "probe"
                       ]
                     },
                     "with": {
@@ -409,7 +462,8 @@
             }
           },
           "records_decision": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "a work decision; such an action also takes an optional `rationale` (string), which it may not declare (ADR-0041)"
           },
           "event": {
             "type": "string"
@@ -633,6 +687,11 @@
           "enforced_by": {
             "type": "string"
           },
+          "within": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "consecutive explored states a cross invariant may be broken (ADR-0060)"
+          },
           "source": {
             "$ref": "#/$defs/source"
           },
@@ -663,24 +722,153 @@
                 "scope"
               ]
             },
-            "then": {
-              "required": [
-                "enforced_by"
-              ]
-            },
+            "then": {},
             "else": {
-              "not": {
-                "required": [
-                  "enforced_by"
-                ]
-              }
+              "allOf": [
+                {
+                  "not": {
+                    "required": [
+                      "enforced_by"
+                    ]
+                  }
+                },
+                {
+                  "not": {
+                    "required": [
+                      "within"
+                    ]
+                  }
+                }
+              ]
             }
           }
         ]
       }
     },
+    "operations": {
+      "type": "object",
+      "description": "one request that writes several objects in order (ADR-0060)",
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "actor": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1
+          },
+          "params": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "enum": [
+                    "string",
+                    "integer",
+                    "number",
+                    "boolean",
+                    "datetime"
+                  ]
+                },
+                "enum": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "ref": {
+                  "type": "string"
+                },
+                "many": {
+                  "type": "boolean"
+                },
+                "optional": {
+                  "type": "boolean"
+                }
+              },
+              "required": [],
+              "additionalProperties": false,
+              "oneOf": [
+                {
+                  "required": [
+                    "type"
+                  ]
+                },
+                {
+                  "required": [
+                    "enum"
+                  ]
+                },
+                {
+                  "required": [
+                    "ref"
+                  ]
+                }
+              ]
+            }
+          },
+          "steps": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "properties": {
+                "do": {
+                  "type": "string"
+                },
+                "target": {
+                  "type": "string",
+                  "description": "check-language expression (docs/domain-schema.md)"
+                },
+                "params": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "string",
+                    "description": "check-language expression (docs/domain-schema.md)"
+                  }
+                }
+              },
+              "required": [
+                "do",
+                "target"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "retries": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "resume": {
+            "type": "boolean"
+          },
+          "source": {
+            "$ref": "#/$defs/source"
+          },
+          "status": {
+            "enum": [
+              "proposed",
+              "confirmed",
+              "unknown"
+            ]
+          }
+        },
+        "required": [
+          "description",
+          "actor",
+          "steps"
+        ],
+        "additionalProperties": false
+      }
+    },
     "reservations": {
       "type": "object",
+      "description": "a guard over other objects (ADR-0015, ADR-0062)",
       "additionalProperties": {
         "type": "object",
         "properties": {
@@ -695,11 +883,33 @@
             "type": "array",
             "items": {
               "type": "string"
-            }
+            },
+            "minItems": 1
           },
           "capacity": {
-            "type": "integer",
-            "minimum": 1
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 1,
+            "description": "null: any number of claims"
+          },
+          "blocks": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "actions on the keyed object refused while a claim is held"
+          },
+          "source": {
+            "$ref": "#/$defs/source"
+          },
+          "status": {
+            "enum": [
+              "proposed",
+              "confirmed",
+              "unknown"
+            ]
           }
         },
         "required": [
@@ -738,7 +948,8 @@
                 },
                 "required": [],
                 "additionalProperties": false,
-                "minProperties": 1
+                "minProperties": 1,
+                "maxProperties": 1
               },
               {
                 "type": "object",
@@ -764,12 +975,61 @@
           },
           "do": {
             "type": "string"
+          },
+          "source": {
+            "$ref": "#/$defs/source"
+          },
+          "status": {
+            "enum": [
+              "proposed",
+              "confirmed",
+              "unknown"
+            ]
           }
         },
         "required": [
           "on",
           "in_state",
           "after",
+          "do"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "reactions": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "on": {
+            "type": "string"
+          },
+          "when": {
+            "type": "string",
+            "description": "check-language expression over `new` and `old`"
+          },
+          "to": {
+            "type": "string",
+            "description": "`referrers('LINK')`, or a link of `on`"
+          },
+          "do": {
+            "type": "string"
+          },
+          "source": {
+            "$ref": "#/$defs/source"
+          },
+          "status": {
+            "enum": [
+              "proposed",
+              "confirmed",
+              "unknown"
+            ]
+          }
+        },
+        "required": [
+          "on",
+          "when",
+          "to",
           "do"
         ],
         "additionalProperties": false
@@ -930,6 +1190,74 @@
         "additionalProperties": false
       }
     },
+    "rules": {
+      "type": "object",
+      "description": "outcome rules (ADR-0048): whatever action brings `on` about, its actor must meet `requires`",
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "on": {
+            "type": "string",
+            "description": "<Object>.<state> or <Object>.<property>"
+          },
+          "requires": {
+            "oneOf": [
+              {
+                "const": "human"
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "roles": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "minItems": 1
+                  }
+                },
+                "required": [
+                  "roles"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "check": {
+                    "type": "string",
+                    "description": "check-language expression (docs/domain-schema.md)"
+                  }
+                },
+                "required": [
+                  "check"
+                ],
+                "additionalProperties": false
+              }
+            ]
+          },
+          "reason": {
+            "type": "string"
+          },
+          "source": {
+            "$ref": "#/$defs/source"
+          },
+          "status": {
+            "enum": [
+              "proposed",
+              "confirmed",
+              "unknown"
+            ]
+          }
+        },
+        "required": [
+          "on",
+          "requires",
+          "reason"
+        ],
+        "additionalProperties": false
+      }
+    },
     "handoffs": {
       "type": "object",
       "additionalProperties": {
@@ -1082,7 +1410,8 @@
                   },
                   "required": [],
                   "additionalProperties": false,
-                  "minProperties": 1
+                  "minProperties": 1,
+                  "maxProperties": 1
                 },
                 "target": {
                   "type": "string"

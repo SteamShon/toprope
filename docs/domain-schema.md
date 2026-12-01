@@ -17,18 +17,25 @@ readable schemas: [`schema/domain.v1.schema.json`](../schema/domain.v1.schema.js
 | `invariants` with `scope: aggregate` | core | implemented (M0a) |
 | `world` (fixtures, actors), `scenarios` (`do`, `read` steps) | core, scenarios | implemented (M0a) |
 | `purpose` (problem, success metric, announcement) | [Purpose](#purpose) | M0a (metadata only) |
+| `builds_on` (the domain declaration this one builds on) | [Building on a domain](#building-on-a-domain-adr-0063) | implemented (ADR-0063): compared by `toprope-gaps` |
 | `handoffs` | [Handoffs](#handoffs) | implemented (M0a, ADR-0024) |
 | composition files (`*.composition.yaml`: members and wiring) | [Handoffs](#handoffs) | implemented (M0a, ADR-0026) |
 | `approvals` on actions | [Approvals](#approvals) | defined; M0b |
-| `invariants` with `scope: cross` + `reservations` | [Reservations](#cross-aggregate-invariants-and-reservations) | defined; M0b |
-| `timers`, scenario `advance` steps | [Timers](#timers) | defined; M0b |
+| `approval: {distinct_from_author}` | the commit's author may not approve it (ADR-0046) | implemented; off by default |
+| `read` on objects and properties | [Read visibility](#read-visibility-adr-0042) | defined; M0b |
+| `invariants` with `scope: cross`, no `enforced_by`; `within` | [Cross invariants, checked](#cross-invariants-checked-adr-0060) | implemented (ADR-0060): checked by the harness, not guarded |
+| `invariants` with `scope: cross` + `reservations` | [Reservations](#cross-aggregate-invariants-and-reservations) | implemented (ADR-0062), with `blocks` |
+| `operations` | [Operations](#operations-adr-0060) | implemented (ADR-0060) |
+| `timers` | [Timers](#timers) | implemented (ADR-0059); scenario `advance` steps defined, not built |
+| `reactions` | [Reactions](#reactions-adr-0059) | implemented (ADR-0059) |
 | `functions` | [Functions](#functions) | defined; M0b |
 | `external` sources and `external:<source>` actors | [External events](#external-events) | `external:kernel` and kernel-service effects in M0a (ADR-0028); other sources M0b |
 | representation files and host overlays | [Representation](#representation-layer-adr-0008) | defined; M0b |
 | `create` effects | — | **not in v1** (rejected, ADR-0021) |
 
 The core is **Object, Link, Action**, plus a **transition matrix** and **invariants** per
-stateful object (ADR-0010). How the domain is shown lives in a separate, separately compiled
+stateful object (ADR-0010). What these are, and what each one drives, is explained in
+[`domain-model.md`](domain-model.md): read it before this reference. How the domain is shown lives in a separate, separately compiled
 **representation** layer (ADR-0008). Concepts not listed here (policy, execution contract,
 flow orchestration) are added only by an ADR naming the need.
 
@@ -70,7 +77,7 @@ objects:
 links:                      # a link is navigable from its `from` object by its name
   hypothesis:     {from: Experiment, to: Hypothesis, cardinality: many-to-one, required: true,
                    source: {kind: record, ref: "docs/experiments.md", quote: "Every experiment tests one hypothesis."},
-                   status: proposed}
+                   status: confirmed}
   primary_metric: {from: Experiment, to: Metric, cardinality: many-to-one, required: true}
   guardrails:     {from: Experiment, to: Metric, cardinality: many-to-many}
   readout:        {from: Experiment, to: Readout, cardinality: one-to-one}
@@ -88,7 +95,7 @@ actions:
         reason: An experiment needs at least one guardrail metric before approval.
     effects:
       - set: {target.approved_by: actor.id}
-    records_decision: true  # produces a Decision with who, when, inputs and rationale
+    records_decision: true  # produces a Decision: who, when, the params, the prior state, a rationale
   launch_experiment:
     description: Start traffic to an approved experiment.
     actor: [eng]
@@ -146,7 +153,9 @@ world:                      # the expert's examples; the compiler grows a small 
 
 - Every element may carry `source` (`system` | `record` | `interview` | `use`, with a ref or
   quote) and `status` (`proposed` | `confirmed` | `unknown`). Agents write only `proposed`.
-  Only humans confirm. Unknowns stay explicit instead of being guessed.
+  Only humans confirm. Unknowns stay explicit instead of being guessed. The elements are
+  objects, links, actions, preconditions, matrix cells, invariants, handoffs and scenarios;
+  world fixtures and the glossary carry no provenance, so proposing them is logged instead.
 - `description`, `reason` and `glossary` are written once and reused by every surface.
 - **Effect values** in `set` are check-language expressions: `actor.id`, `"now()"`,
   `params.note`. A string literal is quoted inside the expression: `"'manual'"`.
@@ -154,11 +163,18 @@ world:                      # the expert's examples; the compiler grows a small 
   `params.<name>`. `target_id`, `new_id`, `idempotency_key`, `thread_id` and `run_id` are
   reserved: every action surface carries them.
 - `check` uses a small expression language: paths, comparison, `in` / `not in`, `and` / `or` /
-  `not`, list literals, `+` / `-` on numbers, `count`, `exists`, `now`. `+` also joins a
+  `not`, list literals, `+` / `-` / `*` on numbers (`*` binds tighter; ADR-0058), `count`, `exists`, `now`,
+  `days_since`, `hours_since`, `minutes_since`, quantifiers over a list (`all(XS, x, P)`,
+  `any(XS, x, P)`, `count(XS, x, P)`), `referrers('LINK')`, `subset(A, B)` and `same(A, B)` (ADR-0059:
+  see *Quantifiers and reverse references* below). `+` also joins a
   string with a string or an integer (ADR-0024); floats, booleans, null and lists
   are refused. The set operators and boolean combinators were added by ADR-0010. Any further
   extension requires an ADR.
-- `records_decision: true` turns an action into an accumulated work decision (⑤).
+- `records_decision: true` turns an action into an accumulated work decision (⑤). Every such
+  action takes an optional `rationale` (string), the reason the person gives. The declaration
+  model adds it, so every surface offers it; it is stored in the `DecisionRecorded` event when
+  given. A decision action may not declare it (`reserved-param`); a non-decision action may, but
+  then cannot become a decision action without renaming it (ADR-0041).
 - **Transition matrix** (ADR-0010):
   - It is the single source for state-based rules. Every (state, action) cell is one of:
     a target state, `{deny: reason}`, `n/a`, `undecided`, or a per-role cell
@@ -181,6 +197,41 @@ world:                      # the expert's examples; the compiler grows a small 
   harness. The compiler grows them into a small world: at least one instance per reachable
   state, every role as an actor, and boundary values for each non-state precondition. It
   reports unreachable states.
+
+## Outcome rules (ADR-0048)
+
+A rule about an outcome holds every action that reaches it, an action added later too:
+
+```yaml
+rules:
+  only-a-person-confirms:
+    on: Element.confirmed            # <Object>.<state>, or <Object>.<property> an effect sets
+    requires: human                  # or {roles: [owner]}, or {check: 'actor.id != target.proposer'}
+    reason: Only a person confirms an element.
+```
+
+- An action reaches `Object.state` when its matrix cell moves the object there (not when it stays),
+  and `Object.property` when an effect sets it; a kernel-service call reaches what its reply
+  reaches, and the rule is checked on the action that made the call. A `system` actor (the
+  kernel's reply, a handoff) is not held to rules: it carries out what an allowed action asked.
+- The interpreter checks rules after the matrix cell and before the preconditions; a refusal's
+  code is the rule's id and its reason the rule's. The harness expects the same, cell by cell.
+- An agent meets a roles rule only when its principal also holds one of the roles.
+- A `check` rule is a check-language expression over `actor`, `target` and `params` (with the
+  params of every action it covers); it fails closed. The TLA+ export adds it as a guard on the
+  moves it covers. The capability diff does not read it: it never narrows who may act there.
+- `python -m toprope.decl.rules suggest <domain.yaml>` promotes, mechanically, every outcome that
+  every non-system action reaching it today reaches only with `requires: human` to a
+  `requires: human` rule (`proposed`, its source naming those actions). It judges nothing: the rule
+  says what the actions already say, so that an action added later is held to it too.
+- The harness tries every cell a rule covers with an agent acting for the role's person, under a
+  grant for the action (`rule-agent:` cases): `requires: human` on the action refuses it (`actor`),
+  else the first rule it does not meet, else it is allowed as the person is. The generated guide
+  lists each rule and the actions it covers, and the interview asks for rules at the invariants
+  stage.
+- The validator refuses a rule whose `on` names no state or property (`unknown-path`), and warns
+  about one that no action reaches (`rule-covers-nothing`). The change check's `capability` diff
+  reports a path that is no longer held to a rule.
 
 ## Generated harness (ADR-0009, ADR-0010)
 
@@ -263,6 +314,20 @@ purpose:
 Metadata only: it is shown in the world map and the change report, and it is the first
 interview topic. It never changes behavior.
 
+## Building on a domain (ADR-0063)
+
+A company's declaration can build on a shared domain declaration that holds nothing of one
+company (ADR-0063's three layers). `builds_on` names it:
+
+```yaml
+builds_on: {domain: ads, version: 3, from: ../atlas/ads.domain.yaml}   # or just `ads@3`
+```
+
+`toprope-gaps` compares the two. What this declaration adds to an object the domain declares (a
+property, a state, an action on it, an invariant over it) is an `extends-domain` gap signal: it may
+belong in the domain. What it declares on its own objects is local and raises nothing. It never
+changes behavior: the declaration runs as written, with or without `builds_on`.
+
 ## Handoffs
 
 A typed request from this domain into another domain's **published interface** (ADR-0022).
@@ -343,10 +408,179 @@ reached. Then the transition fires as a normal command (docs/semantics.md step 7
 - Approvals are bound to the target's version. Any change to the target resets them, and
   firing the action resets them too. An optional `within: {hours: 48}` expires them.
 
+## Quantifiers and reverse references (ADR-0059)
+
+A check can range over a list, usually a many-link, and read the objects that point here (a
+fragment of two actions' `preconditions`):
+
+```text
+preconditions:
+  - id: every-source-healthy
+    check: "count(target.reads) > 0 and all(target.reads, t, t.state == 'healthy')"
+    reason: A segment is published only from healthy tables.
+  - id: no-published-reader                       # on a Table
+    check: "count(referrers('reads'), s, s.stage == 'published') == 0"
+    reason: Published segments still read this table.
+```
+
+- `all(XS, x, P)`, `any(XS, x, P)`, `count(XS, x, P)`: `x` is bound in `P` only. It is a bare name, not
+  a root and not bound outside. An empty list gives `true`, `false`, `0`. A null list, or a `P` that is
+  not a boolean, fails closed.
+- `referrers('LINK')`: the objects whose `LINK` names the object the check is about. `LINK` must point
+  to its type. Not allowed in invariants (`referrers-in-invariant`): an invariant over other objects is
+  a cross invariant, which needs a reservation.
+- Linked objects and referrers are read as they are at that moment, with no isolation (ADR-0015).
+- `subset(A, B)` and `same(A, B)` compare lists of strings or numbers.
+- `hours_since(T)` and `minutes_since(T)` are fractional, like `days_since(T)`.
+- TLC leaves these out, and the export names them (ADR-0043). In the joint model (ADR-0060 §3) it models `referrers()` and the quantifiers.
+
+## Operations (ADR-0060)
+
+An operation is one request that writes several objects in order, such as a booking held in one
+store and confirmed in another. Each step is an ordinary command on one object, through the whole
+gate. Nothing is rolled back.
+
+```yaml
+operations:
+  place_booking:
+    description: Hold the seat, then confirm the booking.
+    actor: [customer]             # the roles that may start it
+    params:
+      seat: {ref: Seat}
+      booking: {ref: Booking}
+    steps:
+      - do: hold_seat             # an action that names `system`: the worker takes every step
+        target: params.seat       # an expression over `params`: the step's target id
+      - do: confirm_booking
+        target: params.booking
+        params: {}                # the step's params, each an expression over `params`
+    retries: 1                    # a failed step is tried again at most this often (default 0)
+    resume: true                  # a stopped run may be taken up again (default false)
+```
+
+- **Runs and keys.** A run has an id, and step k goes with the idempotency key `op:<run>:<k>`.
+  `Execution.run_operation(credentials, name, params, run_id)` checks that the caller may start
+  the operation, then takes the steps in order as `system`. Calling it again with the same
+  `run_id` resumes the run: a step already written returns its stored outcome and is not applied
+  twice.
+- **What the harness explores at each step:**
+  - *written*: the step is admitted and appended;
+  - *refused*: the gate refuses the step, and the run ends;
+  - *failed*: the write did not happen. The step is tried again while `retries` allows, and then
+    the run ends;
+  - *stopped*: the step is written, then the worker stops. With `resume: true`, the run can be
+    taken up again from the next step.
+- **Settled states.** A run is running from its start until it ends or stops. A state with no
+  running run is settled. Cross invariants are checked in settled states.
+- **Validation:**
+  - each step's action exists and acts on an existing object;
+  - each step's action names `system`;
+  - each step's target and params read only `params`;
+  - the operation's roles are declared.
+- In the explorer, the `system` actor takes no action on its own: it acts as an operation's
+  worker. So a step's action cannot be taken outside its operation.
+
+## Cross invariants, checked (ADR-0060)
+
+An invariant with `scope: cross` and no `enforced_by` is checked by the harness's exploration and
+by TLC. The gate does not guard it, because one command cannot hold a rule across objects
+atomically. It may read other objects through links, `referrers()` and the quantifiers.
+
+```yaml
+invariants:
+  - id: held-seat-is-booked
+    on: Seat
+    scope: cross
+    check: "target.status != 'held' or any(referrers('seat'), b, b.status == 'confirmed')"
+    reason: A held seat has a confirmed booking.
+    within: 0           # how many consecutive explored states it may be broken (late observers)
+```
+
+With `enforced_by` (a reservation), a cross invariant stays M0b.
+
+In that joint model a **reaction** is queued when its `when` becomes true, and delivering it is
+its own move, so a reader can be late, and deliveries can come in any order. A second delivery is
+not a move, because its key makes it a no-op. A **timer** fires as a move once per entry of an
+object into its `in_state`. The `within` of a cross invariant states how late a reader may be.
+An observer is an object holding the copy it read, refreshed by a reaction or a timer (see
+`tests/joint/late-view.domain.yaml`). TLC models them too, with the same moves (ADR-0061 §2).
+
+The harness explores a declaration with operations or cross invariants as one joint model,
+breadth-first (ADR-0060 §3): its report's `exploration` gives the depth, the distinct states and
+the shortest counterexample. See `examples/two-stores/`.
+
+## Operations (ADR-0060)
+
+An operation is one request that writes several objects in order, such as a booking held in one
+store and confirmed in another. Each step is an ordinary command on one object, through the whole
+gate. Nothing is rolled back.
+
+```yaml
+operations:
+  place_booking:
+    description: Hold the seat, then confirm the booking.
+    actor: [customer]             # the roles that may start it
+    params:
+      seat: {ref: Seat}
+      booking: {ref: Booking}
+    steps:
+      - do: hold_seat             # an action that names `system`: the worker takes every step
+        target: params.seat       # an expression over `params`: the step's target id
+      - do: confirm_booking
+        target: params.booking
+        params: {}                # the step's params, each an expression over `params`
+    retries: 1                    # a failed step is tried again at most this often (default 0)
+    resume: true                  # a stopped run may be taken up again (default false)
+```
+
+- **Runs and keys.** A run has an id, and step k goes with the idempotency key `op:<run>:<k>`.
+  `Execution.run_operation(credentials, name, params, run_id)` checks that the caller may start
+  the operation, then takes the steps in order as `system`. Calling it again with the same
+  `run_id` resumes the run: a step already written returns its stored outcome and is not applied
+  twice.
+- **What the harness explores at each step:**
+  - *written*: the step is admitted and appended;
+  - *refused*: the gate refuses the step, and the run ends;
+  - *failed*: the write did not happen. The step is tried again while `retries` allows, and then
+    the run ends;
+  - *stopped*: the step is written, then the worker stops. With `resume: true`, the run can be
+    taken up again from the next step.
+- **Settled states.** A run is running from its start until it ends or stops. A state with no
+  running run is settled. Cross invariants are checked in settled states.
+- **Validation:**
+  - each step's action exists and acts on an existing object;
+  - each step's action names `system`;
+  - each step's target and params read only `params`;
+  - the operation's roles are declared.
+- In the explorer, the `system` actor takes no action on its own: it acts as an operation's
+  worker. So a step's action cannot be taken outside its operation.
+
+## Cross invariants, checked (ADR-0060)
+
+An invariant with `scope: cross` and no `enforced_by` is checked by the harness's exploration and
+by TLC. The gate does not guard it, because one command cannot hold a rule across objects
+atomically. It may read other objects through links, `referrers()` and the quantifiers.
+
+```yaml
+invariants:
+  - id: held-seat-is-booked
+    on: Seat
+    scope: cross
+    check: "target.status != 'held' or any(referrers('seat'), b, b.status == 'confirmed')"
+    reason: A held seat has a confirmed booking.
+    within: 0           # how many consecutive explored states it may be broken (late observers)
+```
+
+With `enforced_by` (a reservation), a cross invariant stays M0b.
+
+The harness explores a declaration with operations or cross invariants as one joint model,
+breadth-first (ADR-0060 §3): its report's `exploration` gives the depth, the distinct states and
+the shortest counterexample. See `examples/two-stores/`.
+
 ## Cross-aggregate invariants and reservations
 
-An invariant across objects declares `scope: cross` and names the reservation that enforces
-it (ADR-0015). A reservation is a small generated aggregate, keyed by an expression. An
+An invariant across objects that the gate must enforce declares `scope: cross` and names the
+reservation that enforces it (ADR-0015). Without `enforced_by`, it is checked, not enforced (above). A reservation is a small generated aggregate, keyed by an expression. An
 object holds a claim for as long as it stays in the listed states.
 
 ```yaml
@@ -366,20 +600,48 @@ reservations:
     capacity: 1
 ```
 
-Rules:
-- In v1 a `cross` invariant **must** name `enforced_by`. The check language cannot range
-  over other objects, so an "after the fact" cross check could not be written.
-- `enforced_by` is only valid on `scope: cross`.
-- `capacity` defaults to 1.
-- If an effect changes the `key` of an object that holds a claim, the claim moves to the new
-  key in the same saga. It is denied (`denied: reservation`) if the new key is full.
+Rules (ADR-0062 §2):
+- Each key is a stream of its own (`reservation:<id>:<key>`). Every command that claims, releases
+  or blocks appends to it at the version it read, so two commands on one key cannot both pass on
+  a stale read. The reservation's stream is written before the object's. If the object's append
+  loses, what the command did to the reservation is undone.
+- A command moving an `on` object into `while_in` claims its key, and is refused
+  (`reservation`) when the key is full or closed. Moving it out releases the claim, and changing
+  the key moves it. An object loaded (seeded) in `while_in` holds its claim.
+- `capacity` defaults to 1. `capacity: null` allows any number.
+- `blocks` lists actions on the object whose id is the key. Such an action is refused
+  (`reservation`) while any claim is held, and otherwise **closes** the key to new claims:
+
+```yaml
+reservations:
+  on-loan:
+    on: Loan
+    key: target.book          # a link: the key is the linked object's id
+    while_in: [active]
+    capacity: 1
+    blocks: [withdraw_book]   # a book on loan is not withdrawn
+```
+
+- `enforced_by` names a reservation, and is only valid on `scope: cross`. The invariant's
+  `check` is still checked by the harness and TLC.
+- In the TLA+ export (joint model), a key's claims are derived from the objects' stages and
+  guard the moves. A key closed by `blocks` is not modeled, and is named. See
+  `examples/library/`.
 
 ## Timers
 
 A timer issues an action as the `system` actor when an object has been in a state for a
-while (ADR-0015). The fired action must list `system` in its actor rule, or the timer is a
-compile error. Deadlines are timers that fire a "deadline passed" action. The harness runs
-on a virtual clock, and scenarios advance it explicitly.
+while (ADR-0015, implemented by ADR-0059). Deadlines are timers that fire a "deadline passed"
+action.
+
+- **Validation.** The fired action must act on `on` and list `system` in its actor rule. It may not
+  need a param, and its cell in `in_state` may not be `n/a`.
+- **Firing.**
+  - A timer fires once for each entry into `in_state`, when the execution **ticks**:
+    `Execution.tick()`, or `toprope-run tick` (once, or `--every SECONDS`).
+  - The action goes through the whole gate. A refusal is recorded, and is the timer's answer for
+    that entry.
+  - A deployment schedules the tick.
 
 ```yaml
 timers:
@@ -390,7 +652,30 @@ timers:
     do: end_experiment
 ```
 
-Scenario step to move the virtual clock: `- {advance: {days: 15}}`.
+A scenario step to move the harness's virtual clock (`- {advance: {days: 15}}`) is defined, and
+not built yet. Firing is tested on the execution, with its clock.
+
+## Reactions (ADR-0059)
+
+A change to one object issues an action, as `system`, on each object related to it:
+
+```yaml
+reactions:
+  hold-readers:
+    on: Experiment
+    when: "new.status == 'stopped'"       # became true with this change: `old` is the state before
+    to: "referrers('guardrails')"         # or a link of `on`
+    do: pause_experiment
+```
+
+- It fires when `when` **becomes** true (false for `old`, true for `new`), after the change is
+  appended.
+- Each object `to` reaches gets its own command, through the whole gate. Its key names the
+  reaction, the change and the object.
+- Nothing is rolled back: a refused reaction is recorded as a refused attempt.
+- A reaction's command may trigger reactions, to a depth of 3. Beyond that, an attempt
+  `reaction-depth` is recorded.
+- `do` acts on the type `to` reaches, lists `system`, and needs no param.
 
 ## Functions
 
@@ -431,13 +716,21 @@ works. The catalog is the kernel itself (ADR-0027):
 | `world_map` | `declaration` | `undecided`, `unreachable`, `edges` |
 | `read_source` | `source` | `chunks`, `local_only` |
 | `fetch_source` | `source` | `sha256` |
+| `search_sources` | `query` | `refs` (redacted; local-only never served) |
+| `stage_questions` | — | `stage`, `bundle`, `questions` (the current stage's bundle, ADR-0025) |
+| `propose_element` | `path`, `value` (JSON), `source` | `issues`, `summary`: always `proposed`, citing a real chunk (ADR-0037) |
+| `record_answer` | `question`, `answer`, `decisions` (JSON) | `ref`: the owner's words; decisions become proposed elements citing it |
+| `confirm_element` | `paths` (or `all`), `approver` | `confirmed`: the calling person must be the approver |
+| `skip_stage` | `stage`, `reason` | `skipped` |
 | `commit` | `declaration` | `id`, `seq`, `content`, `created`, `parent`, `interface`, `to_review`, `last_approved` (ADR-0029) |
+| `cite_evidence` | `domain`, `commit`, `kind` (`interview`, `source`, `check`, `event`, `approval-run`), `ref` | `strength` (`pointed`, `ran`, `observed`, `approved`): the ref must resolve (ADR-0041; [`commits.md`](commits.md#evidence-adr-0041)) |
 | `diff` | `domain`, `from`, `to` | `changed`, `added`, `removed`, `to_review` |
 | `checkout` | `domain`, `commit`, `declaration` | `content` (loads a commit into a working copy, ADR-0032) |
 | `change_check` | `domain`, `commit` | `passed`, `errors`, `warnings`, `failing`, `summary` (recorded on the commit, ADR-0009) |
 | `approve_commit` | `domain`, `commit`, `approver` | `approved`, `main` (merges into `main` and tags it, ADR-0033) |
 | `preview` | `domain`, `commit` | `build`, `harness_ok` |
 | `deploy` | `domain`, `commit`, `approver` | `deployed` (under the fixed floor, ADR-0022, ADR-0029) |
+| `probe` | `domain`, `commit` | `passed`, `summary` (the deployed commit in use: its build, its scenarios at the execution level, every object in the deployed store against every invariant; recorded as the `probes` check) |
 
 `changed`, `added`, `removed` and `to_review` are lists of element keys: a reply param that
 receives one is `{type: string, many: true}`. `approve_commit` and `deploy` record a person's
@@ -470,6 +763,12 @@ Rules:
 - **The reply.** It is a command from `external:kernel` to the `reply` action on the same
   object, keyed by the effect id, so it is applied at most once. It goes through the matrix,
   preconditions and invariants like any other command.
+- **A late reply is recorded, not applied.** If, after the call, someone other than the
+  kernel (a person, an agent, a handoff) moved the object out of the state it was called in,
+  the reply is refused with `late-reply`; its result stays in the outbox record. Another reply
+  of the same action may move the object without making its siblings late. The model level
+  (harness, TLC) still treats a reply as any action, so it finds what a missing guard allows;
+  this is the runtime's backstop for it (#139, #140).
 - **Every field, every time.** A result always has every field: `ok`, `error` (`""` when
   ok), and the service's fields, with defaults when it failed. A failed call (including
   inputs of the wrong type) still replies, so the declaration decides what a failure means,
@@ -514,6 +813,34 @@ are reserved and are not roles: `system` (timers, handoffs and fixtures) and
 `on_behalf_of` a person with a **grant** (actions, targets, expiry), which is issued at
 runtime, not in the declaration. The declaration controls agents with `requires: human` and
 with actor rules: an agent must satisfy the rule both for itself and for its principal.
+A check or an effect can read `actor.principal` (`id`, `kind`, `roles`, `role`): the person an
+agent acts for, or the actor itself when it is not an agent. Record and compare
+`actor.principal.id` to say "not the proposer, nor the proposer's agent" (ADR-0041).
+
+## Read visibility (ADR-0042)
+
+Who may *read* what, beside who may *do* what. Defined now so it is reviewed before any surface
+depends on it; the kernel refuses it until M0b, when the query tools let agents read history.
+
+```yaml
+objects:
+  Readout:
+    description: Metric results of an experiment after its planned duration.
+    read: [pm, analyst, approver]          # who may read a readout at all
+    properties:
+      primary_delta: {type: number}
+      guardrail_regressed: {type: boolean, read: [analyst, approver]}   # and this field
+```
+
+- `read` on an object type lists the roles that may read its objects; on a property, the roles
+  that may read that property. Without `read`, every role may read, as now.
+- It applies to every surface that reads: the MCP read tools, the command line's `get` and
+  `history`, the query tools and the guide's examples. An object an actor may not read is
+  reported as not found (like an action whose existence is hidden, ADR-0021); a property it may
+  not read is left out.
+- An agent must satisfy it both for itself and for its principal, like an actor rule.
+- It limits what is shown, never what is checked: the gate, invariants, the harness, `system`
+  and `external:kernel` read everything.
 
 ## Representation layer (ADR-0008)
 

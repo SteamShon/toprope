@@ -27,13 +27,16 @@ from .surfaces import LEVELS, ExecutionSurface, ModelSurface, Surface
 from .world import Instance, SmallWorld, grow_world
 
 DEFAULT_LEVELS = ("model", "execution", "mcp")
+# Kept apart from findings (ADR-0035): an invariant that is not inductive, a cell no generated
+# object could test.
+WARNING_KINDS = {"inductive", "no-sample"}
 NOW = datetime(2026, 1, 1, tzinfo=timezone.utc)
 RANK = {"verified": 0, "uncovered": 1, "failed": 2}
 
 
 @dataclass
 class Finding:
-    kind: str        # expectation | invariant | parity | replay | race | exploration | flow
+    kind: str        # expectation | invariant | parity | replay | race | exploration | flow | inductive (a warning)
     level: str
     case: str
     detail: dict[str, Any] = field(default_factory=dict)
@@ -46,13 +49,19 @@ class Report:
     coverage: dict[str, Any]
     minimal_flows: list[dict[str, Any]]
 
+    warnings: list[Finding] = field(default_factory=list)   # reported, never failing (ADR-0035)
+    stories: list[str] = field(default_factory=list)         # the counterexamples, told (ADR-0049, D3)
+    exploration: dict[str, Any] = field(default_factory=dict)  # its mode, bounds and states (ADR-0060 §6)
+
     @property
     def ok(self) -> bool:
         return not self.findings
 
     def to_json(self) -> dict[str, Any]:
         return {"ok": self.ok, "levels": list(self.levels), "findings": [asdict(f) for f in self.findings],
-                "coverage": self.coverage, "minimal_flows": self.minimal_flows}
+                "coverage": self.coverage, "minimal_flows": self.minimal_flows,
+                "warnings": [asdict(f) for f in self.warnings], "stories": self.stories,
+                "exploration": self.exploration}
 
     def summary(self) -> str:
         c = self.coverage["cells"]
@@ -64,14 +73,23 @@ class Report:
                  f"flows: " + ", ".join(f"{lv} {n}" for lv, n in self.coverage["flows"]["passed"].items()) +
                  f" of {self.coverage['flows']['total']}",
                  f"race tests: {self.coverage['races']}",
-                 f"unreachable states: {self.coverage['unreachable'] or 'none'}"]
+                 f"unreachable states (from the examples): {self.coverage['unreachable'] or 'none'}"]
+        mech = self.coverage.get("mechanical")
+        if mech:
+            lines.append(f"mechanical (ADR-0035): {mech['cells']} cells on {mech['samples']} generated objects; "
+                         f"{len(mech['no_sample'])} cells with no object satisfying the invariants; "
+                         f"unreachable from creation: {mech['unreachable_from_creation'] or 'none'}")
         for f in self.findings[:20]:
             lines.append(f"  [{f.kind}] {f.level} {f.case}: {json.dumps(f.detail, default=str)[:300]}")
         if len(self.findings) > 20:
             lines.append(f"  ... {len(self.findings) - 20} more")
+        for w in self.warnings[:10]:
+            lines.append(f"  warning [{w.kind}] {w.case}: {w.detail.get('reason')}")
         for mf in self.minimal_flows:
             lines.append(f"  minimal flow breaking {mf['invariant']}: " +
                          " → ".join(f"{s['actor']} {s['action']} {s['target']}" for s in mf["steps"]))
+        for s in self.stories:
+            lines.append(f"  in your words: {s}")
         return "\n".join(lines)
 
 
@@ -79,8 +97,18 @@ class Harness:
     def __init__(self, d: Domain, *, levels: tuple[str, ...] = DEFAULT_LEVELS,
                  clock: Callable[[], datetime] | None = None,
                  store_factory: Callable[[], EventStore] | None = None,
-                 build_server: Callable[..., Any] | None = None):
+                 build_server: Callable[..., Any] | None = None,
+                 implementation: Domain | None = None,
+                 attached: dict[str, Callable[..., Surface]] | None = None):
+        """`implementation` is the declaration the execution and MCP levels are built from;
+        by default `d`. The model level and every expectation always read `d`. A different one
+        stands for an implementation that drifted from the declaration (harness mutants).
+        `attached` maps a level name to a factory, `factory(d, clock) -> Surface`: an
+        implementation that already exists (ADR-0060 §5)."""
         self.d = d
+        self.attached = dict(attached or {})
+        self._compares: dict[str, tuple[str, ...] | None] = {}
+        self.implementation = implementation or d
         self.levels = tuple(levels)
         self.clock = clock or (lambda: NOW)
         self.store_factory = store_factory
@@ -89,14 +117,22 @@ class Harness:
         self.world: SmallWorld = grow_world(d, self.clock)
         self.planner = Planner(self.world, self.clock)
         self.findings: list[Finding] = []
+        self.warnings: list[Finding] = []
         self._exercised: set[str] = set()
 
     # -- surfaces --------------------------------------------------------------------------
     def surface(self, level: str) -> Surface:
+        if level in self.attached:
+            s = self.attached[level](self.d, self.clock)
+            self._compares[level] = s.compares
+            for obj, data in self.world.fixtures:
+                s.seed(obj, copy.deepcopy(data))
+            return s
         cls = LEVELS[level]
         # The model level is the reference: always the plain in-memory store.
         store = self.store_factory() if self.store_factory and level != "model" else None
-        s = cls(self.d, self.clock, store, build=self.build_server) if level == "mcp" else cls(self.d, self.clock, store)
+        d = self.d if level == "model" else self.implementation
+        s = cls(d, self.clock, store, build=self.build_server) if level == "mcp" else cls(d, self.clock, store)
         for obj, data in self.world.fixtures:
             s.seed(obj, copy.deepcopy(data))
         return s
@@ -123,10 +159,18 @@ class Harness:
                 oid = f"{c.instance.data['id']}~h{n}" if c.instance else f"{c.obj}~h{n}"
                 if c.instance:
                     s.seed(c.obj, {**copy.deepcopy(c.instance.data), "id": oid})
-                    side[c.id + "#allowed"] = sorted(s.allowed(actor, oid))
-                o = s.do(actor, c.action, oid, c.params, f"h{n}")
+                    shown = s.allowed(actor, oid)
+                    if shown is not None:
+                        side[c.id + "#allowed"] = sorted(shown)
+                if c.agent:
+                    from ..identity import Caller
+                    from .cases import agent_grant, agent_of
+                    o = s.do_as(Caller(agent_of(actor), actor, agent_grant(c.action)), c.action, oid, c.params, f"h{n}")
+                else:
+                    o = s.do(actor, c.action, oid, c.params, f"h{n}")
                 obs[c.id] = o
-                if not matches(c.expect, o, self.d, c.obj):
+                expect = c.expect if s.compares is None else {k: v for k, v in c.expect.items() if k != "reason"}
+                if not matches(expect, o, self.d, c.obj):
                     kind = "invariant" if o.get("code") == "invariant-guard" else "expectation"
                     self.findings.append(Finding(kind, level, c.id, {"expected": c.expect, "observed": o}))
                 self._check_invariants(s, level, c.id, c.obj, oid)
@@ -145,10 +189,12 @@ class Harness:
     def races(self, cases: list[Case], limit: int = 12) -> int:
         """Two actors on the same object at once (Execution on a durable store): the outcomes
         must be those of one of the two serial orders, and the invariants must hold."""
-        by_state: dict[tuple[str, str | None], list[Case]] = {}
+        # Pair only cases on the same example: the race and both serial orders must start from
+        # the same object (a stage can hold several examples with different facts).
+        by_state: dict[tuple[str, str | None, str], list[Case]] = {}
         for c in cases:
             if c.kind == "cell" and not c.gap and c.expect["status"] == "ok":
-                by_state.setdefault((c.obj, c.state), []).append(c)
+                by_state.setdefault((c.obj, c.state, c.instance.data["id"]), []).append(c)
         pairs = [(a, b) for xs in by_state.values() for i, a in enumerate(xs) for b in xs[i:]
                  if (a.action, a.role) != (b.action, b.role) or a is b]
         tmp = tempfile.TemporaryDirectory()
@@ -248,15 +294,43 @@ class Harness:
         return None
 
     # -- everything --------------------------------------------------------------------------
-    def run(self, *, explore_examples: int = 200, explore_depth: int = 5, races: bool = True) -> Report:
+    def unreachable_from_creation(self) -> dict[str, list[str]]:
+        """States no declared move reaches from creation (ADR-0035), computed once per harness."""
+        if getattr(self, "_unreachable", None) is None:
+            from .mechanical import unreachable_from_creation
+            self._unreachable = unreachable_from_creation(self.d)
+        return self._unreachable
+
+    def mechanical(self, samples: int = 3, actions: set[str] | None = None) -> Any:
+        """The mechanical layer (ADR-0035): every cell on objects generated from the types, at
+        every level, with no examples needed."""
+        from .mechanical import run_mechanical
+        surfaces = {lv: self.surface(lv) for lv in self.levels}
+        try:
+            m = run_mechanical(self.d, surfaces, self.clock, samples=samples, actions=actions,
+                               actors=self.world.actors, unreachable=self.unreachable_from_creation())
+        finally:
+            for s in surfaces.values():
+                s.close()
+        self.findings += [f for f in m.findings if f.kind not in WARNING_KINDS]
+        self.warnings += [f for f in m.findings if f.kind in WARNING_KINDS]
+        return m
+
+    def run(self, *, explore_examples: int = 200, explore_depth: int = 5, races: bool = True,
+            mechanical: int = 3) -> Report:
         cases = self.planner.cases()
         results = {lv: self.run_cases(lv, cases) for lv in self.levels}
         ref = self.levels[0]
+        from .surfaces import compared
         for lv in self.levels[1:]:
+            fields = self._compares.get(lv)
             mine = {**results[ref][0], **results[ref][1]}
             theirs = {**results[lv][0], **results[lv][1]}
-            for key in sorted(mine.keys() | theirs.keys()):
-                want, got = mine.get(key), theirs.get(key)
+            keys = mine.keys() | theirs.keys()
+            if fields is not None:   # an attached level answers outcomes, and allowed actions if it says
+                keys = {k for k in keys if "#" not in k or k in theirs}
+            for key in sorted(keys):
+                want, got = compared(mine.get(key), fields), compared(theirs.get(key), fields)
                 if got != want:
                     self.findings.append(Finding("parity", lv, key, {ref: want, lv: got}))
 
@@ -264,12 +338,31 @@ class Harness:
         flows = {lv: self.flows(lv) for lv in self.levels}
 
         from .explore import explore
-        minimal = explore(self, examples=explore_examples, depth=explore_depth) if explore_examples else None
+        from .joint import explore_joint, is_joint
+        exploration: dict[str, Any] = {"mode": "sampled", "examples": explore_examples, "depth": explore_depth}
+        if is_joint(self.d) and explore_examples:
+            # Objects together, breadth-first (ADR-0060 §3); each move also on an attached level.
+            impl = next((self.attached[lv] for lv in self.levels if lv in self.attached), None)
+            exploration, differ = explore_joint(self, depth=explore_depth, attached=impl)
+            minimal = exploration["counterexample"]
+            lv = next((lv for lv in self.levels if lv in self.attached), "model")
+            for dif in differ:
+                self.findings.append(Finding("parity", lv, f"explore:{dif['move']}", dif))
+        else:
+            minimal = explore(self, examples=explore_examples, depth=explore_depth) if explore_examples else None
         if minimal is not None:
             self.findings.append(Finding("exploration", "model", "explore", minimal))
 
-        return Report(self.levels, self.findings, self._coverage(cases, results, flows, n_races),
-                      [minimal] if minimal else [])
+        mech = self.mechanical(mechanical) if mechanical else None
+        coverage = self._coverage(cases, results, flows, n_races)
+        coverage["mechanical"] = mech.coverage() if mech else None
+        from .story import case_stories, flow_story, inductive_story
+        stories = [flow_story(self.d, minimal)] if minimal else []
+        stories += case_stories(self.d, self.findings)
+        stories += [inductive_story(self.d, w.case, w.detail) for w in self.warnings if w.kind == "inductive"][:5]
+        exploration = {**exploration, "counterexample": minimal}
+        return Report(self.levels, self.findings, coverage, [minimal] if minimal else [], self.warnings, stories,
+                      exploration)
 
     def _edge_verdicts(self, cases, results) -> dict[str, str]:
         """Per world-map edge (ADR-0020): failed if any of its cases has a finding at any level,
@@ -280,7 +373,7 @@ class Harness:
                 failed_cases |= set(f.case.split(" || "))
         out: dict[str, str] = {}
         for c in cases:
-            if c.kind not in ("cell", "create"):
+            if c.kind not in ("cell", "param", "create"):
                 continue
             e = _edge_of(c)
             if c.id in failed_cases:
@@ -308,6 +401,7 @@ class Harness:
             "preconditions": {"cases": sum(c.kind == "precondition" and not c.gap for c in cases),
                               "gaps": [c.id for c in cases if c.kind == "precondition" and c.gap]},
             "creates": sum(c.kind == "create" for c in cases),
+            "boundaries": sum(c.kind == "boundary" for c in cases),     # ADR-0061 §1
             "invariants": {"total": sum(i.scope == "aggregate" for i in self.d.invariants),
                            "exercised": len(self._exercised)},
             "flows": {"total": len(self.d.scenarios), "passed": flows},
@@ -317,11 +411,14 @@ class Harness:
 
 
 def _edge_of(c: Case) -> str:
-    return f"{c.obj}.{c.state}.{c.action}" if c.kind == "cell" else f"{c.obj}.(new).{c.action}"
+    return f"{c.obj}.{c.state}.{c.action}" if c.kind in ("cell", "param") else f"{c.obj}.(new).{c.action}"
 
 
 def run_harness(d: Domain, **kw: Any) -> Report:
-    run_kw = {k: kw.pop(k) for k in ("explore_examples", "explore_depth", "races") if k in kw}
+    """`levels` may name an `attached` level (ADR-0060 §5) as well as model, execution and mcp."""
+    run_kw = {k: kw.pop(k) for k in ("explore_examples", "explore_depth", "races", "mechanical") if k in kw}
+    if "attached" in kw and not kw["attached"]:
+        kw.pop("attached")
     return Harness(d, **kw).run(**run_kw)
 
 

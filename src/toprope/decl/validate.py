@@ -8,8 +8,19 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
+from ..errors import fixed
 from ..expr import ParseError, Path, parse, paths_read
-from .models import RESERVED_ACTORS, ActorRule, ByRole, Deny, Domain, Target
+from .models import (
+    RESERVED_ACTORS,
+    ActorRule,
+    ByRole,
+    Deny,
+    Domain,
+    RuleCheck,
+    RuleRoles,
+    Target,
+    UNASSIGNED,
+)
 
 RESERVED_CELLS = {"n/a", "undecided"}
 ROOTS = {"target", "actor", "params", "new"}
@@ -44,6 +55,10 @@ def _resolve(d: Domain, obj: str, attrs: tuple[str, ...]) -> str | None:
         if cur not in d.objects:
             return None
         o = d.objects[cur]
+        if a == "id":                      # every object has its id (the stream it lives in)
+            if i != len(attrs) - 1:
+                return f"'id' of {cur} is a string; it has no attribute '{attrs[i + 1]}'"
+            return None
         if a in o.properties:
             if i != len(attrs) - 1:
                 return f"'{a}' is a property of {cur}; it has no attribute '{attrs[i + 1]}'"
@@ -55,12 +70,81 @@ def _resolve(d: Domain, obj: str, attrs: tuple[str, ...]) -> str | None:
     return None
 
 
+def _item_type(d: Domain, node, obj: str | None, scope: dict[str, str | None]) -> str | None:
+    """The object type a quantifier's list holds, when the declaration says it: a many-link
+    (`target.sources`, `x.sources`) or `referrers('L')` (ADR-0059). None when unknown."""
+    from ..expr.ast import Call, Literal
+    if isinstance(node, Call) and node.name == "referrers" and node.args and isinstance(node.args[0], Literal):
+        link = d.links.get(node.args[0].value)
+        return link.from_ if link else None
+    if isinstance(node, Path) and node.attrs:
+        cur = obj if node.root in ("target", "new") else scope.get(node.root)
+        for a in node.attrs:
+            link = d.links.get(a)
+            if cur is None or link is None or link.from_ != cur:
+                return None
+            cur = link.to
+        return cur
+    return None
+
+
+def _primitives(d: Domain, node, where: str, obj: str | None) -> list[Issue]:
+    """The checks ADR-0059's functions need: bound names, paths from a bound item, and
+    `referrers()` naming a link that points to the object the check is about."""
+    from ..expr.ast import Arith, Call, Compare, ListLit, Literal, Logical, Neg, Not
+    from ..expr.eval import QUANTIFIERS, ROOT_NAMES, bound_name
+    out: list[Issue] = []
+
+    def walk(n, scope: dict[str, str | None]) -> None:
+        match n:
+            case Path() if n.root in scope and n.attrs and scope[n.root]:
+                msg = _resolve(d, scope[n.root], n.attrs)
+                if msg:
+                    out.append(Issue("unknown-path", where, f"{n.dotted()}: {msg}"))
+            case Call(name, args) if name in ("all", "any") or (name in QUANTIFIERS and len(args) == 3):
+                b = bound_name(n)
+                if len(args) != 3 or b is None:
+                    out.append(Issue("bad-quantifier", where, f"{name}() takes (LIST, name, PREDICATE), with a bare "
+                                     "name second"))
+                    return
+                if b in ROOT_NAMES or b in scope:
+                    out.append(Issue("bad-quantifier", where, f"{name}(): {b!r} is already a name here; bind another"))
+                walk(args[0], scope)
+                walk(args[2], {**scope, b: _item_type(d, args[0], obj, scope)})
+            case Call("referrers", args):
+                link = d.links.get(args[0].value) if len(args) == 1 and isinstance(args[0], Literal) else None
+                if link is None:
+                    out.append(Issue("unknown-link", where, "referrers() takes one declared link's name, in quotes"))
+                elif obj and link.to != obj:
+                    out.append(Issue("unknown-link", where, f"referrers('{args[0].value}'): that link points to "
+                                     f"{link.to}, not {obj}"))
+                inv_id = where.split(".", 1)[1] if where.startswith("invariants.") else None
+                if inv_id is not None and any(i.id == inv_id and i.scope != "cross" for i in d.invariants):
+                    out.append(Issue("referrers-in-invariant", where, "an invariant may not read referrers(): "
+                                     "other objects can change without it being checked; use a precondition, or a "
+                                     "cross invariant with a reservation (ADR-0015)"))
+            case Call(_, args):
+                for a in args:
+                    walk(a, scope)
+            case ListLit(items):
+                for i in items:
+                    walk(i, scope)
+            case Not(o) | Neg(o):
+                walk(o, scope)
+            case Logical(_, a, b) | Compare(_, a, b) | Arith(_, a, b):
+                walk(a, scope)
+                walk(b, scope)
+
+    walk(node, {})
+    return out
+
+
 def _check_expr(d: Domain, src: str, where: str, obj: str | None, params: set[str]) -> list[Issue]:
     try:
         node = parse(src)
     except ParseError as e:
         return [Issue("parse-error", where, str(e))]
-    out = []
+    out = _primitives(d, node, where, obj)
     for p in paths_read(node):
         if p.root not in ROOTS:
             out.append(Issue("unknown-root", where, f"unknown root '{p.root}' in {src!r}"))
@@ -73,10 +157,43 @@ def _check_expr(d: Domain, src: str, where: str, obj: str | None, params: set[st
     return out
 
 
+def _rules(d: Domain) -> list[Issue]:
+    """Outcome rules (ADR-0048): each names a state or a property of a declared object, its roles
+    are declared, and it covers at least one action."""
+    from .rules import reaches
+    out: list[Issue] = []
+    for rid, r in d.rules.items():
+        where = f"rules.{rid}"
+        obj, _, part = r.on.partition(".")
+        tr = d.transitions.get(obj)
+        states = set(tr.matrix) | ({tr.initial} if tr and tr.initial else set()) if tr else set()
+        props = set(d.objects[obj].properties) if obj in d.objects else set()
+        if obj not in d.objects or not part:
+            out.append(Issue("unknown-object", where, f"`on` names <Object>.<state or property>: '{r.on}'"))
+            continue
+        if part not in states and part not in props:
+            out.append(Issue("unknown-path", where, f"{obj} has no state or property '{part}'"))
+            continue
+        froms = list(tr.matrix) if tr else [None]
+        covered = [a for a in d.actions if any(r.on in reaches(d, a, f) for f in froms + [None])]
+        if isinstance(r.requires, RuleRoles):
+            for role in r.requires.roles:
+                if d.roles and role not in d.roles:
+                    out.append(Issue("unknown-role", where, f"unknown role '{role}'"))
+        elif isinstance(r.requires, RuleCheck):      # read with the params of every action it covers
+            params = {p for a in covered for p in d.actions[a].params}
+            out += _check_expr(d, r.requires.check, f"{where}.requires.check", obj, params)
+        if not covered:
+            out.append(Issue("rule-covers-nothing", where, f"no action reaches {r.on}", "warning"))
+    return out
+
+
 def validate_domain(d: Domain) -> list[Issue]:
     issues: list[Issue] = []
     add = issues.append
     roles = set(d.roles)
+
+    issues += _rules(d)
 
     for name, link in d.links.items():
         for end in (link.from_, link.to):
@@ -93,6 +210,9 @@ def validate_domain(d: Domain) -> list[Issue]:
                 add(Issue("unknown-role", where, f"unknown role '{role}'"))
             if isinstance(r, ActorRule) and r.where:
                 issues += _check_expr(d, r.where, f"{where}.actor", a.object_type, set(a.params))
+        if a._declared_rationale:
+            add(Issue("reserved-param", f"{where}.params.rationale",
+                      "'rationale' is reserved on a decision action: every one takes it (ADR-0041)"))
         for pname in a.params:
             if pname in RESERVED_PARAMS:
                 add(Issue("reserved-param", f"{where}.params.{pname}",
@@ -106,6 +226,11 @@ def validate_domain(d: Domain) -> list[Issue]:
         for p in a.preconditions:
             issues += _check_expr(d, p.check, f"{where}.preconditions.{p.id}", a.object_type, set(a.params))
         roles_named = {r.role if isinstance(r, ActorRule) else r for r in a.actor}
+        if roles_named and roles_named <= {UNASSIGNED}:
+            add(Issue("unassigned-actor", f"{where}.actor", fixed(
+                f"no one may take {name} yet: its actor is `{UNASSIGNED}`, the role an import names until a person "
+                "says who acts, so the draft is not ready", "answer who may take it in the interview, and propose "
+                "those roles as its actor"), severity="warning"))
         if "external:kernel" in roles_named and roles_named - {"external:kernel"}:
             add(Issue("mixed-external", f"{where}.actor",
                       "an action is either for `external:kernel` or for others: declare two actions"))
@@ -124,6 +249,8 @@ def validate_domain(d: Domain) -> list[Issue]:
                     add(Issue("unknown-path", f"{where}.effects", f"{key}: {msg}"))
                 if isinstance(value, str):  # effect values are check-language expressions
                     issues += _check_expr(d, value, f"{where}.effects.{key}", a.object_type, set(a.params))
+        if a.creates is not None and a.creates in d.objects:
+            issues += _unset_on_create(d, name, a, where)
         states = _states(d, a.object_type)
         if a.applies_in and states is not None:
             for s in a.applies_in:
@@ -214,8 +341,158 @@ def validate_domain(d: Domain) -> list[Issue]:
         issues += _check_expr(d, h.target, f"{where}.target", obj, set(a.params))
         for p, src in h.params.items():
             issues += _check_expr(d, src, f"{where}.params.{p}", obj, set(a.params))
-
+    issues += _system_actions(d)
+    issues += _operations(d)
+    issues += _reservations(d)
     return issues
+
+
+def _reservations(d: Domain) -> list[Issue]:
+    """A reservation (ADR-0062 §2): on an object with stages, `while_in` its stages, a key that
+    reads the object, and `blocks` actions on the type the key names; an invariant's `enforced_by`
+    names one."""
+    out: list[Issue] = []
+    for rid, r in d.reservations.items():
+        where = f"reservations.{rid}"
+        tr = d.transitions.get(r.on)
+        if r.on not in d.objects or tr is None:
+            out.append(Issue("unknown-object", where, f"a reservation is on an object with stages; '{r.on}' has none"))
+            continue
+        stages = set(tr.matrix) | ({tr.initial} if tr.initial else set())
+        for st in r.while_in:
+            if st not in stages:
+                out.append(Issue("unknown-state", f"{where}.while_in", f"{r.on} has no stage '{st}'"))
+        out += _check_expr(d, r.key, f"{where}.key", r.on, set())
+        keyed = _keyed_type(d, r)
+        for a in r.blocks:
+            act = d.actions.get(a)
+            if act is None:
+                out.append(Issue("unknown-action", f"{where}.blocks", f"unknown action '{a}'"))
+            elif keyed is not None and act.object_type != keyed:
+                out.append(Issue("wrong-object", f"{where}.blocks", f"{a} acts on {act.object_type}, but the key "
+                                 f"names a {keyed}"))
+    for inv in d.invariants:
+        if inv.enforced_by is not None and inv.enforced_by not in d.reservations:
+            out.append(Issue("unknown-reservation", f"invariants.{inv.id}.enforced_by",
+                             f"no reservation '{inv.enforced_by}'"))
+    return out
+
+
+def _keyed_type(d: Domain, r) -> str | None:
+    """The object type whose id the key names: a link of `on`, read as `target.<link>`."""
+    m = re.fullmatch(r"\s*target\.([A-Za-z_][A-Za-z0-9_]*)\s*", r.key)
+    link = d.links.get(m.group(1)) if m else None
+    return link.to if link is not None and link.from_ == r.on else None
+
+
+def _operations(d: Domain) -> list[Issue]:
+    """An operation's steps (ADR-0060 §2): declared actions on existing objects, taken by
+    `system`, with targets and params that read only the operation's `params`."""
+    out: list[Issue] = []
+    roles = set(d.roles)
+    for name, op in d.operations.items():
+        where = f"operations.{name}"
+        for r in op.actor:
+            if roles and r not in roles:
+                out.append(Issue("unknown-role", f"{where}.actor", f"unknown role '{r}'"))
+        for p, spec in op.params.items():
+            if spec.ref and spec.ref not in d.objects:
+                out.append(Issue("unknown-object", f"{where}.params.{p}", f"unknown object '{spec.ref}'"))
+        for k, step in enumerate(op.steps):
+            sw = f"{where}.steps[{k}]"
+            a = d.actions.get(step.do)
+            if a is None:
+                out.append(Issue("unknown-action", f"{sw}.do", f"unknown action '{step.do}'"))
+                continue
+            if a.creates:
+                out.append(Issue("wrong-object", f"{sw}.do", f"{step.do} creates an object; a step writes one "
+                                 "that exists"))
+            if not any((r.role if isinstance(r, ActorRule) else r) == "system" for r in a.actor):
+                out.append(Issue("not-system", f"{sw}.do", f"{step.do} does not name `system` in its actor rule, "
+                                 "so the operation's worker could never take it"))
+            for src, at in [(step.target, f"{sw}.target"), *((v, f"{sw}.params.{p}") for p, v in step.params.items())]:
+                out += _check_expr(d, src, at, None, set(op.params))
+                try:
+                    roots = {pth.root for pth in paths_read(parse(src))}
+                except ParseError:
+                    continue
+                for r in sorted(roots - {"params", "actor"}):
+                    out.append(Issue("unknown-root", at, f"a step reads only `params` and `actor`, not '{r}'"))
+            for p in step.params:
+                if p not in a.params:
+                    out.append(Issue("unknown-param", f"{sw}.params.{p}", f"{step.do} has no param '{p}'"))
+            missing = [p for p, spec in a.params.items() if not spec.optional and p not in step.params]
+            if missing:
+                out.append(Issue("needs-params", f"{sw}.params", f"{step.do} needs {', '.join(missing)}"))
+    return out
+
+
+def _system_action(d: Domain, do: str, obj: str | None, where: str) -> list[Issue]:
+    """What a timer's or a reaction's action must be: declared, on the object it reaches, taken by
+    `system`, and with no param it would have to make up (ADR-0059)."""
+    a = d.actions.get(do)
+    if a is None:
+        return [Issue("unknown-action", f"{where}.do", f"unknown action '{do}'")]
+    out = []
+    if obj and a.object_type != obj:
+        out.append(Issue("wrong-object", f"{where}.do", f"{do} acts on {a.object_type}, not {obj}"))
+    if a.creates:
+        out.append(Issue("wrong-object", f"{where}.do", f"{do} creates an object; a timer or reaction acts on one"))
+    if not any((r.role if isinstance(r, ActorRule) else r) == "system" for r in a.actor):
+        out.append(Issue("not-system", f"{where}.do", f"{do} does not name `system` in its actor rule, so "
+                         "the system could never take it"))
+    required = [n for n, p in a.params.items() if not p.optional]
+    if required:
+        out.append(Issue("needs-params", f"{where}.do", f"{do} needs {', '.join(required)}, which nobody gives "
+                         "the system"))
+    return out
+
+
+def _system_actions(d: Domain) -> list[Issue]:
+    out: list[Issue] = []
+    for tid, t in d.timers.items():
+        where = f"timers.{tid}"
+        tr = d.transitions.get(t.on)
+        if t.on not in d.objects or tr is None:
+            out.append(Issue("unknown-object", where, f"a timer is on an object with stages; '{t.on}' has none"))
+            continue
+        stages = set(tr.matrix) | ({tr.initial} if tr.initial else set())
+        if t.in_state not in stages:
+            out.append(Issue("unknown-state", f"{where}.in_state", f"{t.on} has no stage '{t.in_state}'"))
+        out += _system_action(d, t.do, t.on, where)
+        cell = tr.matrix.get(t.in_state, {}).get(t.do)
+        if t.do in d.actions and cell in (None, "n/a"):
+            out.append(Issue("timer-never-fires", f"{where}.do", f"{t.do} is not applicable in {t.in_state}, so the "
+                             "timer could never fire"))
+        if t.after.field is not None:
+            prop = d.objects[t.on].properties.get(t.after.field)
+            if prop is None or prop.type not in ("number", "integer"):
+                out.append(Issue("unknown-path", f"{where}.after", f"{t.on}.{t.after.field} is not a number property"))
+    for rid, r in d.reactions.items():
+        where = f"reactions.{rid}"
+        if r.on not in d.objects:
+            out.append(Issue("unknown-object", where, f"unknown object '{r.on}'"))
+            continue
+        out += [i for i in _check_expr(d, r.when, f"{where}.when", r.on, set())    # `old`: only here
+                if not (i.code == "unknown-root" and "'old'" in i.message)]
+        reached = None
+        m = re.fullmatch(r"""referrers\(\s*['"]([A-Za-z_][A-Za-z0-9_]*)['"]\s*\)""", r.to.strip())
+        if m:
+            link = d.links.get(m.group(1))
+            if link is None or link.to != r.on:
+                out.append(Issue("unknown-link", f"{where}.to", f"referrers('{m.group(1)}') needs a link that points "
+                                 f"to {r.on}"))
+            else:
+                reached = link.from_
+        else:
+            link = d.links.get(r.to.strip())
+            if link is None or link.from_ != r.on:
+                out.append(Issue("unknown-link", f"{where}.to", f"`to` is referrers('LINK') or a link of {r.on}; "
+                                 f"'{r.to}' is neither"))
+            else:
+                reached = link.to
+        out += _system_action(d, r.do, reached, where)
+    return out
 
 
 def check_handoffs(sender: Domain, published: dict[str, tuple[Domain, int]]) -> list[Issue]:
@@ -289,15 +566,39 @@ def _compatible(t: str, spec) -> bool:
     return t == spec.type or (t == "integer" and spec.type == "number")
 
 
+def _unset_on_create(d: Domain, name: str, a: Any, where: str) -> list[Issue]:
+    """A creating action must set every required property: from a required param of the same
+    name, or an effect. Otherwise it makes objects without it (#86: Commits without
+    `domain_id`). A warning, so a declaration already running with it can still be fixed."""
+    tr = d.transitions.get(a.creates)
+    set_by_effects = {k.split(".", 1)[1] if k.startswith(("target.", "new.")) else k
+                      for e in a.effects for k in (e.set or {})}
+    out = []
+    for prop, spec in d.objects[a.creates].properties.items():
+        if spec.optional or prop == "id" or (tr is not None and prop == tr.field):
+            continue
+        given = prop in a.params and not a.params[prop].optional
+        if not given and prop not in set_by_effects:
+            how = "an optional param" if prop in a.params else "nothing"
+            out.append(Issue("unset-on-create", f"{where}.params", f"{name} creates a {a.creates} without its "
+                             f"required `{prop}` ({how} sets it): make the param required, set it in an "
+                             "effect, or make the property optional", severity="warning"))
+    return out
+
+
 def _check_call(d: Domain, name: str, a, k: int, e) -> list[Issue]:
     """A kernel-service call (ADR-0028): the service, its inputs, and the reply action."""
-    from ..kernel import CATALOG, KERNEL
+    from ..kernel import CATALOG, KERNEL, UPSTREAM, service
     out: list[Issue] = []
     where = f"actions.{name}.effects[{k}]"
-    svc = CATALOG.get(e.call)
+    svc = service(e.call)
+    if svc is None and e.call.startswith(UPSTREAM):
+        # An upstream tool (ADR-0052): checked in full when toprope-proxy starts with its binding.
+        return [Issue("upstream-service", where, f"'{e.call}' is a tool of an upstream MCP server; toprope-proxy "
+                      "checks its inputs and reply against the server when it starts", severity="warning")]
     if svc is None:
         return [Issue("unknown-service", where, f"no kernel service '{e.call}' (one of {sorted(CATALOG)})")]
-    for i in svc.inputs:
+    for i in svc.required():
         if i not in e.with_:
             out.append(Issue("missing-input", f"{where}.with", f"{e.call} needs '{i}'"))
     for i, src in e.with_.items():

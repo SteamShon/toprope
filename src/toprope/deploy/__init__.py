@@ -10,7 +10,9 @@ An environment is a directory:
 **The fixed floor.** `deploy_commit` is the only way to move an environment (ADR-0029). It
 enforces, in code, rules no declaration can weaken (ADR-0022, ADR-0029, ADR-0033): the commit
 is approved (so it is on `main`), it is what `main` points to (not superseded), it is not the
-deployed commit or one of its ancestors (not a downgrade), and its build passes the build floor:
+deployed commit or one of its ancestors (not a downgrade), it holds no proposed element
+(ADR-0041; a backstop for commits approved before approval refused them), and its build passes
+the build floor:
 1. the build's declaration is unchanged since preview (its hash), and the toolchain that
    ran the harness is the current one (no taint)
 2. the harness passed for that build
@@ -32,6 +34,7 @@ from pathlib import Path
 from typing import Any
 
 from ..decl import Domain, load_yaml, validate_domain
+from ..errors import fixed
 from ..types import Actor
 
 PACKAGE = Path(__file__).resolve().parents[1]
@@ -108,6 +111,8 @@ class LocalEnvironment:
         (out / "harness.json").write_text(json.dumps(harness, indent=2, default=str))
         (out / "world-map.json").write_text(json.dumps(build_world_map(d, report.to_json() if report else None),
                                                        indent=2, sort_keys=True))
+        from ..worldmap.guide import build_domain_guide
+        (out / "domain-guide.md").write_text(build_domain_guide(d, report.to_json() if report else None))
         (out / "build.json").write_text(json.dumps(asdict(build), indent=2))
         return build
 
@@ -153,20 +158,70 @@ class LocalEnvironment:
             try:
                 main = commits.main(domain)
                 if not commits.is_approved(domain, c.id) or main is None or not commits.is_ancestor(domain, c.id, main.id):
-                    raise DeployRefused("unapproved", f"commit {c.id} has no approval on main")
+                    raise DeployRefused("unapproved", fixed(f"commit {c.id} has no approval on main",
+                                                                "approve the commit (`approve_commit`) after its check passes"))
                 if main.id != c.id:
-                    raise DeployRefused("superseded", f"commit {c.id} is superseded by approved {main.id}")
+                    raise DeployRefused("superseded", fixed(f"commit {c.id} is superseded by approved {main.id}",
+                                                               f"deploy {main.id}, the approved commit on main"))
+                from ..decl.provenance import proposed_elements
+                left = proposed_elements(commits.declaration(domain, c.id)) if hasattr(commits, "declaration") else []
+                if left:                                   # ADR-0041: a backstop for older approvals
+                    raise DeployRefused("proposed", fixed(f"commit {c.id} holds {len(left)} proposed element(s)",
+                                                             "have a person confirm them, commit and approve again"))
                 cur = self.current()
                 if cur and cur.get("commit_domain") == domain and commits.is_ancestor(domain, c.id, cur.get("commit", "")):
-                    raise DeployRefused("downgrade", f"{cur.get('commit')} is deployed; {c.id} is not newer "
-                                                     "(rollback comes in M2)")
+                    raise DeployRefused("downgrade", fixed(f"{cur.get('commit')} is deployed; {c.id} is not newer "
+                                                           "(rollback comes in M2)",
+                                                           "deploy a commit newer than the deployed one"))
                 if build_id is None:
-                    raise DeployRefused("no-build", f"commit {c.id} has not been previewed")
+                    raise DeployRefused("no-build", fixed(f"commit {c.id} has not been previewed",
+                                                             "preview it first (Delivery's `preview`)"))
             except DeployRefused as e:
                 self._log({"at": _now(), "commit": c.id, "result": "refused", "rule": e.rule,
                            "reason": e.reason, "approver": approver.ref()})
                 raise
-            return self._deploy_locked(build_id, approver, {"commit": c.id, "seq": c.seq, "commit_domain": domain})
+            out = self._deploy_locked(build_id, approver, {"commit": c.id, "seq": c.seq, "commit_domain": domain})
+            if hasattr(commits, "record_deployment"):     # ADR-0045: what runs, kept with the commits
+                commits.record_deployment(domain, c.id, self.root.name)
+            return out
+
+    def probe_commit(self, commits: Any, domain: str, commit_id: str, events: Any = None) -> dict[str, Any]:
+        """The deployed commit, checked in use: this environment runs its build and the floor
+        still holds; its scenarios pass at the execution level, on the current toolchain; every
+        object in use meets every invariant (a break on a finished object is a warning). `events`
+        is the domain's own store, when it keeps one (the self domains' logs in git); else the
+        environment's. Recorded as the `probes` check."""
+        c = commits.get(domain, commit_id)
+        cur = self.current() or {}
+        problems: list[str] = []
+        if cur.get("commit_domain") != domain or cur.get("commit") != c.id:
+            problems.append(f"{c.id} is not what this environment runs ({cur.get('commit') or 'nothing'})")
+        else:
+            build = self.build(cur["build"])
+            decl = (self.root / "builds" / cur["build"] / "domain.yaml").read_bytes()
+            if build is None or _sha(decl) != build.declaration_sha256:
+                problems.append("the deployed build's declaration changed after preview")
+            elif build.toolchain != toolchain_hash():
+                problems.append("the toolchain changed since the deploy: preview and deploy again")
+            d = Domain.model_validate(load_yaml(decl.decode()))
+            from ..harness.run import Harness
+            h = Harness(d, levels=("execution",))
+            passed = h.flows("execution")
+            problems += [f"scenario {f.case}: {f.detail.get('why')}" for f in h.findings if f.kind == "flow"]
+            from ..check import in_use
+            if events is not None:
+                use = in_use(d, events)
+            else:
+                with self.events(domain) as store:
+                    use = in_use(d, store) if store is not None else None
+            problems += [f"{p.where}: {p.message}" for p in (use.problems if use else []) if p.severity == "error"]
+            warned = sum(p.severity == "warning" for p in (use.problems if use else []))
+            checked = (f"{passed} of {len(d.scenarios)} scenario(s) pass; " + (use.note if use else "no store yet")
+                       + (f"; {warned} warning(s) on finished objects" if warned else ""))
+        summary = ("passed: " + checked) if not problems else "; ".join(problems[:5])
+        if hasattr(commits, "record_check"):
+            commits.record_check(domain, c.id, "probes", not problems, summary)
+        return {"passed": not problems, "summary": summary}
 
     # -- the build floor (reached only through deploy_commit, ADR-0029) -----------------------
     def _deploy_locked(self, build_id: str, approver: Actor, extra: dict[str, Any]) -> dict[str, Any]:
@@ -186,30 +241,37 @@ class LocalEnvironment:
     def _floor(self, build_id: str, approver: Actor) -> Build:
         build = self.build(build_id)
         if build is None:
-            raise DeployRefused("no-build", f"no build {build_id}; run preview first")
+            raise DeployRefused("no-build", fixed(f"no build {build_id}", "preview the commit first (Delivery's `preview`)"))
         decl = (self.root / "builds" / build_id / "domain.yaml").read_bytes()
         if _sha(decl) != build.declaration_sha256:
-            raise DeployRefused("tainted", "the build's declaration changed after preview")
+            raise DeployRefused("tainted", fixed("the build's declaration changed after preview",
+                                              "preview the commit again"))
         if build.toolchain != toolchain_hash():
-            raise DeployRefused("tainted", "the toolchain changed since the harness ran; preview again")
+            raise DeployRefused("tainted", fixed("the toolchain changed since the harness ran",
+                                              "preview the commit again"))
         if not build.harness_ok:
-            raise DeployRefused("harness", "the harness did not pass for this build")
+            raise DeployRefused("harness", fixed("the harness did not pass for this build",
+                                              "fix what the harness found, commit, approve and preview again"))
         if approver.kind != "person":
-            raise DeployRefused("approver", "a person approves a deploy, never an agent or the system")
+            raise DeployRefused("approver", fixed("a person approves a deploy, never an agent or the system",
+                                              "ask a person to deploy it"))
         stranded = self.stranded(Domain.model_validate(load_yaml(decl.decode())))
         if stranded:
-            raise DeployRefused("stranded", f"{len(stranded)} object(s) would be stranded: "
-                                + ", ".join(stranded[:5]) + " (migration plans come in M0b)")
+            raise DeployRefused("stranded", fixed(
+                f"{len(stranded)} object(s) would be stranded: " + ", ".join(stranded[:5])
+                + " (migration plans come in M0b)",
+                "keep the states and types those objects are in, or finish them before the change",
+                gap="deploy-migration-plan"))
         return build
 
     def stranded(self, d: Domain) -> list[str]:
         """Objects in this environment whose type, or state, the new declaration lacks (the
         change check's in-flight check, ADR-0018)."""
-        from ..check import in_flight
+        from ..check import stranded
         with self.events() as store:
             if store is None:
                 return []
-            return [f"{p.where} ({p.message})" for p in in_flight(d, store).problems]
+            return [f"{p.where} ({p.message})" for p in stranded(d, store).problems]
 
     @contextmanager
     def events(self, domain: str | None = None):
@@ -239,7 +301,8 @@ class LocalEnvironment:
     def server_args(self) -> list[str]:
         cur = self.current()
         if cur is None:
-            raise DeployRefused("no-deploy", "nothing is deployed in this environment")
+            raise DeployRefused("no-deploy", fixed("nothing is deployed in this environment",
+                                                "deploy an approved commit first (Delivery's `deploy`)"))
         return ["--domain", cur["declaration"], "--store", f"sqlite:{self.store_path}"]
 
     def _log(self, entry: dict[str, Any]) -> None:

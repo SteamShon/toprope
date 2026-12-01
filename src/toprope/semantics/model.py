@@ -12,11 +12,17 @@ from typing import Any
 
 from ..decl.models import Domain
 from ..store import ConcurrencyError, EventStore, MemoryEventStore
-from .interpreter import Interpreter
+from ..errors import fixed
+from .interpreter import UNKNOWN_ACTOR, Interpreter
 from .types import Actor, Command, Event, Grant, Outcome
 
 SYSTEM = Actor("system", "system", ("system",))
 MAX_RETRIES = 3
+RESERVATION = "reservation:"     # a reservation's stream per key (ADR-0062 §2)
+
+
+class _Refused(Exception):
+    """A reservation refuses the command: the key is full, closed, or held against a `blocks`."""
 
 
 def project(events: list[Event]) -> dict[str, Any] | None:
@@ -36,6 +42,7 @@ class ReferenceModel:
         self.store = store or MemoryEventStore()
         self.clock = clock or (lambda: datetime.now(timezone.utc))
         self.interp = Interpreter(domain, self.clock)
+        self.interp.scan = self.scan          # `referrers()` reads every object of a type (ADR-0059)
         if seed_world:
             for fx in domain.world.fixtures:
                 ((obj, data),) = fx.items()
@@ -49,7 +56,8 @@ class ReferenceModel:
         oid = data["id"]
         from .interpreter import RESERVED_ID_PREFIXES
         if str(oid).startswith(RESERVED_ID_PREFIXES):
-            raise ValueError(f"object ids may not start with {RESERVED_ID_PREFIXES}: {oid}")
+            raise ValueError(fixed(f"object ids may not start with {RESERVED_ID_PREFIXES}: {oid}",
+                                   "give the fixture an id without that prefix"))
         ev = Event(f"{obj}Created", oid, obj, at=self.clock(), actor=SYSTEM.ref(),
                    payload={"changes": copy.deepcopy(data), "params": {}, "action": None, "fixture": True},
                    domain_version=self.d.version)
@@ -58,9 +66,116 @@ class ReferenceModel:
                 self.store.append(oid, 0, [ev])
             except ConcurrencyError:
                 return False
+            self._seed_claims(obj, data)
             return True
         self.store.append(oid, self.store.version(oid), [ev])
+        self._seed_claims(obj, data)
         return True
+
+    # -- reservations (ADR-0015, ADR-0062 §2) ---------------------------------------------------
+    def _key(self, r: Any, obj: str, state: dict[str, Any] | None) -> str | None:
+        from ..expr import EvalError, evaluate, parse
+        from .interpreter import ObjectView
+        if state is None:
+            return None
+        try:
+            v = evaluate(parse(r.key), self.interp._env(ObjectView(self.d, obj, state, self.lookup), None, {}))
+        except EvalError:
+            return None
+        if hasattr(v, "get") and not isinstance(v, str):          # a linked object: the key is its id
+            v = v.get("id")
+        return v if isinstance(v, str) and v else None
+
+    def _holding(self, r: Any, obj: str, state: dict[str, Any] | None) -> str | None:
+        """The key an object in this state holds a claim on, or None."""
+        tr = self.d.transitions.get(obj)
+        if state is None or tr is None or state.get(tr.field) not in r.while_in:
+            return None
+        return self._key(r, obj, state)
+
+    def reservation(self, rid: str, key: str) -> tuple[int, set[str], bool]:
+        """(the stream's version, the holders, whether a `blocks` action closed the key)."""
+        evs = self.store.read(f"{RESERVATION}{rid}:{key}")
+        holders: set[str] = set()
+        closed = False
+        for e in evs:
+            h = e.payload.get("holder")
+            if e.type == "Claimed":
+                holders.add(h)
+            elif e.type == "Released":
+                holders.discard(h)
+            elif e.type == "Closed":
+                closed = True
+            elif e.type == "Reopened":
+                closed = False
+        return len(evs), holders, closed
+
+    def _res_event(self, kind: str, rid: str, key: str, holder: str | None, actor: Any) -> Event:
+        stream = f"{RESERVATION}{rid}:{key}"
+        return Event(kind, stream, "Reservation", at=self.clock(), actor=actor, kind="reservation",
+                     payload={"reservation": rid, "key": key, "holder": holder}, domain_version=self.d.version)
+
+    def _seed_claims(self, obj: str, data: dict[str, Any]) -> None:
+        """An object loaded in a `while_in` state holds its claim, as if it had moved there."""
+        for rid, r in self.d.reservations.items():
+            if r.on == obj and (key := self._holding(r, obj, data)):
+                v, holders, _ = self.reservation(rid, key)
+                if data["id"] not in holders:
+                    self.store.append(f"{RESERVATION}{rid}:{key}", v,
+                                      [self._res_event("Claimed", rid, key, data["id"], SYSTEM.ref())])
+
+    def _plan(self, cmd: Command, obj: str | None, before: dict[str, Any] | None,
+              after: dict[str, Any] | None) -> list[tuple[str, str, str, str | None]]:
+        """What the command does to reservations: (kind, reservation, key, holder) in a fixed order."""
+        ops = []
+        for rid, r in sorted(self.d.reservations.items()):
+            if r.on == obj:
+                old, new = self._holding(r, obj, before), self._holding(r, obj, after)
+                if old != new:
+                    if old:
+                        ops.append(("release", rid, old, cmd.target))
+                    if new:
+                        ops.append(("claim", rid, new, cmd.target))
+            if cmd.action in r.blocks and cmd.target:
+                ops.append(("close", rid, cmd.target, None))
+        return ops
+
+    def _apply(self, op: tuple[str, str, str, str | None], actor: Any) -> None:
+        kind, rid, key, holder = op
+        r = self.d.reservations[rid]
+        v, holders, closed = self.reservation(rid, key)
+        stream = f"{RESERVATION}{rid}:{key}"
+        states = ", ".join(r.while_in)
+        if kind == "claim":
+            if closed:
+                raise _Refused(fixed(f"{key} is closed to new {r.on} claims ({rid}): it was taken out of use",
+                                     "act on another one"))
+            if r.capacity is not None and holder not in holders and len(holders) >= r.capacity:
+                raise _Refused(fixed(f"{key} already has {len(holders)} {r.on}(s) in {states} "
+                                     f"({', '.join(sorted(holders))}); {rid} allows {r.capacity}",
+                                     f"wait until one of them leaves {states}"))
+            self.store.append(stream, v, [self._res_event("Claimed", rid, key, holder, actor)])
+        elif kind == "release":
+            self.store.append(stream, v, [self._res_event("Released", rid, key, holder, actor)])
+        else:
+            if holders:
+                raise _Refused(fixed(f"{key} is held by {len(holders)} {r.on}(s) in {states} "
+                                     f"({', '.join(sorted(holders))}) ({rid})",
+                                     f"wait until they leave {states}, then try again"))
+            self.store.append(stream, v, [self._res_event("Closed", rid, key, None, actor)])
+
+    def _undo(self, applied: list[tuple[str, str, str, str | None]], actor: Any) -> None:
+        """Undo what this command did to reservations when its own append did not happen."""
+        inverse = {"claim": "Released", "release": "Claimed", "close": "Reopened"}
+        for kind, rid, key, holder in reversed(applied):
+            stream = f"{RESERVATION}{rid}:{key}"
+            while True:
+                try:
+                    self.store.append(stream, self.store.version(stream),
+                                      [self._res_event(inverse[kind], rid, key, holder, actor)])
+                    break
+                except ConcurrencyError:
+                    continue
 
     def state(self, oid: str) -> dict[str, Any] | None:
         return project(self.store.read(oid))
@@ -69,6 +184,15 @@ class ReferenceModel:
         events = self.store.read(oid)
         return events[0].aggregate if events else None
 
+    def scan(self, obj_type: str) -> list[tuple[str, dict[str, Any]]]:
+        """Every object of a type, as it is now: (id, state). A full scan of the streams; an index
+        can replace it when a store grows (ADR-0059)."""
+        out = []
+        for oid in self.store.streams_of(obj_type):          # by type, from the store's index (ADR-0062 §2)
+            if (st := project(self.store.read(oid))) is not None:
+                out.append((oid, st))
+        return out
+
     def lookup(self, oid: str) -> tuple[str, dict[str, Any]] | None:
         events = self.store.read(oid)
         return (events[0].aggregate, project(events)) if events else None
@@ -76,13 +200,15 @@ class ReferenceModel:
     # -- commands (docs/semantics.md §2) -------------------------------------------------
     def execute(self, cmd: Command) -> Outcome:
         if cmd.actor is None:                                                  # step 1
-            return Outcome("rejected", "unauthenticated", "Unknown actor.")
+            return Outcome("rejected", "unauthenticated", UNKNOWN_ACTOR)
         key = None
         if cmd.idempotency_key:                                                # step 2
             key = (cmd.actor.id, cmd.action, cmd.target, cmd.idempotency_key)
             prev = self.store.claim(key)
             if prev == "pending":
-                return Outcome("rejected", "in-progress", "The same command is already being processed.")
+                return Outcome("rejected", "in-progress", fixed("The same command is already being processed.",
+                                                                "wait for its outcome, then send it again with the "
+                                                                "same idempotency key to read it"))
             if prev is not None:
                 return prev
         try:
@@ -114,15 +240,33 @@ class ReferenceModel:
                 self.store.append_attempt(att)
             if not dec.events:
                 return dec.outcome
+            obj = action.object_type if action is not None else None
+            applied: list[tuple[str, str, str, str | None]] = []
+            try:                                                               # step 8: reservations
+                for op in self._plan(cmd, obj, state, dec.outcome.state) if self.d.reservations else []:
+                    self._apply(op, cmd.actor.ref())
+                    applied.append(op)
+            except ConcurrencyError:
+                self._undo(applied, cmd.actor.ref())
+                continue
+            except _Refused as why:
+                self._undo(applied, cmd.actor.ref())
+                denied = self.interp._attempt(cmd, obj or "", "reservation", str(why), state)
+                for att in denied.attempts:
+                    self.store.append_attempt(att)
+                return denied.outcome
             try:                                                               # step 11
                 written = self.store.append(stream, v, list(dec.events))
             except ConcurrencyError:
+                self._undo(applied, cmd.actor.ref())
                 continue
             # The state is the one the decision computed. Replay parity (the harness) checks
             # that folding the stored events rebuilds exactly this state.
             return Outcome(dec.outcome.status, dec.outcome.code, dec.outcome.reason,
                            dec.outcome.state, tuple(written))
-        return Outcome("rejected", "conflict", f"{cmd.target} kept changing; gave up after {MAX_RETRIES} retries.")
+        return Outcome("rejected", "conflict", fixed(
+            f"{cmd.target} kept changing; gave up after {MAX_RETRIES} retries.",
+            "send the command again; it is safe with the same key"))
 
     def allowed_actions(self, oid: str, actor: Actor, on_behalf_of: Actor | None = None,
                         grant: Grant | None = None) -> list[str]:

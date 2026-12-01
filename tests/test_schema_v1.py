@@ -63,13 +63,25 @@ def test_every_construct_in_the_status_table_has_an_example():
         assert construct in keys, construct
 
 
-@pytest.mark.parametrize("fragment_key", ["reservations", "timers", "functions", "external"])
+@pytest.mark.parametrize("fragment_key", ["functions", "external"])
 def test_kernel_refuses_defined_but_unimplemented_constructs(fragment_key):
     from pydantic import ValidationError
     from toprope.decl import Domain
     fragment = next(b for b in BLOCKS if fragment_key in b)
     with pytest.raises(ValidationError, match="not implemented until"):
         Domain.model_validate(merged(BLOCKS[0], {fragment_key: fragment[fragment_key]}))
+
+
+def test_kernel_parses_the_timers_and_reactions_examples():
+    """Timers and reactions are implemented (ADR-0059): the doc's examples parse, and the validator
+    checks them against the experiment example's actions and links."""
+    from toprope.decl import Domain, validate_domain
+    for key in ("timers", "reactions"):
+        fragment = next(b for b in BLOCKS if key in b)
+        d = Domain.model_validate(merged(BLOCKS[0], {key: fragment[key]}))
+        assert getattr(d, key)
+        found = {i.where.split(".")[0] for i in validate_domain(d) if i.severity == "error"}
+        assert found <= {key}
 
 
 def test_kernel_parses_the_handoffs_example():
@@ -83,12 +95,14 @@ def test_kernel_parses_the_handoffs_example():
     assert ("unknown-action", "handoffs.deliver_approved_version.when") in {(i.code, i.where) for i in validate_domain(d)}
 
 
-def test_kernel_refuses_cross_invariants_and_approvals_and_accepts_purpose():
+def test_kernel_parses_the_reservations_example_and_refuses_approvals_and_accepts_purpose():
     from pydantic import ValidationError
-    from toprope.decl import Domain
-    cross = next(b for b in BLOCKS if "reservations" in b)["invariants"]
-    with pytest.raises(ValidationError, match="scope: cross"):
-        Domain.model_validate(merged(BLOCKS[0], {"invariants": cross}))
+    from toprope.decl import Domain, validate_domain
+    block = next(b for b in BLOCKS if "reservations" in b)          # implemented (ADR-0062 §2)
+    d = Domain.model_validate(merged(BLOCKS[0], {"invariants": block["invariants"],
+                                                 "reservations": block["reservations"]}))
+    assert d.reservations["running-slot"].capacity == 1
+    assert not [i for i in validate_domain(d) if i.code in ("unknown-reservation", "unknown-object", "unknown-state")]
     approvals = next(b for b in BLOCKS if "actions" in b and "ship_experiment" in b["actions"])
     with pytest.raises(ValidationError, match="approvals"):
         Domain.model_validate(merged(BLOCKS[0], approvals))
@@ -160,3 +174,20 @@ def test_composition_schema_and_kernel_agree():
     bad = copy.deepcopy(block)
     bad["wiring"][0]["from"] = "no-dot"
     assert errors(COMP, bad)
+
+
+# -- ADR-0042 §3: read visibility is defined now, built with the query tools (M0b) ----------------
+def test_read_visibility_is_defined_in_the_schema_and_refused_by_the_kernel_until_m0b():
+    from pydantic import ValidationError
+    from toprope.decl import Domain
+    fragment = next(b for b in BLOCKS if any("read" in (o or {}) for o in (b.get("objects") or {}).values()))
+    doc = merged(BLOCKS[0], fragment)
+    assert errors(DOMAIN, doc) == []                                     # the schema accepts it
+    with pytest.raises(ValidationError, match="read visibility.*not implemented until M0b"):
+        Domain.model_validate(doc)
+    only_property = merged(BLOCKS[0], {"objects": {"Note": {"properties": {"text": {"type": "string", "read": ["pm"]}}}}})
+    assert errors(DOMAIN, only_property) == []
+    with pytest.raises(ValidationError, match="read visibility.*not implemented until M0b"):
+        Domain.model_validate(only_property)
+    bad = merged(BLOCKS[0], {"objects": {"Note": {"read": "pm", "properties": {}}}})
+    assert errors(DOMAIN, bad)                                           # a list of roles, not a string

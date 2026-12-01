@@ -1,6 +1,6 @@
 """`toprope-worldmap`: compile a declaration's world map (ADR-0020).
 
-  toprope-worldmap --domain d.domain.yaml --out world-map.json [--harness] [--mermaid DIR]
+  toprope-worldmap --domain d.domain.yaml --out world-map.json [--harness] [--mermaid DIR] [--guide FILE]
 
 With --harness, the harness runs first and its per-edge results are part of the map.
 """
@@ -16,7 +16,7 @@ from ..decl import load_domain, validate_domain
 from . import build_world_map, to_mermaid
 
 
-def main(argv: list[str] | None = None) -> None:
+def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="toprope-worldmap", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--domain", help="one declaration (or use --composition)")
@@ -26,7 +26,14 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--harness-report", help="use an existing harness report JSON instead (with "
                                              "--composition: the member → report map that "
                                              "`toprope-harness --composition --json` writes)")
-    ap.add_argument("--mermaid", help="also write structure.mmd and <Object>.states.mmd here")
+    ap.add_argument("--mermaid", help="also write structure.mmd, <Object>.states.mmd and, when the harness "
+                                         "found any, minimal-flows.md here")
+    ap.add_argument("--guide", help="also write the domain guide (Markdown) to this path")
+    return ap
+
+
+def main(argv: list[str] | None = None) -> None:
+    ap = build_parser()
     args = ap.parse_args(argv)
 
     if bool(args.domain) == bool(args.composition):
@@ -72,6 +79,9 @@ def main(argv: list[str] | None = None) -> None:
     Path(args.out).write_text(json.dumps(wmap, indent=2, sort_keys=True) + "\n")
     if args.mermaid:
         _write_mermaid(Path(args.mermaid), wmap)
+    if args.guide:
+        from .guide import build_domain_guide
+        Path(args.guide).write_text(build_domain_guide(d, report))
     print(f"wrote {args.out}")
 
 
@@ -81,6 +91,8 @@ def _write_mermaid(out: Path, wmap: dict) -> None:
     (out / "structure.mmd").write_text(mm["structure"] + "\n")
     for obj, text in mm["states"].items():
         (out / f"{obj}.states.mmd").write_text(text + "\n")
+    if mm["flows"]:
+        (out / "minimal-flows.md").write_text("# Minimal flows the harness found\n\n" + "\n\n".join(mm["flows"]) + "\n")
 
 
 if __name__ == "__main__":

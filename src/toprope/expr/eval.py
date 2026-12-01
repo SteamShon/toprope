@@ -40,25 +40,68 @@ def _as_utc(t: datetime) -> datetime:
     return t.replace(tzinfo=timezone.utc) if t.tzinfo is None else t.astimezone(timezone.utc)
 
 
-def _days_since(env: Env, t: Any) -> Any:
+def _days_since(env: Env, t: Any, unit: float = 86400, name: str = "days_since") -> Any:
     if t is None:
         return None
     if env.clock is None:
-        raise EvalError("days_since() needs a clock")
+        raise EvalError(f"{name}() needs a clock")
     if isinstance(t, str):
         try:
             t = datetime.fromisoformat(t)
         except ValueError as e:
-            raise EvalError(f"days_since(): not an ISO datetime: {t!r}") from e
+            raise EvalError(f"{name}(): not an ISO datetime: {t!r}") from e
     elif isinstance(t, date) and not isinstance(t, datetime):
         t = datetime(t.year, t.month, t.day)
     if not isinstance(t, datetime):
-        raise EvalError(f"days_since() expects a datetime, got {type(t).__name__}")
+        raise EvalError(f"{name}() expects a datetime, got {type(t).__name__}")
     # Naive times are UTC, so aware and naive values compare consistently.
-    return (_as_utc(env.clock()) - _as_utc(t)).total_seconds() / 86400
+    return (_as_utc(env.clock()) - _as_utc(t)).total_seconds() / unit
+
+
+QUANTIFIERS = ("all", "any", "count")   # all(XS, x, P), any(XS, x, P), count(XS, x, P) (ADR-0059)
+ROOT_NAMES = ("target", "actor", "params", "new", "old")
+
+
+def bound_name(node: Call) -> str | None:
+    """The name a quantifier binds: its second argument, a bare name (ADR-0059). None when the
+    call is not a quantifier."""
+    if node.name not in QUANTIFIERS or len(node.args) != 3:
+        return None
+    b = node.args[1]
+    return b.root if isinstance(b, Path) and not b.attrs else None
+
+
+def _quantify(node: Call, env: Env) -> Any:
+    name = bound_name(node)
+    if name is None:
+        raise EvalError(f"{node.name}(XS, x, P) binds a bare name as its second argument")
+    if name in env.roots or name in ROOT_NAMES:
+        raise EvalError(f"{node.name}(): {name!r} is already a name here; bind another")
+    items = evaluate(node.args[0], env)
+    if not isinstance(items, (list, tuple)):
+        raise EvalError(f"{node.name}() expects a list, got {type(items).__name__}")
+    hits = 0
+    for item in items:
+        v = evaluate(node.args[2], Env({**env.roots, name: item}, env.clock, env.functions))
+        if not isinstance(v, bool):
+            raise EvalError(f"{node.name}(): the predicate gave {type(v).__name__}, not a boolean")
+        if node.name == "any" and v:
+            return True
+        if node.name == "all" and not v:
+            return False
+        hits += v
+    return {"all": True, "any": False}.get(node.name, hits)
+
+
+def _scalars(name: str, v: Any) -> list[Any]:
+    if not isinstance(v, (list, tuple)) or any(isinstance(x, (list, tuple, dict, bool)) or x is None for x in v):
+        raise EvalError(f"{name}() expects lists of strings or numbers, got {v!r}")
+    return list(v)
 
 
 def _call(node: Call, env: Env) -> Any:
+    if bound_name(node) is not None or (node.name in ("all", "any") and len(node.args) == 3):
+        return _quantify(node, env)
     args = [evaluate(a, env) for a in node.args]
     match node.name, len(args):
         case "count", 1:
@@ -76,6 +119,16 @@ def _call(node: Call, env: Env) -> Any:
             return env.clock()
         case "days_since", 1:
             return _days_since(env, args[0])
+        case "hours_since", 1:
+            return _days_since(env, args[0], 3600, "hours_since")
+        case "minutes_since", 1:
+            return _days_since(env, args[0], 60, "minutes_since")
+        case "subset", 2:
+            a, b = _scalars("subset", args[0]), _scalars("subset", args[1])
+            return all(x in b for x in a)
+        case "same", 2:
+            a, b = _scalars("same", args[0]), _scalars("same", args[1])
+            return set(a) == set(b)
     if node.name in env.functions:
         return env.functions[node.name](*args)
     raise EvalError(f"unknown function {node.name}/{len(args)}")
@@ -120,7 +173,7 @@ def evaluate(node: Node, env: Env) -> Any:
                 raise EvalError(f"cannot join {type(a).__name__} and {type(b).__name__}")
             if any(isinstance(x, bool) or not isinstance(x, (int, float)) for x in (a, b)):
                 raise EvalError(f"cannot apply {op} to {type(a).__name__} and {type(b).__name__}")
-            return a + b if op == "+" else a - b
+            return a + b if op == "+" else a - b if op == "-" else a * b
         case Compare(op, left, right):
             a, b = _times(evaluate(left, env), evaluate(right, env))
             if op == "==":

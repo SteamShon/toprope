@@ -1,0 +1,41 @@
+name: package
+
+# Toprope is used as a dependency of another repository (ADR-0063's layers). This builds the wheel,
+# installs it into a fresh environment outside the checkout, and runs the commands a user's
+# repository would run, so a release cannot ship a package that does not work on its own.
+on:
+  pull_request:
+  push:
+    branches: [develop, main]
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+      - name: Build the wheel
+        run: uv build --wheel -o "$RUNNER_TEMP/dist"
+      - name: Install it outside the checkout, with the ontology extra
+        run: |
+          uv venv "$RUNNER_TEMP/venv"
+          VIRTUAL_ENV="$RUNNER_TEMP/venv" uv pip install "$(ls "$RUNNER_TEMP"/dist/*.whl)[ontology]"
+      - name: Run it from another directory
+        working-directory: ${{ runner.temp }}
+        run: |
+          set -e
+          bin="$RUNNER_TEMP/venv/bin"
+          cp "$GITHUB_WORKSPACE/examples/library/library.domain.yaml" "$GITHUB_WORKSPACE/examples/import/greenhouse.shacl.ttl" .
+          want=$(python3 -c "import tomllib;print(tomllib.load(open('$GITHUB_WORKSPACE/pyproject.toml','rb'))['project']['version'])")
+          got=$("$bin/python" -c "from importlib.metadata import version;print(version('toprope'))")
+          test "$want" = "$got" || { echo "installed $got, pyproject says $want"; exit 1; }
+          "$bin/toprope-verify" library.domain.yaml --levels model --json report.json
+          "$bin/toprope-import" shacl greenhouse.shacl.ttl --domain greenhouse --out greenhouse.domain.yaml
+          "$bin/toprope-export" linkml greenhouse.domain.yaml > /dev/null
+          "$bin/toprope-import" --list
+          "$bin/toprope-harness" --help > /dev/null

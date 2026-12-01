@@ -4,19 +4,27 @@ Link: ① ② ④ ⑥. ADR-0029, ADR-0033. Authoring is an immutable commit log 
 approval tags. Delivery points an environment at one commit on `main`. Only what changed
 directly is reviewed again.
 
+Changes are actions of the Authoring domain, taken with `toprope-run` (the commands are in
+[`workflow.md`](workflow.md) and the Authoring guide); reads are `toprope-commits`
+([`kernel-commands.md`](kernel-commands.md)). `$R` is the `toprope-run` prefix from `workflow.md`
+with `--member authoring`, and `D` the draft's id:
+
 ```bash
-uv run toprope-author commit -m "add launch rules"   # a commit on the `work` branch
-uv run toprope-author commit --branch launch-rules   # or on a branch of your own
-uv run toprope-author diff 1-ab12… 2-cd34…           # what changed directly
-uv run toprope-author approve 2-cd34… --as ana       # merge into main and tag; only you
-uv run toprope-author merge --branch launch-rules    # bring main in when approve reports conflicts
-uv run toprope-author commit --branch launch-rules --merge 3-ef56…   # record the resolution
-uv run toprope-author branches                       # every branch and its commit
-uv run toprope-author log action:launch_experiment   # an element's history
-uv run toprope-author checkout 1-ab12…               # load a commit; committing it reverts
+$R commit_draft D                    # a commit on the draft's branch (`work` by default)
+$R check_commit 2-cd34…              # the change check, recorded on the commit
+$R approve_commit 2-cd34…            # merge into main and tag; only a person
+$R merge_main D                      # bring main in when approve reports conflicts;
+$R commit_draft D                    #   the next commit records both parents
+$R checkout_commit D --commit 1-ab12…   # load a commit; committing it reverts
+uv run toprope-commits branches DOMAIN                       # every branch and its commit
+uv run toprope-commits diff DOMAIN 1-ab12… 2-cd34…           # what changed directly
+uv run toprope-commits log DOMAIN action:launch_experiment   # an element's history
 ```
 
 ## Commits
+- **Evidence.** A commit cites what the change rests on after it is made, with `cite_evidence`
+  (see *Evidence* below). Commit `5-c8fd1b8fc98be17c` of the Authoring domain still carries the
+  free strings the `commit` service took before (#117), as `evidence` on its record.
 - **Content-addressed and append-only.** A commit's content is the hash of the canonical
   declaration without `version`, plus its representations: the `*.representation.yaml` files
   next to the declaration whose `targets.domain` is this domain. Its id is `<seq>-<content>`, and
@@ -26,8 +34,13 @@ uv run toprope-author checkout 1-ab12…               # load a commit; committi
 - **Parents are a list**: one parent, or two for a merge commit.
 - **Interface version.** Each commit records its derived interface version (ADR-0008):
   removed or changed elements bump major, added elements minor, text-only changes patch.
-- **Storage.** The store lives under `<workspace>/.toprope/commits/<domain>/`. Keep
-  `.toprope/` out of version control. Writes take a per-domain file lock.
+- **Storage.** The store lives under `<workspace>/.toprope/commits/<domain>/` and **is kept in
+  git** (decided by the researcher, 2026-11-06): commits, branches, approvals and check records
+  are decisions, so they are shared and audited like code. The rest of `.toprope/` (caches,
+  snapshots, environments, reports) stays local. Writes take a per-domain file lock.
+- **Per-domain layout** (ADR-0037). Everything about one domain lives under
+  `domains/<domain>/`: its declaration, its generated guide, its interview log, and, when it
+  runs, its event log (`jsonl:domains/<domain>/events`, an append-only store kept in git).
 
 ## Author, history and checkout (ADR-0032)
 - **Author.** A commit records who compiled it: `commit --as NAME`, or the calling actor
@@ -90,16 +103,54 @@ included, except provenance (`source`, `status`). Confirming an element changes 
 `change-check` runs the change check on a commit and records the result on it, one record
 per check plus the whole; a preview records its harness. See [`change-check.md`](change-check.md).
 
+## Evidence (ADR-0041)
+A commit may cite the evidence for its change, through the kernel's `cite_evidence` service
+or `CommitStore.cite`. Evidence is a pointer that must resolve, never prose. A claim with no
+pointer is refused. Each kind has a strength, which says how far the evidence goes:
+
+| Kind | Ref | Must resolve to | Strength |
+|---|---|---|---|
+| `interview` | a chunk of an interview-log source | a line the owner said | pointed |
+| `source` | a chunk of any other source | a line in the code or the records | pointed |
+| `check` | a check name, e.g. `change-check` | a check recorded on this commit | ran |
+| `event` | `<stream>@<version>` | an event in the deployed domain's store | observed |
+| `approval-run` | a GitHub Actions run URL | a human request approved in that run (ADR-0039), recorded in `.toprope/approval-runs.jsonl` | approved |
+
+The `human-request` workflow appends each approved run to `.toprope/approval-runs.jsonl` with
+the result it pushes, so the record outlives the branch and a squash merge. A run whose step
+failed is recorded too, with `ran` (the first `ran` of its `steps` ran, a step whose action was taken
+but whose follow-up failed among them) and `failed` (`step`, its position in those `steps`; `number`,
+its number in the first request when this one is the rest of another; and why). It is
+approval evidence only if it failed after its `approve_commit` steps; one that failed at or before
+one approved nothing, and citing it is refused.
+Citations are appended to `evidence.jsonl` next to the commit log, with who cited and when,
+and are never rewritten. `toprope-commits evidence DOMAIN COMMIT` lists them. Nothing requires
+evidence yet. In the Authoring domain, the owner or their agent cites with the action
+`cite_evidence` on a commit that is not approved yet. Its reply `record_evidence` keeps the
+last strength, or why the ref was refused, on the Commit. A rule such as "approve only with
+evidence that ran" is a later decision.
+
 ## Approval
 An approval is an immutable tag on a commit `main` points to. Tagging again is a no-op. A
 wrong approval is superseded by approving a newer commit. The kernel's `approve_commit`
 refuses unless the calling person is the approver, and returns the commit `main` points to.
+`main` takes no unconfirmed proposal (ADR-0041): approving a commit, or the merge it makes, is
+refused while it holds any element with `status: proposed`, and the change check records how
+many are left (the `confirmed` check record). The kernel's `change_check` service reports
+`passed: false` with `confirmed` among `failing` while any are left, so a declaration that
+approves only commits whose checks passed refuses them too. A cell's per-role parts
+(`by_role`) count as the cell: confirming the cell confirms them. Deploy refuses a commit that
+holds proposed elements as a backstop. Drafts and previews still compile and test them.
 
 `commit` also reports `last_approved`, so a declaration can ask `diff` what changed since
 the last approved commit.
 
+A domain that sets `approval: {distinct_from_author: true}` refuses an approval by the commit's
+own author, on every path (ADR-0046); the rule in force is `main`'s, so a commit cannot switch it
+off for itself. Off by default: in M1 one owner commits and approves.
+
 ## Delivery
-`LocalEnvironment.deploy_commit` (or the `deploy` kernel service, or `toprope-deploy deploy`) is
+`LocalEnvironment.deploy_commit` (or the `deploy` kernel service, which Delivery's `deploy` action calls) is
 the only way to move an environment's ref to a commit, under a per-environment lock. Only
 commits on `main` are deployed (ADR-0033); ancestry, not sequence numbers, decides what is
 newer. Besides the build floor (untainted, the harness passed, a person approves, nothing
@@ -108,3 +159,7 @@ stranded), it refuses a commit that is:
 - **superseded**: not what `main` points to
 - a **downgrade**: the deployed commit or one of its ancestors (rollback comes in M2)
 - not yet built: preview it first
+
+A deploy is also recorded with the commits, in `deployments.jsonl` (ADR-0045). With
+`--kernel-root`, `toprope-run` and `toprope-server --composition` run each member's deployed
+commit, else its approved `main`; `--working-copy` runs the files instead.

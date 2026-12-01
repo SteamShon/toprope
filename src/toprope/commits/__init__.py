@@ -8,6 +8,7 @@ Layout under `<root>/<domain>/`:
   approvals.jsonl                     one line per approval: commit, approver, at (never removed)
   checks.jsonl                        one line per check run on a commit (ADR-0032): commit, check,
                                       ok, summary, base, at (append-only, like approvals)
+  deployments.jsonl                   one line per deploy: commit, environment, at (ADR-0045)
 
 - **Content-addressed.** `content` is the hash of the canonical declaration without
   `version`, plus its representations. A commit's id is `<seq>-<content>`. Reading a commit
@@ -53,9 +54,19 @@ from ..decl import (
     validate_domain,
 )
 from ..decl.interface import review_hash
+from ..errors import fixed
 
 MAIN = "main"
 DEFAULT_BRANCH = "work"
+MERGING = "merging.json"          # a merge in progress per branch (not shared: kept out of git)
+
+
+# What a commit may cite as evidence, and how strong each kind is: a person's words or a source
+# line point at the reason; a check record shows a run against the real declaration; an event
+# shows the behavior in use; an approval run is a person's approval recorded in GitHub
+# (ADR-0039). A claim with no pointer is not evidence.
+EVIDENCE = {"interview": "pointed", "source": "pointed", "check": "ran", "event": "observed",
+            "approval-run": "approved"}
 
 
 class CommitError(Exception):
@@ -73,7 +84,9 @@ class Conflict:
 class MergeConflict(CommitError):
     def __init__(self, conflicts: list[Conflict]):
         self.conflicts = conflicts
-        super().__init__("merge conflicts at " + ", ".join(c.path for c in conflicts))
+        super().__init__(fixed("merge conflicts at " + ", ".join(c.path for c in conflicts),
+                               "edit each path in the working copy to the value you want, then commit; "
+                               "the commit records the merge"))
 
 
 @dataclass(frozen=True)
@@ -133,6 +146,9 @@ class Commit:
     message: str = ""
     branch: str = ""             # the branch it was made on (for reading; refs decide heads)
     author: str = ""             # who compiled it (ADR-0032); "" when not known
+    # Free-string evidence given at commit time, as #117 recorded it (commit 5 of the Authoring
+    # domain has some). Read only: a commit now cites typed evidence with `cite` (ADR-0041).
+    evidence: list[str] = field(default_factory=list)
 
 
 def _now() -> str:
@@ -169,7 +185,7 @@ def _element_conflicts(base: dict[str, Any], ours: dict[str, Any], theirs: dict[
         try:
             return review_contents(Domain.model_validate({"version": 1, **raw})) if raw else {}
         except ValidationError as e:
-            raise CommitError(f"a commit in this merge does not parse: {e}") from None
+            raise CommitError(fixed(f"a commit in this merge does not parse: {e}", "fix the declaration in that commit, or merge a commit that parses")) from None
     b, o, t = contents(base), contents(ours), contents(theirs)
     try:
         m = review_contents(Domain.model_validate({"version": 1, **merged}))
@@ -194,7 +210,7 @@ class CommitStore:
     def _dir(self, domain: str) -> Path:
         d = (self.root / domain).resolve()
         if not d.is_relative_to(self.root):
-            raise CommitError(f"bad domain name {domain!r}")
+            raise CommitError(fixed(f"bad domain name {domain!r}", "use the domain's name as its declaration's `domain:` gives it, with no path separators"))
         return d
 
     @contextmanager
@@ -271,6 +287,17 @@ class CommitStore:
         """True if `a` is `b` or an ancestor of `b`."""
         return a in self.ancestors(domain, b)
 
+    def review_base(self, domain: str, commit_id: str) -> str | None:
+        """What a commit is reviewed and checked against (ADR-0033): its merge base with `main`;
+        its first parent when it is in `main` already or nothing is approved yet; None for a
+        commit without parents (a first version)."""
+        c = self.get(domain, commit_id)
+        main = self.main(domain)
+        base = self.merge_base(domain, c.id, main.id) if main else None
+        if base == c.id or main is None:
+            base = c.parents[0] if c.parents else None
+        return base
+
     def merge_base(self, domain: str, a: str, b: str) -> str | None:
         """The nearest common ancestor: a common ancestor no other common ancestor descends from.
         The log is read once."""
@@ -288,7 +315,7 @@ class CommitStore:
     def get(self, domain: str, commit_id: str) -> Commit:
         c = next((c for c in self.log(domain) if c.id == commit_id), None)
         if c is None:
-            raise CommitError(f"no commit {commit_id} in {domain}")
+            raise CommitError(fixed(f"no commit {commit_id} in {domain}", "use a commit id from the domain's commit log, `.toprope/commits/<domain>/log.jsonl`"))
         return c
 
     def _body(self, domain: str, commit_id: str | None) -> dict[str, Any]:
@@ -315,6 +342,37 @@ class CommitStore:
         p.write_text(yaml.safe_dump(self.declaration(domain, commit_id), sort_keys=False, allow_unicode=True))
         return p
 
+    # -- deployments (ADR-0045) ----------------------------------------------------------------------
+    def record_deployment(self, domain: str, commit_id: str, environment: str) -> None:
+        """The deploy floor moved an environment to this commit. Kept with the commits, in git,
+        so what runs survives the environment (the self domains' is rebuilt every run)."""
+        with self._lock(domain) as dirp:
+            self.get(domain, commit_id)
+            self._append(dirp / "deployments.jsonl", {"commit": commit_id, "environment": environment, "at": _now()})
+
+    def deployed(self, domain: str) -> Commit | None:
+        """The commit deployed last, in any environment."""
+        rows = self._lines(self._dir(domain) / "deployments.jsonl")
+        return self.get(domain, rows[-1]["commit"]) if rows else None
+
+    def running(self, domain: str) -> Commit | None:
+        """What a domain runs from (ADR-0045): its deployed commit, else its approved `main`."""
+        return self.deployed(domain) or self.main(domain)
+
+    def _not_self_approved(self, domain: str, c: Commit, main: Commit | None, approver: str) -> None:
+        """ADR-0046: where the domain's rule in force says so (its approved `main`; before the
+        first approval, the commit's own declaration), the commit's author may not approve it.
+        A commit that names no author cannot be told apart from its approver: refused."""
+        rule = self.domain(domain, (main or c).id).approval
+        if not rule.distinct_from_author:
+            return
+        if not c.author:
+            raise CommitError(fixed(f"{c.id} names no author, so its approver cannot be told apart: this "
+                              "domain's approver must not be the commit's author (ADR-0046)", "change the draft and commit it with `commit_draft`, which records its author; then have someone else approve it"))
+        if c.author == approver:
+            raise CommitError(fixed(f"{approver} wrote {c.id}: this domain's approver must not be the "
+                              "commit's author (ADR-0046)", "have an approver other than the author approve it"))
+
     def approvals(self, domain: str) -> list[dict[str, Any]]:
         return self._lines(self._dir(domain) / "approvals.jsonl")
 
@@ -340,20 +398,30 @@ class CommitStore:
                author: str = "") -> tuple[Commit, bool]:
         """Snapshot a working copy onto a branch. Returns (commit, created). A new branch starts
         from `main`. Identical content to the branch head returns the head, created False.
-        `merge` names a second parent: the commit whose conflicts this working copy resolves."""
+        `merge` names a second parent: the commit whose conflicts this working copy resolves.
+        Without it, a merge started by `merge_main` on this branch is used (like git's
+        MERGE_HEAD), and is cleared once the commit is written."""
         if branch == MAIN:
-            raise CommitError("`main` is protected: commit to a branch, and approving merges it into main")
-        raw = load_yaml(Path(declaration).read_text()) or {}
-        d = Domain.model_validate(raw)
-        if representations is None:   # a released UI is the pair (ADR-0008): take this domain's own
-            representations = self.representations_for(d.domain, Path(declaration).parent)
-        reps = {Path(r).name: load_yaml(Path(r).read_text()) for r in representations}
-        cid = content_id(raw, reps)
-        with self._lock(d.domain) as dirp:
+            raise CommitError(fixed("`main` is protected", "commit to a work branch, such as `work`; approving merges it into main"))
+        domain = Domain.model_validate(load_yaml(Path(declaration).read_text()) or {}).domain
+        with self._lock(domain) as dirp:
+            # Read the working copy under the lock (#89), so a merge_main in another process is
+            # either wholly before this commit (its content and its second parent) or after it.
+            raw = load_yaml(Path(declaration).read_text()) or {}
+            d = Domain.model_validate(raw)
+            if d.domain != domain:
+                raise CommitError(fixed("the working copy changed its domain while committing", "keep the declaration's `domain:` unchanged while a commit is made, then commit again"))
+            reps_paths = representations if representations is not None else \
+                self.representations_for(d.domain, Path(declaration).parent)   # a released UI is the pair (ADR-0008)
+            reps = {Path(r).name: load_yaml(Path(r).read_text()) for r in reps_paths}
+            cid = content_id(raw, reps)
             log = self.log(d.domain)
             # A new branch starts from `main`; before the first approval, from the domain's first
             # commit, so every branch shares a base (ADR-0033: main exists from the first commit).
             head = self.head(d.domain, branch) or self.main(d.domain) or (log[0] if log else None)
+            pending = merge is None and self.pending_merge(d.domain, branch)
+            if pending:
+                merge = pending
             if merge is not None:
                 self.get(d.domain, merge)
                 if head is not None and self.is_ancestor(d.domain, merge, head.id):
@@ -363,7 +431,59 @@ class CommitStore:
                     self._move(dirp, branch, head.id)
                 return head, False
             parents = ([head.id] if head else []) + ([merge] if merge else [])
-            return self._write(dirp, d, raw, reps, cid, parents, message, branch, author), True
+            c = self._write(dirp, d, raw, reps, cid, parents, message, branch, author)
+            if pending:
+                self._set_pending(dirp, branch, None)
+            return c, True
+
+    # -- a merge in progress (ADR-0033), kept per branch like git's MERGE_HEAD ------------------
+    def pending_merge(self, domain: str, branch: str = DEFAULT_BRANCH) -> str | None:
+        """The commit `merge_main` brought into this branch's working copy and no commit has
+        recorded yet."""
+        p = self._dir(domain) / MERGING
+        try:
+            return json.loads(p.read_text()).get(branch)
+        except (OSError, ValueError, AttributeError):
+            return None
+
+    def _set_pending(self, dirp: Path, branch: str, commit_id: str | None) -> None:
+        p = dirp / MERGING
+        try:
+            cur = json.loads(p.read_text())
+        except (OSError, ValueError):
+            cur = {}
+        if commit_id is None:
+            cur.pop(branch, None)
+        else:
+            cur[branch] = commit_id
+        if cur:
+            p.write_text(json.dumps(cur, sort_keys=True) + "\n")
+        else:
+            p.unlink(missing_ok=True)
+
+    def merge_main(self, domain: str, declaration: str | Path, branch: str = DEFAULT_BRANCH,
+                   version: int = 1) -> dict[str, Any]:
+        """Bring `main` into a branch's working copy (ADR-0033): write the semantic 3-way merge
+        into the working copy and list the conflicts for the person to resolve. At a path
+        conflict the branch's value is kept; at an element conflict the element holds both
+        sides' changes, field by field. The next commit on the branch records both parents.
+        Refused when the working copy has changes not yet committed to the branch."""
+        # One lock for all of it (#89): a commit from another process between writing the working
+        # copy and recording the merge in progress would get one parent, and the next a stale second.
+        with self._lock(domain) as dirp:
+            main, head = self.main(domain), self.head(domain, branch)
+            if main is None or head is None:
+                raise CommitError(fixed(f"nothing to merge: {'main' if main is None else branch} has no commits", "commit to the branch first, then merge"))
+            if self.is_ancestor(domain, main.id, head.id):
+                return {"merge": main.id, "branch": branch, "up_to_date": True, "conflicts": []}
+            current, present = self.working_copy(domain, declaration)
+            if current != head.content:
+                raise CommitError(fixed(f"the working copy has changes not committed to {branch}", "commit the working copy with `commit_draft`, then merge"))
+            m = self.merge3(domain, head.id, main.id)
+            self._write_files(self._files_of(m.merged, declaration, version), present, m.merged)
+            self._set_pending(dirp, branch, main.id)
+        return {"merge": main.id, "branch": branch, "up_to_date": False,
+                "conflicts": [{"path": c.path, "base": c.base, "ours": c.ours, "theirs": c.theirs} for c in m.conflicts]}
 
     def _write(self, dirp: Path, d: Domain, raw: dict[str, Any], reps: dict[str, Any], cid: str,
                parents: list[str], message: str, branch: str, author: str = "") -> Commit:
@@ -420,7 +540,7 @@ class CommitStore:
             except Exception as e:
                 if not strict:
                     continue
-                raise CommitError(f"cannot read {p.name}: {e}") from None
+                raise CommitError(fixed(f"cannot read {p.name}: {e}", "fix or remove that `*.representation.yaml` next to the declaration")) from None
             if isinstance(body, dict) and (body.get("targets") or {}).get("domain") == domain:
                 out.append(p)
         return out
@@ -436,11 +556,12 @@ class CommitStore:
                 return None                                  # approved already, directly or by a merge
             main = self.main(domain)
             if main is not None and self.is_ancestor(domain, c.id, main.id):
-                raise CommitError(f"{c.id} is already in main at {main.id}, which supersedes it; "
-                                  "approve a newer commit")
+                raise CommitError(fixed(f"{c.id} is already in main at {main.id}, which supersedes it", "approve the newer commit on the branch instead"))
+            self._not_self_approved(domain, c, main, approver)
             if main is None or self.is_ancestor(domain, main.id, c.id):
                 body = self._body(domain, c.id)               # fast-forward: main takes this commit
                 self._check(c.id, body["domain"])               # (a resolved merge comes this way too)
+                self._confirmed(c.id, body["domain"])
                 target = c
                 self._move(dirp, MAIN, c.id)
             else:
@@ -448,6 +569,7 @@ class CommitStore:
                 if m.conflicts:
                     raise MergeConflict(m.conflicts)
                 d = self._check(c.id, m.merged["domain"])
+                self._confirmed(c.id, m.merged["domain"])
                 reps = m.merged["representations"]
                 target = self._write(dirp, d, m.merged["domain"], reps, content_id(m.merged["domain"], reps),
                                      [main.id, c.id], f"merge {c.id} into main", MAIN, approver)
@@ -456,16 +578,26 @@ class CommitStore:
             return target
 
     @staticmethod
+    def _confirmed(commit_id: str, raw: dict[str, Any]) -> None:
+        """What `main` takes holds no unconfirmed proposal (ADR-0041, Resolved 1): an agent's
+        proposal becomes a rule only once a person confirms it."""
+        from ..decl.provenance import proposed_elements
+        left = proposed_elements(raw)
+        if left:
+            shown = ", ".join(left[:5]) + (f" and {len(left) - 5} more" if len(left) > 5 else "")
+            raise CommitError(fixed(f"{commit_id} still holds {len(left)} proposed element(s): {shown}", "confirm the proposed elements (`confirm_all_proposed`, a person only), commit, check and approve again"))
+
+    @staticmethod
     def _check(commit_id: str, raw: dict[str, Any]) -> Domain:
         """What `main` takes must validate: each side may be valid alone and not together."""
         try:
             d = Domain.model_validate({"version": 1, **raw})
         except ValidationError as e:
-            raise CommitError(f"main with {commit_id} does not parse: {e}") from None
+            raise CommitError(fixed(f"main with {commit_id} does not parse: {e}", "fix the working copy so it parses, commit, check and approve the new commit")) from None
         errors = [i for i in validate_domain(d) if i.severity == "error"]
         if errors:
-            raise CommitError(f"main with {commit_id} does not validate: "
-                              + "; ".join(f"{i.code} at {i.where}" for i in errors[:3]))
+            raise CommitError(fixed(f"main with {commit_id} does not validate: "
+                              + "; ".join(f"{i.code} at {i.where}" for i in errors[:3]), "fix the errors listed in the working copy, commit, check and approve the new commit"))
         return d
 
     # -- check records (ADR-0032) -----------------------------------------------------------
@@ -502,6 +634,28 @@ class CommitStore:
             out[r["check"]] = r
         return out
 
+    # -- evidence (ADR-0041, Resolved 3) ----------------------------------------------------------
+    def cite(self, domain: str, commit_id: str, kind: str, ref: str, by: str = "") -> dict[str, Any]:
+        """Append one piece of evidence a commit cites. Evidence is a pointer that resolves, never
+        prose: the caller resolves interview, source and event refs; a `check` ref must name a check
+        recorded on this commit. Its strength follows from its kind (EVIDENCE). Never rewritten."""
+        if kind not in EVIDENCE:
+            raise CommitError(fixed(f"no evidence kind {kind!r}", f"use one of {', '.join(EVIDENCE)}"))
+        if not ref.strip():
+            raise CommitError(fixed("evidence needs a ref, a pointer and not prose", "give a ref the kind can resolve: a source chunk, a check id, an event `<stream>@<version>` or a run URL"))
+        with self._lock(domain) as dirp:
+            self.get(domain, commit_id)
+            if kind == "check" and ref not in self.check_status(domain, commit_id):
+                raise CommitError(fixed(f"no check {ref!r} recorded on {commit_id}", "run `check_commit` on this commit, then cite the check it records"))
+            entry = {"commit": commit_id, "kind": kind, "ref": ref, "strength": EVIDENCE[kind],
+                     "by": by, "at": _now()}
+            self._append(dirp / "evidence.jsonl", entry)
+            return entry
+
+    def evidence(self, domain: str, commit_id: str | None = None) -> list[dict[str, Any]]:
+        rows = self._lines(self._dir(domain) / "evidence.jsonl")
+        return [r for r in rows if commit_id is None or r["commit"] == commit_id]
+
     # -- history and checkout (ADR-0032) --------------------------------------------------------
     def element_log(self, domain: str, key: str, at: str | None = None) -> list[dict[str, Any]]:
         """An element's history, like `git log -- path`: every commit reachable from `at` (default:
@@ -517,7 +671,7 @@ class CommitStore:
                 return []
             at = head.id
         elif at not in by_id:
-            raise CommitError(f"no commit {at} in {domain}")
+            raise CommitError(fixed(f"no commit {at} in {domain}", "use a commit id from the domain's commit log, `.toprope/commits/<domain>/log.jsonl`"))
         reach = self._reach({c.id: c.parents for c in log}, at)
         cache: dict[str, dict[str, Any]] = {}
 
@@ -569,7 +723,7 @@ class CommitStore:
             reps = {p.name: load_yaml(p.read_text()) for p in present}
             raw = (load_yaml(path.read_text()) or {}) if path.exists() else None
         except Exception as e:                       # noqa: BLE001 - any parse error: report the file
-            raise CommitError(f"cannot read the working copy: {e}") from None
+            raise CommitError(fixed(f"cannot read the working copy: {e}", "fix the declaration file so it parses, or restore it with `git checkout -- <file>`, then check out again")) from None
         return (content_id(raw, reps) if raw is not None else None), present
 
     def write_working_copy(self, domain: str, body: dict[str, Any], declaration: str | Path, version: int,
@@ -577,6 +731,33 @@ class CommitStore:
         """Write a body (declaration and representations) into a working copy, under the domain
         lock: every file goes to a temporary name first, then all are renamed in place, then
         this domain's representations the body lacks are removed."""
+        files = self._files_of(body, declaration, version)
+        with self._lock(domain):
+            self._write_files(files, present, body)
+
+    @staticmethod
+    def _write_files(files: dict[Path, str], present: list[Path], body: dict[str, Any]) -> None:
+        """Write a working copy's files, each to a temporary name in its own folder (so the rename
+        is atomic), then rename all in place. The caller holds the domain lock."""
+        staged = []
+        try:
+            for target, text in files.items():
+                fd, tmp = tempfile.mkstemp(dir=target.parent, prefix=f".{target.name}.")
+                with os.fdopen(fd, "w") as f:
+                    f.write(text)
+                staged.append((tmp, target))
+        except BaseException:
+            for tmp, _ in staged:
+                os.unlink(tmp)
+            raise
+        for tmp, target in staged:
+            os.replace(tmp, target)
+        for p in present:
+            if p.name not in body["representations"] and p.exists():
+                p.unlink()
+
+    @staticmethod
+    def _files_of(body: dict[str, Any], declaration: str | Path, version: int) -> dict[Path, str]:
         path = Path(declaration)
         folder = path.parent
         folder.mkdir(parents=True, exist_ok=True)
@@ -585,23 +766,7 @@ class CommitStore:
         files = {path: yaml.safe_dump(out, sort_keys=False, allow_unicode=True)}
         files.update({folder / name: yaml.safe_dump(r, sort_keys=False, allow_unicode=True)
                       for name, r in body["representations"].items()})
-        with self._lock(domain):
-            staged = []
-            try:
-                for target, text in files.items():
-                    fd, tmp = tempfile.mkstemp(dir=folder, prefix=f".{target.name}.")  # same folder: rename is atomic
-                    with os.fdopen(fd, "w") as f:
-                        f.write(text)
-                    staged.append((tmp, target))
-            except BaseException:
-                for tmp, _ in staged:
-                    os.unlink(tmp)
-                raise
-            for tmp, target in staged:
-                os.replace(tmp, target)
-            for p in present:
-                if p.name not in body["representations"] and p.exists():
-                    p.unlink()
+        return files
 
     def checkout(self, domain: str, commit_id: str, declaration: str | Path, force: bool = False) -> Commit:
         """Load a commit's content into a working copy: its declaration and its representations,
@@ -618,7 +783,7 @@ class CommitStore:
             current, present = self.working_copy(domain, path)
             known = {x.content for x in self.log(domain)}
             if (current is not None and current not in known) or (current is None and present):
-                raise CommitError(f"{path.name} has changes no commit holds: commit them first")
+                raise CommitError(fixed(f"{path.name} has changes no commit holds", "commit them with `commit_draft`, or drop them with `git checkout -- <file>`, then check out again"))
         version = c.seq
         try:
             draft = load_yaml(path.read_text()) if path.exists() else None
@@ -627,7 +792,17 @@ class CommitStore:
         except Exception:  # noqa: BLE001, S110 - only under force: the draft is overwritten
             pass
         self.write_working_copy(domain, self._body(domain, c.id), path, version, present)
+        with self._lock(domain) as dirp:          # a checkout abandons any merge in progress
+            for branch in list(self._pending_all(dirp)):
+                self._set_pending(dirp, branch, None)
         return c
+
+    @staticmethod
+    def _pending_all(dirp: Path) -> dict[str, str]:
+        try:
+            return json.loads((dirp / MERGING).read_text())
+        except (OSError, ValueError):
+            return {}
 
     # -- the semantic diff ------------------------------------------------------------------------
     def diff(self, domain: str, a: str | None, b: str) -> dict[str, Any]:
@@ -639,5 +814,5 @@ class CommitStore:
         return {"changed": r.changed, "added": r.added, "removed": r.removed, "to_review": r.to_review}
 
 
-__all__ = ["DEFAULT_BRANCH", "MAIN", "Commit", "CommitError", "CommitStore", "Conflict", "Merge", "MergeConflict",
+__all__ = ["DEFAULT_BRANCH", "EVIDENCE", "MAIN", "Commit", "CommitError", "CommitStore", "Conflict", "Merge", "MergeConflict",
            "content_id"]

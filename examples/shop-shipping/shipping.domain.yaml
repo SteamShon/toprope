@@ -1,0 +1,31 @@
+domain: shipping
+version: 1
+purpose:
+  problem: >-
+    Shipments requested and cancelled by the shop's handoffs. A cancel that arrives before the
+    request it cancels is refused: the shipment it should stop does not exist yet (ADR-0061 §3).
+roles: [clerk]
+objects:
+  Shipment:
+    description: A shipment of one order.
+    properties:
+      status: {enum: [requested, cancelled]}
+      order: {type: string}
+actions:
+  request_shipment:
+    description: Request a shipment for an order.
+    actor: [system]
+    creates: Shipment
+    params:
+      order: {type: string}
+  cancel_shipment:
+    description: Cancel a shipment.
+    actor: [system]
+    target: Shipment
+transitions:
+  Shipment:
+    field: status
+    initial: requested
+    matrix:
+      requested: {cancel_shipment: cancelled}
+      cancelled: {cancel_shipment: {deny: The shipment is already cancelled.}}

@@ -15,9 +15,11 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
 
-from ..decl.models import Action, ActorRule, ByRole, Deny, Domain, Invariant, Target
+from ..decl.models import Action, ActorRule, Deny, Domain, Invariant
 from ..expr import Env, EvalError, evaluate, parse, paths_read
-from ..kernel import CATALOG
+from ..errors import fixed
+from ..kernel import service as kernel_service
+from . import refusals
 from .types import Actor, Command, Event, Grant, Outcome
 
 # lookup(oid) -> (object type, state) or None
@@ -83,7 +85,15 @@ def _pascal(name: str) -> str:
     return "".join(p[:1].upper() + p[1:] for p in name.split("_"))
 
 
-RESERVED_ID_PREFIXES = ("handoff:", "effect:")   # the outbox's resolution streams (ADR-0024, ADR-0028)
+RESERVED_ID_PREFIXES = ("handoff:", "effect:", "drift:", "reservation:")   # the outbox's resolution streams (ADR-0024, ADR-0028); drift and reservations (ADR-0062)
+UNKNOWN_ACTOR = fixed("Unknown actor.",
+                      "call with credentials the identity file lists (`whoami` shows who you are)")
+NO_TARGET = fixed("A target id is required.", "name the object to act on")
+
+
+def no_action(action: str) -> str:
+    return fixed(f"No action {action}.",
+                 "use an action the declaration lists under `actions` (`--help` lists them)")
 
 
 def _of_type(v: Any, t: str) -> bool:
@@ -93,6 +103,8 @@ def _of_type(v: Any, t: str) -> bool:
         return isinstance(v, int) and not isinstance(v, bool)
     if t == "number":
         return isinstance(v, (int, float)) and not isinstance(v, bool)
+    if t == "strings":
+        return isinstance(v, list) and all(isinstance(x, str) for x in v)
     return isinstance(v, str)
 
 
@@ -110,6 +122,11 @@ class Interpreter:
         self.d = domain
         self.clock = clock or (lambda: datetime.now(timezone.utc))
         self._parsed: dict[str, Any] = {}
+        # How a person takes a step an agent is refused, in this deployment (for the self domains,
+        # the human request): added to such refusals' fix. None: the fix says only to ask a person.
+        self.person_route: str | None = None
+        # Every object of a type, (id, state): set by the model, read by `referrers()` (ADR-0059).
+        self.scan: Callable[[str], list[tuple[str, dict[str, Any]]]] | None = None
 
     # -- helpers -------------------------------------------------------------------------
     def _expr(self, src: str):
@@ -117,9 +134,56 @@ class Interpreter:
             self._parsed[src] = parse(src)
         return self._parsed[src]
 
-    def _env(self, target: Any, actor: Actor | None, params: dict[str, Any], new: Any = None) -> Env:
-        return Env({"target": target, "actor": actor.as_env() if actor else None,
-                    "params": params, "new": new}, clock=self.clock)
+    def _env(self, target: Any, actor: Actor | None, params: dict[str, Any], new: Any = None,
+             principal: Actor | None = None) -> Env:
+        """`actor.principal` is whom the actor answers for (ADR-0041, Resolved 4): an agent's
+        principal, or the actor itself, so a rule can say "not the proposer, nor their agent"."""
+        env = None
+        if actor is not None:
+            env = actor.as_env()
+            who = principal if principal is not None and actor.kind == "agent" else actor
+            env["principal"] = {k: v for k, v in who.as_env().items() if k in ("id", "kind", "roles", "role")}
+        return Env({"target": target, "actor": env, "params": params, "new": new}, clock=self.clock,
+                   functions={"referrers": self._referrers(new if new is not None else target)})
+
+    def _referrers(self, subject: Any) -> Callable[[str], list[Any]]:
+        """`referrers('LINK')`: the objects whose LINK names `subject` (ADR-0059). They are read as
+        they are now; no isolation is promised, as for any linked object."""
+        def referrers(link: Any) -> list[Any]:
+            spec = self.d.links.get(link) if isinstance(link, str) else None
+            if spec is None:
+                raise EvalError(f"referrers(): no link {link!r}")
+            sid = subject.get("id") if isinstance(subject, Mapping) else None
+            if sid is None:
+                return []
+            if self.scan is None:
+                raise EvalError("referrers() needs the store's objects, and none were given")
+            lookup = getattr(subject, "_lookup", None) or (lambda oid: None)
+            return [ObjectView(self.d, spec.from_, st, lookup) for oid, st in self.scan(spec.from_)
+                    if st.get(link) == sid or (isinstance(st.get(link), list) and sid in st[link])]
+        return referrers
+
+    @staticmethod
+    def _permissions(cmd: Command) -> dict[str, Any] | None:
+        """The permissions in force when the command ran: the actor's roles, the principal's,
+        and the grant's scope. Toprope does not issue them (the Identity port does, ADR-0016), so
+        it records them with what they allowed; a changed role or a new grant shows as a
+        difference between events (ADR-0041, Resolved 5)."""
+        if cmd.actor is None:
+            return None
+        out: dict[str, Any] = {"roles": list(cmd.actor.roles)}
+        if cmd.on_behalf_of is not None:
+            out["principal_roles"] = list(cmd.on_behalf_of.roles)
+        if cmd.grant is not None:
+            g = cmd.grant
+            out["grant"] = {"id": g.id, "actions": sorted(g.actions),
+                            "targets": sorted(g.targets) if g.targets is not None else None,
+                            "expires_at": g.expires_at.isoformat() if g.expires_at else None}
+        return out
+
+    @staticmethod
+    def _principal(cmd: Command) -> Actor | None:
+        return cmd.on_behalf_of if cmd.actor.kind == "agent" else None
 
     def _rule_ok(self, rule: str | ActorRule, actor: Actor, view: Any, params: dict) -> bool:
         role = rule.role if isinstance(rule, ActorRule) else rule
@@ -139,21 +203,28 @@ class Interpreter:
         a = cmd.actor
         assert a is not None
         if action.requires == "human" and a.kind != "person":
-            return False, f"Only a person can {cmd.action}."
+            return False, refusals.by_person(cmd.action, self.person_route)
         if not any(self._rule_ok(r, a, view, cmd.params) for r in action.actor):
-            return False, f"{a.id} may not {cmd.action}."
+            return False, refusals.not_allowed(a.id, cmd.action, action.actor, a.kind, self.person_route)
         if a.kind == "agent":
             p, g = cmd.on_behalf_of, cmd.grant
             if p is None or g is None:
-                return False, "An agent needs a principal and a grant."
+                return False, fixed("An agent needs a principal and a grant.",
+                                    "give the agent the person it works for and a grant (an `agents` entry "
+                                    "of the identity file)")
             if p.kind != "person":
-                return False, "An agent acts only on behalf of a person."
+                return False, fixed("An agent acts only on behalf of a person.",
+                                    "make the agent's principal a person in the identity file")
             if cmd.action not in g.actions or (g.targets is not None and cmd.target not in g.targets):
-                return False, f"Grant {g.id} does not cover {cmd.action} on {cmd.target}."
+                return False, fixed(f"Grant {g.id} does not cover {cmd.action} on {cmd.target}.",
+                                    "ask the person the agent works for to widen the grant, or to take it "
+                                    "themselves" + (f": {self.person_route}" if self.person_route
+                                                                         else ""))
             if g.expires_at is not None and (cmd.at or self.clock()) >= g.expires_at:
-                return False, f"Grant {g.id} has expired."
+                return False, fixed(f"Grant {g.id} has expired.",
+                                    "ask the person the agent works for to renew the grant in the identity file")
             if not any(self._rule_ok(r, p, view, cmd.params) for r in action.actor):
-                return False, f"Principal {p.id} may not {cmd.action}."
+                return False, refusals.principal_not_allowed(p.id, cmd.action, action.actor, self.person_route)
         return True, ""
 
     def cell(self, obj_type: str, state: str, action: str, actors: list[Actor]) -> str | Deny:
@@ -164,54 +235,42 @@ class Interpreter:
         only if all of them allow the same target state; otherwise the most restrictive outcome
         wins: deny, then n/a, then undecided (ADR-0021). The result never depends on role order.
         """
-        tr = self.d.transitions[obj_type]
-        c = tr.matrix.get(state, {}).get(action, "undecided")
-        if isinstance(c, Target):
-            return c.to
-        if not isinstance(c, ByRole):
-            return c
-        outcomes: list[str | Deny] = []
-        for actor in actors:
-            listed = [r for r in actor.roles if r in c.by_role]
-            outcomes += [c.by_role[r] for r in listed] or ["n/a"]
-        denies = [o for o in outcomes if isinstance(o, Deny)]
-        if denies:
-            return denies[0]
-        for special in ("n/a", "undecided"):
-            if special in outcomes:
-                return special
-        targets = set(outcomes)
-        return targets.pop() if len(targets) == 1 else Deny(deny="Roles disagree on this transition.")
+        return refusals.resolve(self.d, obj_type, state, action, [a.roles for a in actors])
 
     # -- the decision ----------------------------------------------------------------------
     def decide(self, cmd: Command, state: dict[str, Any] | None, lookup: Lookup) -> Decision:
         d, at = self.d, cmd.at or self.clock()
         if cmd.actor is None:
-            return Decision(Outcome("rejected", "unauthenticated", "Unknown actor."), (), ())
+            return Decision(Outcome("rejected", "unauthenticated", UNKNOWN_ACTOR), (), ())
         action = d.actions.get(cmd.action)
         if action is None:
-            return Decision(Outcome("rejected", "unknown-action", f"No action {cmd.action}."), (), ())
+            return Decision(Outcome("rejected", "unknown-action", no_action(cmd.action)), (), ())
         obj = action.object_type
         creating = action.creates is not None
         bad = self.invalid_params(action, cmd.params)                       # ADR-0021: input check
         if cmd.target is not None and cmd.target.startswith(RESERVED_ID_PREFIXES):
-            bad = f"Object ids may not start with {' or '.join(RESERVED_ID_PREFIXES)} (outbox records)."
+            bad = fixed(f"Object ids may not start with {' or '.join(RESERVED_ID_PREFIXES)} (outbox records).",
+                        "choose an id without that prefix")
         if cmd.target is None or bad:
-            why = "A target id is required." if cmd.target is None else bad
+            why = NO_TARGET if cmd.target is None else bad
             return Decision(Outcome("rejected", "invalid-command", why), (), ())
         if (creating and state is not None) or (not creating and state is None):
             # Existence is only revealed to actors whose role could act at all (ADR-0021).
             roles = {r.role if isinstance(r, ActorRule) else r for r in action.actor}
             principal = cmd.on_behalf_of if cmd.actor.kind == "agent" else None
             if not roles & set(cmd.actor.roles) or (principal is not None and not roles & set(principal.roles)):
-                return self._attempt(cmd, obj, "actor", f"{cmd.actor.id} may not {cmd.action}.", state)
-            code, why = ("exists", f"{cmd.target} already exists.") if creating else ("not-found", f"No {obj} {cmd.target}.")
+                return self._attempt(cmd, obj, "actor", refusals.not_allowed(
+                    cmd.actor.id, cmd.action, action.actor, cmd.actor.kind, self.person_route), state)
+            code, why = (("exists", fixed(f"{cmd.target} already exists.", "choose a new id, or act on the "
+                                          "existing object with an action that does not create one")) if creating
+                         else ("not-found", fixed(f"No {obj} {cmd.target}.", f"check the id, or create the {obj} "
+                                                  "first")))
             return Decision(Outcome("rejected", code, why), (), ())
 
         meta = dict(at=at, actor=cmd.actor.ref(), domain_version=d.version,
                     on_behalf_of=cmd.on_behalf_of.ref() if cmd.on_behalf_of else None,
                     grant=cmd.grant.id if cmd.grant else None, thread_id=cmd.thread_id, run_id=cmd.run_id,
-                    causation=cmd.causation)
+                    causation=cmd.causation, permissions=self._permissions(cmd))
         stream = cmd.target or ""
 
         def deny(code: str, reason: str) -> Decision:
@@ -229,24 +288,39 @@ class Interpreter:
             next_state = tr.initial if tr else None
         elif tr is not None:                                                                # step 5
             who = [cmd.actor] + ([cmd.on_behalf_of] if cmd.actor.kind == "agent" and cmd.on_behalf_of else [])
-            c = self.cell(obj, current.get(tr.field), cmd.action, who)
+            frm_ = current.get(tr.field)
+            c = self.cell(obj, frm_, cmd.action, who)
+            held = [a.roles for a in who]
             if c == "n/a":
-                return deny("not-applicable", f"Not applicable when {current.get(tr.field)}.")
+                return deny("not-applicable", refusals.not_applicable(d, obj, frm_, cmd.action, held))
             if c == "undecided":
-                return deny("undecided", "Undecided.")
+                return deny("undecided", refusals.undecided(obj, frm_, cmd.action))
             if isinstance(c, Deny):
-                return deny("matrix", c.deny)
+                return deny("matrix", refusals.matrix_denied(d, obj, frm_, cmd.action, c.deny, held))
             next_state = c
         else:
             next_state = None
 
+        from ..decl.rules import covering, meets  # step 5b (ADR-0048)
+        frm = None if creating or tr is None else current.get(tr.field)
+        principal = cmd.on_behalf_of if cmd.actor.kind == "agent" else None
+        def rule_check(src: str) -> bool:                                                    # fail closed
+            try:
+                return evaluate(self._expr(src), self._env(view, cmd.actor, cmd.params, principal=principal)) is True
+            except EvalError:
+                return False
+        for rid, rule in covering(d, cmd.action, frm):
+            if not meets(rule, cmd.actor.kind, cmd.actor.roles, principal.roles if principal else None, rule_check):
+                return deny(rid, refusals.rule_unmet(rule.reason, rule.requires, cmd.actor.kind, self.person_route))
+
         for pre in action.preconditions:                                                    # step 6
             try:
-                passed = evaluate(self._expr(pre.check), self._env(view, cmd.actor, cmd.params)) is True
+                passed = evaluate(self._expr(pre.check), self._env(view, cmd.actor, cmd.params, principal=self._principal(cmd))) is True
             except EvalError as e:
-                return deny(pre.id, f"{pre.reason} (could not evaluate: {e})")
+                return deny(pre.id, fixed(f"{pre.reason} (could not evaluate: {e})",
+                                          "give the params the check reads, or fix the check in the declaration"))
             if not passed:
-                return deny(pre.id, pre.reason)
+                return deny(pre.id, refusals.precondition(pre.reason, pre.check, d))
 
         new = copy.deepcopy(current)                                                        # step 9
         changes: dict[str, Any] = {}
@@ -265,17 +339,21 @@ class Interpreter:
             if eff.create is not None:
                 # Creating another object from an effect is not supported yet: fail closed.
                 return Decision(Outcome("rejected", "unsupported-effect",
-                                        f"create effects are not supported ({eff.create})", state), (), ())
+                                        fixed(f"create effects are not supported ({eff.create})",
+                                              "create the object with its own create action instead"), state), (), ())
             for key, value in (eff.set or {}).items():
                 if key.startswith("new.") and not creating:
                     return Decision(Outcome("rejected", "unsupported-effect",
-                                            f"{key}: `new.` is only valid in a create action", state), (), ())
+                                            fixed(f"{key}: `new.` is only valid in a create action",
+                                                  "set `target.` fields in this action"), state), (), ())
                 attr = key.split(".", 1)[1] if key.startswith(("target.", "new.")) else key
                 if isinstance(value, str):
                     try:
-                        value = evaluate(self._expr(value), self._env(view, cmd.actor, cmd.params))
+                        value = evaluate(self._expr(value), self._env(view, cmd.actor, cmd.params, principal=self._principal(cmd)))
                     except EvalError as e:
-                        return Decision(Outcome("rejected", "effect-error", f"{key}: {e}", state), (), ())
+                        return Decision(Outcome("rejected", "effect-error", fixed(
+                            f"{key}: {e}", "give the params the effect reads, or fix its expression in the "
+                            "declaration"), state), (), ())
                 if isinstance(value, datetime):
                     value = value.isoformat()
                 new[attr] = changes[attr] = value
@@ -283,7 +361,8 @@ class Interpreter:
         for inv in self.violated_invariants(obj, new, lookup, cmd.actor, cmd.params):        # step 10
             ev = Event("InvariantGuardTriggered", stream, obj, kind="attempt",
                        payload={"action": cmd.action, "invariant": inv.id, "reason": inv.reason}, **meta)
-            return Decision(Outcome("rejected", "invariant-guard", inv.reason, state), (), (ev,))
+            return Decision(Outcome("rejected", "invariant-guard", refusals.invariant(inv.reason, inv.check, d), state),
+                            (), (ev,))
 
         etype = action.event or (f"{obj}Created" if creating else f"{obj}{_pascal(cmd.action)}")
         # Events own deep copies, so no caller can mutate history (replay parity).
@@ -291,7 +370,9 @@ class Interpreter:
             {"changes": changes, "params": cmd.params, "action": cmd.action, "created": creating}), **meta)]
         if action.records_decision:
             events.append(Event("DecisionRecorded", stream, obj, kind="decision", payload=copy.deepcopy(
-                {"action": cmd.action, "params": cmd.params, "inputs": current}), **meta))
+                {"action": cmd.action, "params": cmd.params, "inputs": current,
+                 **({"rationale": cmd.params["rationale"]} if cmd.params.get("rationale") else {})}),
+                **meta))
         events += self._handoffs(cmd, obj, new, lookup, meta)                              # step 12
         events += self._calls(cmd, action, obj, new, lookup, meta)
         return Decision(Outcome("ok", state=copy.deepcopy(new)), tuple(events), ())
@@ -308,11 +389,13 @@ class Interpreter:
                 continue
             payload: dict[str, Any] = {"service": eff.call, "reply": eff.reply, "index": k, "inputs": {}, "error": None}
             try:
-                env = self._env(view, cmd.actor, cmd.params)
+                env = self._env(view, cmd.actor, cmd.params, principal=self._principal(cmd))
                 payload["inputs"] = {i: evaluate(self._expr(src), env) for i, src in eff.with_.items()}
-                svc = CATALOG.get(eff.call)
+                svc = kernel_service(eff.call)
                 for i, v in payload["inputs"].items():
                     want = svc.inputs.get(i) if svc else None
+                    if v is None and svc and i in svc.optional:
+                        continue
                     if want and not _of_type(v, want):
                         raise EvalError(f"input '{i}' must be a {want}, got {v!r}")
             except EvalError as e:
@@ -335,7 +418,7 @@ class Interpreter:
             payload: dict[str, Any] = {"handoff": name, "to": h.to.model_dump(), "origin": origin,
                                        "target": None, "params": {}, "error": None}
             try:
-                env = self._env(view, cmd.actor, cmd.params)
+                env = self._env(view, cmd.actor, cmd.params, principal=self._principal(cmd))
                 target = evaluate(self._expr(h.target), env)
                 if not isinstance(target, str) or not target:
                     raise EvalError(f"target must be a non-empty string, got {target!r}")
@@ -348,13 +431,15 @@ class Interpreter:
         return out
 
     def violated_invariants(self, obj_type: str, state: Mapping[str, Any], lookup: Lookup,
-                            actor: Actor | None = None, params: dict[str, Any] | None = None) -> list[Invariant]:
-        """The aggregate invariants on `obj_type` that `state` breaks, in declaration order. An
-        invariant that cannot be evaluated counts as broken (fail closed)."""
+                            actor: Actor | None = None, params: dict[str, Any] | None = None,
+                            scope: str = "aggregate") -> list[Invariant]:
+        """The invariants of `scope` on `obj_type` that `state` breaks, in declaration order. An
+        invariant that cannot be evaluated counts as broken (fail closed). The gate guards only the
+        aggregate ones; the harness and TLC check the cross ones (ADR-0060 §1)."""
         view = ObjectView(self.d, obj_type, state, lookup)
         out = []
         for inv in self.d.invariants:
-            if inv.on != obj_type or inv.scope != "aggregate":
+            if inv.on != obj_type or inv.scope != scope:
                 continue
             try:
                 holds = evaluate(self._expr(inv.check), self._env(view, actor, params or {})) is True
@@ -370,6 +455,7 @@ class Interpreter:
                    actor=a.ref() if a else None, domain_version=self.d.version,
                    on_behalf_of=cmd.on_behalf_of.ref() if cmd.on_behalf_of else None,
                    grant=cmd.grant.id if cmd.grant else None, thread_id=cmd.thread_id, run_id=cmd.run_id,
+                   permissions=self._permissions(cmd),
                    payload=copy.deepcopy({"action": cmd.action, "code": code, "reason": reason, "params": cmd.params}))
         return Decision(Outcome("denied", code, reason, copy.deepcopy(state)), (), (ev,))
 
@@ -379,25 +465,27 @@ class Interpreter:
         py = {"string": str, "integer": int, "number": (int, float), "boolean": bool, "datetime": str}
         for name in params:
             if name not in action.params:
-                return f"Unknown param '{name}'."
+                return fixed(f"Unknown param '{name}'.",
+                             f"leave it out; the action takes {sorted(action.params) or 'no params'}")
         for name, spec in action.params.items():
             if name not in params or params[name] is None:
                 if not spec.optional:
-                    return f"Missing param '{name}'."
+                    return fixed(f"Missing param '{name}'.", f"give the param '{name}' a value")
                 continue
             vals = params[name] if spec.many else [params[name]]
             if spec.many and not isinstance(params[name], list):
-                return f"Param '{name}' must be a list."
+                return fixed(f"Param '{name}' must be a list.", "give a list, even of one value")
             for v in vals:
                 if (why := _unstorable(v)) is not None:
-                    return f"Param '{name}' {why}."
+                    return fixed(f"Param '{name}' {why}.", "give a value that can be stored")
                 if spec.enum is not None and v not in spec.enum:
-                    return f"Param '{name}' must be one of {spec.enum}."
+                    return fixed(f"Param '{name}' must be one of {spec.enum}.", "give one of those values")
                 if spec.type is not None and (not isinstance(v, py[spec.type]) or
                                               (spec.type in ("integer", "number") and isinstance(v, bool))):
-                    return f"Param '{name}' must be a {spec.type}."
+                    return fixed(f"Param '{name}' must be a {spec.type}.", f"give a value of type {spec.type}")
                 if spec.ref is not None and not isinstance(v, str):
-                    return f"Param '{name}' must be an id of {spec.ref}."
+                    return fixed(f"Param '{name}' must be an id of {spec.ref}.",
+                                 f"give the id of a {spec.ref}, as text")
         return None
 
     def allowed_actions(self, obj_type: str, state: dict[str, Any], actor: Actor, lookup: Lookup,
@@ -420,12 +508,24 @@ class Interpreter:
                 c = self.cell(obj_type, state.get(tr.field), name, who)
                 if not isinstance(c, str) or c in ("n/a", "undecided"):
                     continue
+            from ..decl.rules import covering, meets
+
+            def rule_check(src: str) -> bool:      # a check that reads params is decided on submit
+                if any(p.root == "params" for p in paths_read(self._expr(src))):
+                    return True
+                try:
+                    return evaluate(self._expr(src), self._env(view, actor, {}, principal=on_behalf_of)) is True
+                except EvalError:
+                    return False
+            if not all(meets(r, actor.kind, actor.roles, on_behalf_of.roles if on_behalf_of else None, rule_check)
+                       for _, r in covering(self.d, name, state.get(tr.field) if tr else None)):
+                continue
             ok = True
             for pre in a.preconditions:
                 if any(p.root == "params" for p in paths_read(self._expr(pre.check))):
                     continue
                 try:
-                    ok = evaluate(self._expr(pre.check), self._env(view, actor, {})) is True
+                    ok = evaluate(self._expr(pre.check), self._env(view, actor, {}, principal=on_behalf_of)) is True
                 except EvalError:
                     ok = False
                 if not ok:

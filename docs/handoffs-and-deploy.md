@@ -49,11 +49,14 @@ In code:
   taken by `system`.
 
 ## Local deploy
+Delivery's actions, taken with `toprope-run` ([`workflow.md`](workflow.md)), call the kernel's
+`preview` and `deploy` services; `toprope-commits deployed` reads the environment:
+
 ```bash
-uv run toprope-deploy --env .toprope/envs/local --commits .toprope/commits preview example 2-cd34…
-uv run toprope-deploy --env .toprope/envs/local --commits .toprope/commits deploy example 2-cd34… --approver ana
-uv run toprope-deploy --env .toprope/envs/local status
-uv run toprope-server $(uv run toprope-deploy --env .toprope/envs/local server-args) --identity static:tokens.yaml
+$R --member delivery preview example:2-cd34…:local
+$R --member delivery deploy example:2-cd34…:local          # only a person
+uv run toprope-commits deployed --env .toprope/env        # what runs, its history, and server_args
+uv run toprope-server <server_args> --identity static:tokens.yaml
 ```
 
 An environment moves only to a **commit** (ADR-0029); there is no build-only path. `deploy`
@@ -61,12 +64,25 @@ enforces the **fixed floor** (ADR-0022, ADR-0029), which no declaration can weak
 - the commit is approved and is what `main` points to (not superseded), and is not the deployed
   commit or one of its ancestors (not a downgrade; rollback comes in M2). ADR-0033. The move
   happens under a per-environment lock
+- the commit holds no element with `status: proposed` (ADR-0041): approval already refuses
+  them, and this catches a commit approved before it did
 - the build is untainted: the same declaration, and the same toolchain that ran the harness
 - the harness passed
 - a person approves
 - no object in the environment would be stranded (migration plans come in M0b)
 
 Refusals are logged in `deployments.jsonl` next to the deploys.
+
+### Probes: the deployed commit in use
+After a deploy, the kernel's `probe` service (`domain`, `commit`) checks the commit where it
+runs, and records the result on the commit as the `probes` check:
+- the environment runs this commit's build, and the floor's taint checks still hold (the same
+  declaration, the same toolchain);
+- the deployed declaration's scenarios pass at the execution level;
+- every object in the deployed store, as real use left it, meets every invariant (`in_use`).
+
+A person verifies a deployment only after its probes passed: a verification acts on what the
+probes found, not on a checkbox. A new deploy clears the earlier result.
 
 ## Limits (ADR-0024)
 - Delivery is in-process only: `toprope-server` does not send handoffs yet (M0b).

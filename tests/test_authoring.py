@@ -1,17 +1,13 @@
 import asyncio
 import json
-import os
-import subprocess
 from pathlib import Path
 
 import pytest
 import yaml
-from mcp import Client, types
-from mcp.shared.exceptions import MCPError
+from mcp import Client
 
 from test_decl import schema_doc_domain
-from toprope.authoring import AuthoringError, Workspace
-from toprope.authoring.mcp import build_authoring_server
+from toprope.workspace import AuthoringError, Workspace
 from toprope.sources import SourceSpec, read, redact
 
 FAKE_GH = "ghp_" + "a" * 36
@@ -110,6 +106,31 @@ def test_sources_outside_the_workspace_and_symlinks_are_refused(tmp_path, ws):
     assert not any("link.md" in c.ref for c in read(SourceSpec("docs", "records", "docs"), ws.root))
 
 
+def test_a_source_that_points_at_removed_files_is_stale(tmp_path):
+    # The mistake #91 fixed: the switch-over removed files the Authoring workspace still read.
+    cfg = {"domain": "d.domain.yaml", "sources": [
+        {"id": "system", "kind": "repository", "path": "src", "globs": ["kernel/**", "authoring/**"]},
+        {"id": "records", "kind": "records", "path": "docs", "globs": ["workflow.md", "authoring.md"]},
+        {"id": "gone", "kind": "records", "path": "notes"},
+        {"id": "link", "kind": "records", "url": "https://example.com/policy"},
+    ]}
+    (tmp_path / "toprope.workspace.yaml").write_text(yaml.safe_dump(cfg))
+    (tmp_path / "src" / "kernel").mkdir(parents=True)
+    (tmp_path / "src" / "kernel" / "services.py").write_text("x = 1\n")
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "workflow.md").write_text("# Workflow\n")
+    assert Workspace(tmp_path).stale_sources() == [
+        "source system: src/authoring/** matches no file",
+        "source records: docs/authoring.md matches no file",
+        "source gone: notes does not exist",
+    ]
+
+
+@pytest.mark.parametrize("workspace", ["toprope.authoring.workspace.yaml", "toprope.delivery.workspace.yaml"])
+def test_the_self_domain_workspaces_point_at_files_that_exist(workspace):
+    assert Workspace(Path(__file__).resolve().parent.parent / workspace).stale_sources() == []
+
+
 def test_usage_log_records_what_was_served(ws):
     ws.read_source("docs", limit=2)
     ws.search_sources("Engineers")
@@ -132,6 +153,21 @@ def test_propose_cites_a_real_chunk_and_is_always_proposed(ws):
         ws.propose("objects.Ghost", {}, "docs:docs/process.md#L99-L100")
     with pytest.raises(AuthoringError, match="unknown source"):
         ws.propose("objects.Ghost", {}, "nowhere:x#L1")
+
+
+def test_a_change_inside_a_confirmed_element_proposes_the_element_again(ws):
+    """Otherwise an agent could rewrite a confirmed action's effects while it reads `confirmed`."""
+    ws.propose("roles", ["approver"], "docs:docs/process.md#L4-L6")
+    ws.propose("objects.Experiment", {"description": "A test.", "properties": {"ok": {"type": "boolean"}}},
+               "docs:docs/process.md#L4-L6")
+    ws.propose("actions.approve", {"description": "Approve.", "actor": ["approver"], "target": "Experiment",
+                                   "effects": [{"set": {"target.ok": True}}]}, "docs:docs/process.md#L4-L6")
+    ws.confirm(["actions.approve"], via="terminal", who="ana")
+    assert ws.draft()["actions"]["approve"]["status"] == "confirmed"
+    ws.propose("actions.approve.effects", [{"set": {"target.ok": False}}], "docs:docs/process.md#L7-L8")
+    el = ws.draft()["actions"]["approve"]
+    assert el["effects"] == [{"set": {"target.ok": False}}]
+    assert el["status"] == "proposed" and el["source"]["ref"] == "docs:docs/process.md#L7-L8"
 
 
 def test_propose_keeps_the_draft_parseable_and_returns_issues(ws):
@@ -173,7 +209,7 @@ def test_questions_come_in_stage_bundles_starting_with_purpose(ws):
     rows = ws.questions(limit=50, stage="transitions")["questions"]
     row = next(q for q in rows if q["kind"] == "row")
     assert row["decides"] == ["transitions.Experiment.matrix.ended.launch_experiment"]
-    assert "Once a Experiment is ended" in row["text"]
+    assert "Once an Experiment is ended" in row["text"]
 
 
 def test_attempts_raise_priority_and_drive_the_stop_rule(ws):
@@ -227,22 +263,11 @@ def test_only_a_human_channel_confirms(ws):
     with pytest.raises(AuthoringError, match="only a person"):
         ws.confirm(["objects.Readout"], via="agent")
     with pytest.raises(AuthoringError, match="not a drafted element"):
-        ws.confirm(["roles"], via="cli")
-    ws.confirm(["objects.Readout"], via="cli", who="owner")
+        ws.confirm(["roles"], via="terminal")
+    ws.confirm(["objects.Readout"], via="terminal", who="owner")
     assert ws.draft()["objects"]["Readout"]["status"] == "confirmed"
     log = [json.loads(line) for line in ws.log_path.read_text().splitlines()]
-    assert log[-1] == {**log[-1], "kind": "confirm", "paths": ["objects.Readout"], "via": "cli"}
-
-
-def test_cli_confirm_needs_the_owners_terminal(ws):
-    _seed_example(ws)
-    ws.propose("objects.Readout", {"description": "Result."}, "docs:docs/process.md#L7-L8")
-    base = ["uv", "run", "--quiet", "toprope-author", "confirm", "objects.Readout", "--workspace", str(ws.root)]
-    r = subprocess.run(base, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60)
-    assert r.returncode != 0 and "terminal" in r.stderr
-    assert ws.draft()["objects"]["Readout"]["status"] == "proposed"
-    r = subprocess.run(base + ["--yes"], capture_output=True, text=True, timeout=60)
-    assert r.returncode == 0 and ws.draft()["objects"]["Readout"]["status"] == "confirmed"
+    assert log[-1] == {**log[-1], "kind": "confirm", "paths": ["objects.Readout"], "via": "terminal"}
 
 
 def test_check_runs_the_harness_on_the_draft(ws):
@@ -257,52 +282,57 @@ def _p(res):
     return sc.get("result", sc) if isinstance(sc, dict) and set(sc) == {"result"} else sc
 
 
-def test_authoring_mcp_flow_and_confirmation_by_elicitation(ws):
+def test_an_agent_drafts_through_the_generated_server_and_only_a_person_confirms(ws):
+    """The authoring tools an agent uses are generated from the Authoring declaration (ADR-0037):
+    it searches the sources (local-only ones are never served) and proposes elements with
+    provenance; confirming is an action only a person takes."""
+    from toprope.adapters.mcp import build_server
+    from toprope.compose import assemble, load_composition
+    from toprope.identity import Caller, StaticIdentity
+    from toprope.kernel.services import LocalKernel
+    from toprope.semantics import Actor, Grant
+    from toprope.store import MemoryEventStore
     _seed_example(ws)
-    ws.propose("objects.Readout", {"description": "Result."}, "docs:docs/process.md#L7-L8")
-    asked = []
-
-    async def owner_accepts(ctx, params):
-        asked.append(params.message)
-        return types.ElicitResult(action="accept", content={"confirm": True})
-
-    async def owner_declines(ctx, params):
-        return types.ElicitResult(action="decline")
+    owner = Actor("owen", "person", ("owner",))
+    ids = StaticIdentity({"t-owen": Caller(owner), "t-bot": Caller(
+        Actor("bot", "agent", ("owner",)), owner,
+        Grant("drafting", frozenset({"search", "propose_element", "confirm_all_proposed"}), None))})
+    c = load_composition(Path(__file__).resolve().parents[1] / "domains/toprope-self.composition.yaml")
+    a = assemble(c, {n: MemoryEventStore() for n in c.domains}, ids,
+                 services=LocalKernel(ws.root, workspace=ws))["authoring"]
+    decl = str(ws.domain_path.relative_to(ws.root))
+    for action, oid, params in (("open_draft", "d", {"domain_id": "example", "declaration": decl, "branch": "work"}),
+                                ("add_source", "S-docs", {"kind": "records", "path": "docs"})):
+        assert a.submit("t-owen", action, oid, params, action).ok
+    who = type("As", (), {"token": "t-bot", "__call__": lambda self: self.token})()
+    seen = {}
 
     async def go():
-        server = build_authoring_server(ws)
-        async with Client(server) as c:
-            srcs = {s["id"]: s for s in _p(await c.call_tool("list_sources", {}))}
-            assert srcs["sessions"]["local_only"]
-            r = await c.call_tool("read_source", {"source_id": "sessions"})
-            assert r.is_error and "local-only" in r.content[0].text
-            chunk = _p(await c.call_tool("read_source", {"source_id": "docs", "limit": 1}))["chunks"][0]
-            out = _p(await c.call_tool("propose", {"path": "links.readout_of", "value": {
-                "from": "Readout", "to": "Experiment", "cardinality": "many-to-one"}, "source_ref": chunk["ref"]}))
-            assert out["status"] == "proposed"
-            q = _p(await c.call_tool("questions", {"limit": 3}))
-            assert q["questions"][0]["kind"] == "purpose"
-            with pytest.raises(MCPError, match="elicitation"):              # the client cannot ask the owner
-                await c.call_tool("confirm", {"paths": ["objects.Readout"]})
-            tools = {t.name: t for t in (await c.list_tools()).tools}
-            assert "toprope-author confirm" in tools["confirm"].description
-        async with Client(server, elicitation_callback=owner_declines) as c:
-            assert _p(await c.call_tool("confirm", {"paths": ["objects.Readout"]}))["confirmed"] == []
-        assert ws.draft()["objects"]["Readout"]["status"] == "proposed"
-        async with Client(server, elicitation_callback=owner_accepts) as c:
-            assert _p(await c.call_tool("confirm", {"paths": ["objects.Readout"]}))["confirmed"] == ["objects.Readout"]
+        async with Client(build_server(a, who)) as cl:
+            def out(r):
+                sc = r.structured_content
+                return sc.get("result", sc) if isinstance(sc, dict) and set(sc) == {"result"} else sc
+            found = out(await cl.call_tool("search", {"target_id": "d", "query": "approve",
+                                                      "idempotency_key": "s1"}))
+            assert found["status"] == "ok"
+            refs = [e for e in a.history("d") if e.type == "DraftRecordSearch"][-1].payload["params"]["refs"]
+            assert refs and not any(r.startswith("sessions:") for r in refs)          # local-only: never served
+            ref = seen["ref"] = next(r for r in refs if r.startswith("docs:"))
+            value = json.dumps({"description": "Result."})
+            raw = await cl.call_tool("propose_element", {"new_id": "E-1", "path": "objects.Readout",
+                                                           "origin": "S-docs", "cites": ref, "value": value,
+                                                           "idempotency_key": "p1"})
+            r = out(raw)
+            assert r and r["status"] == "ok", raw
+            denied = out(await cl.call_tool("confirm_all_proposed", {"target_id": "d", "idempotency_key": "c1"}))
+            assert denied["status"] == "denied" and "Only a person" in denied["reason"]
     asyncio.run(go())
-    assert "objects.Readout" in asked[0]
+    assert ws.draft()["objects"]["Readout"]["status"] == "proposed"
+    assert ws.draft()["objects"]["Readout"]["source"]["ref"] == seen["ref"]
+    assert a.submit("t-owen", "confirm_all_proposed", "d", {}, "c2").ok
     assert ws.draft()["objects"]["Readout"]["status"] == "confirmed"
-    assert json.loads(ws.log_path.read_text().splitlines()[-1])["via"] == "elicitation"
-
-
-def test_cli_init_writes_a_starter_workspace(tmp_path):
-    r = subprocess.run(["uv", "run", "--quiet", "toprope-author", "init", str(tmp_path)],
-                       capture_output=True, text=True, timeout=60, env={**os.environ})
-    assert r.returncode == 0
-    Workspace(tmp_path)   # parses
-    assert "local_only" in Path(tmp_path / "toprope.workspace.yaml").read_text()
+    entry = json.loads(ws.log_path.read_text().splitlines()[-1])
+    assert entry["via"] == "kernel" and entry["who"] == "owen" and "objects.Readout" in entry["paths"]
 
 
 def test_bad_values_and_config_are_authoring_errors(ws):
@@ -312,3 +342,170 @@ def test_bad_values_and_config_are_authoring_errors(ws):
     (ws.root / "toprope.workspace.yaml").write_text(yaml.safe_dump({**CONFIG, "event_store": "mongo:x"}))
     with pytest.raises(AuthoringError, match="event_store"):
         Workspace(ws.root).questions()
+
+
+def test_a_workspace_may_be_named_by_its_file(tmp_path):
+    """Several domains' workspaces can share one directory (the self domains share the repo)."""
+    from toprope.workspace import Workspace
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "a.md").write_text("# A\nrules\n")
+    for name in ("one", "two"):
+        (tmp_path / f"toprope.{name}.workspace.yaml").write_text(yaml.safe_dump({
+            "domain": f"domains/{name}.domain.yaml", "interview_log": f"interview/{name}/log.jsonl",
+            "sources": [{"id": "docs", "kind": "records", "path": "docs"}]}))
+    one, two = Workspace(tmp_path / "toprope.one.workspace.yaml"), Workspace(tmp_path / "toprope.two.workspace.yaml")
+    assert one.root == two.root == tmp_path.resolve()
+    assert one.domain_path.name == "one.domain.yaml" and two.log_path.parts[-2] == "two"
+    assert one.chunks("docs")
+
+
+def test_a_terminal_confirmation_records_the_git_identity(tmp_path):
+    """Who confirmed comes from the terminal's git identity, without anyone typing it."""
+    import json
+    import subprocess
+    from toprope.workspace import Workspace
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    subprocess.run(["git", "-C", str(tmp_path), "config", "user.name", "Ana Owner"], check=True)
+    subprocess.run(["git", "-C", str(tmp_path), "config", "user.email", "ana@example.org"], check=True)
+    (tmp_path / "toprope.workspace.yaml").write_text(yaml.safe_dump(
+        {"domain": "d.domain.yaml", "sources": [{"id": "docs", "kind": "records", "path": "docs"}]}))
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "a.md").write_text("# A\nrules\n")
+    (tmp_path / "d.domain.yaml").write_text(yaml.safe_dump(schema_doc_domain(), sort_keys=False))
+    ws = Workspace(tmp_path)
+    ws.propose("actions.approve_experiment", ws.draft()["actions"]["approve_experiment"], "docs:docs/a.md#L1-L2")
+    ws.confirm(["actions.approve_experiment"], via="terminal")
+    entry = json.loads(ws.log_path.read_text().splitlines()[-1])
+    assert entry["who"] == "Ana Owner <ana@example.org>"
+    ws.confirm(["actions.approve_experiment"], via="terminal", who="eli")              # an explicit name wins
+    assert json.loads(ws.log_path.read_text().splitlines()[-1])["who"] == "eli"
+
+
+
+def test_the_terminal_is_named_as_the_identity_file_names_it(tmp_path):
+    """#85: `Workspace.identity` used git's `user.name`, the git identity adapter the file's name,
+    so one person had two names in the logs. The file's name wins when it lists the email."""
+    import subprocess
+    from toprope.workspace import Workspace
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    subprocess.run(["git", "-C", str(tmp_path), "config", "user.name", "ana-laptop"], check=True)
+    subprocess.run(["git", "-C", str(tmp_path), "config", "user.email", "ana@example.org"], check=True)
+    (tmp_path / "toprope.workspace.yaml").write_text(yaml.safe_dump({"domain": "d.domain.yaml", "sources": []}))
+    ws = Workspace(tmp_path)
+    assert ws.identity() == "ana-laptop <ana@example.org>"                  # no identity file: git's name
+    (tmp_path / "toprope.identity.yaml").write_text(yaml.safe_dump(
+        {"people": {"ana@example.org": {"name": "Ana Kim", "roles": ["owner"]}}}))
+    assert ws.identity() == "Ana Kim <ana@example.org>"                     # the file's name, as GitIdentity
+
+
+def test_the_removed_channels_are_refused(ws):
+    """#89: the CLI confirm and the MCP elicitation are gone; a person confirms at the terminal
+    or through a declared action."""
+    _seed_example(ws)
+    ws.propose("objects.Readout", {"description": "Result."}, "docs:docs/process.md#L7-L8")
+    for old in ("cli", "elicitation"):
+        with pytest.raises(AuthoringError, match="only a person"):
+            ws.confirm(["objects.Readout"], via=old, who="owner")
+
+
+def test_the_git_identity_reads_git_once_per_command(tmp_path, monkeypatch):
+    """#85: a command resolved its caller twice and read `git config` each time."""
+    import toprope.identity.git as g
+    calls = []
+    monkeypatch.setattr(g, "git_email", lambda root: calls.append(root) or "ana@example.org")
+    (tmp_path / "ids.yaml").write_text(yaml.safe_dump({"people": {"ana@example.org": {"roles": ["owner"]}}}))
+    ident = g.GitIdentity(tmp_path / "ids.yaml", tmp_path, once=True)
+    assert ident.resolve() is not None and ident.resolve() is not None
+    ident.explain()
+    assert len(calls) == 1
+    live = g.GitIdentity(tmp_path / "ids.yaml", tmp_path)                 # a long-lived process: each time
+    live.resolve(), live.resolve()
+    assert len(calls) == 3
+    from toprope.adapters.cli import _identity
+    monkeypatch.chdir(tmp_path)
+    assert _identity("git:ids.yaml").once is True                          # toprope-run: one command
+
+def test_a_handoff_is_an_element_to_confirm(tmp_path):
+    """A handoff is a decision about what crosses into another domain: drafted, then confirmed."""
+    from toprope.workspace import Workspace
+    (tmp_path / "toprope.workspace.yaml").write_text(yaml.safe_dump(
+        {"domain": "d.domain.yaml", "sources": [{"id": "docs", "kind": "records", "path": "docs"}]}))
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "a.md").write_text("# A\nhand approved experiments to delivery\n")
+    (tmp_path / "d.domain.yaml").write_text(yaml.safe_dump(schema_doc_domain(), sort_keys=False))
+    ws = Workspace(tmp_path)
+    ws.propose("handoffs.deliver", {"when": {"action": "approve_experiment"},
+                                    "to": {"domain": "delivery", "interface": "1.x", "action": "request_delivery"},
+                                    "params": {}, "target": "target.id"}, "docs:docs/a.md#L1-L2")
+    assert "handoffs.deliver" in ws._proposed(ws.draft())
+    ws.confirm(["handoffs.deliver"], via="terminal", who="ana")
+    assert ws.draft()["handoffs"]["deliver"]["status"] == "confirmed"
+
+
+def test_the_kernel_confirms_every_proposed_element_at_once(tmp_path):
+    from toprope.kernel.services import LocalKernel
+    (tmp_path / "toprope.workspace.yaml").write_text(yaml.safe_dump(
+        {"domain": "d.domain.yaml", "sources": [{"id": "docs", "kind": "records", "path": "docs"}]}))
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "a.md").write_text("# A\nrules\n")
+    (tmp_path / "d.domain.yaml").write_text(yaml.safe_dump(schema_doc_domain(), sort_keys=False))
+    ws = Workspace(tmp_path)
+    for a in ("approve_experiment", "launch_experiment"):
+        ws.propose(f"actions.{a}", ws.draft()["actions"][a], "docs:docs/a.md#L1-L2")
+    k = LocalKernel(tmp_path, workspace=ws)
+    ana = {"id": "ana", "kind": "person"}
+    proposed = ws._proposed(ws.draft())
+    assert {"actions.approve_experiment", "actions.launch_experiment"} <= set(proposed)
+    agent = k.call("confirm_element", {"paths": "all", "approver": "ana"}, caller={"id": "bot", "kind": "agent"})
+    assert not agent["ok"] and ws._proposed(ws.draft()) == proposed                 # only the person, as themself
+    out = k.call("confirm_element", {"paths": "all", "approver": "ana"}, caller=ana)
+    assert out["ok"] and out["confirmed"] == proposed and ws._proposed(ws.draft()) == []
+    entry = json.loads(ws.log_path.read_text().splitlines()[-1])
+    assert entry["paths"] == proposed and entry["who"] == "ana" and entry["via"] == "kernel"
+    again = k.call("confirm_element", {"paths": "all", "approver": "ana"}, caller=ana)
+    assert not again["ok"] and "nothing to confirm" in again["error"]
+
+
+
+
+def test_a_committed_domain_refuses_a_proposal_that_breaks_its_declaration(tmp_path):
+    # #124: an action proposed before the reply it names made the working copy invalid, and the
+    # generated tools then refused to load it at all, so nothing could undo the proposal.
+    (tmp_path / "toprope.workspace.yaml").write_text(yaml.safe_dump(
+        {"domain": "d.domain.yaml", "sources": [{"id": "docs", "kind": "records", "path": "docs"}]}))
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "a.md").write_text("# A\nrules\n")
+    (tmp_path / "d.domain.yaml").write_text(yaml.safe_dump(schema_doc_domain(), sort_keys=False))
+    ws = Workspace(tmp_path)
+    ws.commit()
+    cite = {"description": "Cite.", "actor": ["pm"], "target": "Experiment",
+            "effects": [{"call": "validate", "with": {"declaration": "target.name"}, "reply": "record_it"}]}
+    before = ws.domain_path.read_text()
+    with pytest.raises(AuthoringError, match="unknown-reply"):
+        ws.propose("actions.cite", cite, "docs:docs/a.md#L1-L2")
+    assert ws.domain_path.read_text() == before                          # nothing written
+    ws.propose("actions.record_it", {"description": "Record.", "actor": ["external:kernel"],
+                                     "target": "Experiment"}, "docs:docs/a.md#L1-L2")
+    out = ws.propose("actions.cite", cite, "docs:docs/a.md#L1-L2")       # in dependency order
+    assert not [i for i in out["issues"] if i["code"] == "unknown-reply"]
+
+
+def test_a_scenario_is_an_element_and_a_fixture_change_is_logged(ws):
+    """#86, #147: a proposed scenario was written without provenance, so no person confirmed it.
+    A scenario is an element now; fixtures and the glossary, which carry none, are logged."""
+    from toprope.decl.provenance import proposed_elements
+    _seed_example(ws)
+    sc = {"id": "approve-needs-a-guardrail", "given": {"from_world": "E-bare"},
+          "steps": [{"actor": {"role": "approver"}, "do": "approve_experiment", "target": "E-bare",
+                     "expect": {"denied_by": "has-guardrails"}}]}
+    out = ws.propose(f"scenarios.{sc['id']}", sc, "docs:docs/process.md#L4-L6")
+    assert out["marked"] is True
+    (added,) = [s for s in ws.draft()["scenarios"] if s["id"] == sc["id"]]
+    assert added["status"] == "proposed" and added["source"]["ref"] == "docs:docs/process.md#L4-L6"
+    assert f"scenarios.{sc['id']}" in proposed_elements(ws.draft())
+    ws.confirm([f"scenarios.{sc['id']}"], via="kernel", who="ana")
+    assert f"scenarios.{sc['id']}" not in proposed_elements(ws.draft())
+    fx = ws.draft()["world"]["fixtures"]
+    assert ws.propose("world.fixtures", fx, "docs:docs/process.md#L4-L6")["marked"] is False
+    last = json.loads(ws.log_path.read_text().splitlines()[-1])
+    assert last["kind"] == "unmarked-proposal" and last["path"] == "world.fixtures"

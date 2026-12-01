@@ -22,6 +22,7 @@ from ...decl.validate import RESERVED_PARAMS
 from ...exec import Execution
 from ...identity import Caller
 from ...types import Outcome
+from ...errors import fixed
 
 JSON_TYPE: dict[str, dict[str, Any]] = {
     "string": {"type": "string"}, "integer": {"type": "integer"}, "number": {"type": "number"},
@@ -99,15 +100,17 @@ class _RawArgs(FuncMetadata):
 
 
 def build_server(ex: Execution, credentials: Credentials, *, harness: dict[str, Any] | None = None,
-                 **server_kwargs: Any) -> MCPServer:
-    """`harness` is a harness report (JSON) whose per-edge results the world map shows."""
+                 sources: Any = None, **server_kwargs: Any) -> MCPServer:
+    """`harness` is a harness report (JSON) whose per-edge results the world map shows.
+    `sources` is an authoring workspace: with it, `read_source` serves its sources' text."""
     from ...worldmap import build_world_map, how_to_reach as reach
     d = ex.d
     wmap = build_world_map(d, harness)
     for name, a in d.actions.items():
         clash = RESERVED_PARAMS & set(a.params)
         if clash:
-            raise ValueError(f"action {name}: param name(s) {sorted(clash)} are reserved tool arguments")
+            raise ValueError(fixed(f"action {name}: param name(s) {sorted(clash)} are reserved tool arguments",
+                                   "rename those params in the declaration"))
     title = d.purpose.problem if d.purpose else None
     server = MCPServer(name=f"toprope:{d.domain}", title=title,
                        instructions=("Tools generated from the Toprope declaration "
@@ -119,14 +122,16 @@ def build_server(ex: Execution, credentials: Credentials, *, harness: dict[str, 
     def caller() -> Caller:
         c = ex.identity.resolve(credentials())
         if c is None:
-            raise ToolError("Unknown or missing credentials.")
+            raise ToolError(fixed("Unknown or missing credentials.",
+                                  "give a token or git identity the identity file lists"))
         return c
 
     def get_object(object_id: str) -> dict[str, Any]:
         """Current state of an object (a projection of its events)."""
         caller()
         st = ex.state(object_id)
-        return st if st is not None else {"error": f"No object {object_id}."}
+        return st if st is not None else {"error": fixed(f"No object {object_id}.",
+                                                          "check the id; `history` and the domain's tools take ids")}
 
     def history(object_id: str) -> list[dict[str, Any]]:
         """Recorded domain and decision events for an object, oldest first."""
@@ -167,17 +172,53 @@ def build_server(ex: Execution, credentials: Credentials, *, harness: dict[str, 
         c = caller()
         found = ex.lookup(object_id)
         if found is None:
-            return {"reachable": False, "reason": f"No object {object_id}."}
+            return {"reachable": False, "reason": fixed(f"No object {object_id}.", "check the id, or create the object")}
         obj, st = found
         tr = d.transitions.get(obj)
         if tr is None:
-            return {"reachable": False, "reason": f"{obj} has no states."}
+            return {"reachable": False, "reason": fixed(f"{obj} has no states.",
+                                                        "act on it with the actions `describe_domain` lists")}
         roles = set(c.actor.roles)
         if c.actor.kind == "agent":               # an agent can do only what its principal can
             roles &= set(c.on_behalf_of.roles) if c.on_behalf_of is not None else set()
         return reach(wmap, obj, st.get(tr.field), target_state, tuple(sorted(roles)))
 
-    for fn in (get_object, history, attempts, allowed_actions, describe_domain, world_map, how_to_reach):
+    def read_source(source_id: str, offset: int = 0, limit: int = 20) -> dict[str, Any]:
+        """Read a source's chunks: redacted (secrets, personal data), each with the ref to cite
+        in a proposal. A local-only source is refused. A read, not an action: what it serves is
+        recorded in the workspace's usage log, never in an event log."""
+        caller()
+        from ...workspace import AuthoringError
+        try:
+            return sources.read_source(source_id, offset, max(1, min(limit, 50)))
+        except AuthoringError as e:
+            raise ToolError(str(e)) from None
+
+    def verify(declaration: str, depth: int = 4) -> dict[str, Any]:
+        """Can a declaration's rules be broken? Give a whole declaration as YAML (for example this
+        domain with a proposed change). Returns the versioned report of `toprope-verify` (ADR-0064):
+        findings with their shortest flows, the mutants caught, the exploration's bounds, TLC's
+        verdict where the server has a pinned jar (TOPROPE_TLC_JAR), and what was left out. It reads
+        and changes nothing in this domain."""
+        import os
+
+        from pydantic import ValidationError
+
+        from ...decl import load_yaml
+        from ...verify import verify as run_verify
+        caller()
+        import yaml
+        try:
+            d = Domain.model_validate(load_yaml(declaration))
+        except (ValidationError, ValueError, yaml.YAMLError) as e:
+            raise ToolError(fixed(f"not a valid declaration: {e}", "send a whole *.domain.yaml as text")) from None
+        return run_verify(d, levels=("model", "execution"), tlc=os.environ.get("TOPROPE_TLC_JAR") or None,
+                          depth=max(1, min(depth, 8)), source={"kind": "mcp"})
+
+    tools = [get_object, history, attempts, allowed_actions, describe_domain, world_map, how_to_reach, verify]
+    if sources is not None:
+        tools.append(read_source)
+    for fn in tools:
         server.add_tool(fn, name=fn.__name__)
     return server
 
