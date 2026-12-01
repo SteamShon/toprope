@@ -25,23 +25,29 @@ Link: none (enabler). 파트타임으로 따라오는 연구자와, 세션마다
   - #302 `toprope-verify`: 버전이 붙은 JSON 리포트 하나를 내고, 형태는 `schema/verify-report.v1.schema.json`으로 정해져 있어요. 같은 검증이 MCP `verify` 도구로도 열려 있어요.
   - #303 `osdk` 가져오기: OSDK `OntologyFullMetadata`를 초안으로 만들어요. submission criteria처럼 메타데이터에 없는 것은 질문으로 남겨요.
   - #304 `linkml`·`shacl` 가져오기와 `toprope-export linkml`: 내보낼 때 잃는 것을 줄마다 보여줘요.
+- **의존성으로 쓸 수 있게 준비 (이 PR):** 다른 리포가 Toprope 릴리스를 git 태그로 가져다 써요.
+  - 버전은 `0.2.0`이에요.
+  - `package` CI가 휠을 만들고, 리포 밖에 설치해서 명령을 실행해 봐요.
+  - README에 "Use it from your own repository" 절을 추가했어요.
+  - Toprope 자체 리포에서 설치한 것은 이제 `local-patch`로 잡지 않아요.
 
 **알아둘 것:**
 - **M2 방향이 바뀌었어요.** 모의투자가 아니라 데이터 마트 관리 도메인이에요(연구자, 2026-12-01). 11-30 항목의 "Phase A Q23 재개"는 그때 기준이라 지금은 맞지 않아요.
+- **계획:** 연구자 계정 아래 별도 리포를 만들고, 거기서 Toprope 릴리스를 의존성으로 가져다 써서 데이터 적재·버저닝 도메인을 선언해요. 그 도메인을 M2로 삼아요.
+- **연구자의 데이터 적재 레지스트리 스펙을 1차로 선언해 봤어요.** 도메인으로 적합해요. 다만 선언은 리포 밖에만 두었어요.
+  - 하네스, 탐색, TLC가 스펙의 슬롯 교대와 커밋 순서에서 실제 반례를 찾았고, 고친 뒤에는 통과했어요.
+  - 이 과정에서 Toprope 쪽 빈틈 세 가지도 드러났어요. reservation을 모르는 하네스 기대값, id 비교와 하네스의 표본 복제, 문자열 파라미터가 있는 operation의 TLC 재생이에요. 고칠 예정이에요.
+- **라이선스가 아직 없어요.** 리포는 public인데, ADR-0005가 Apache-2.0을 제안한 채로 결정되지 않았어요. 남이 의존성으로 쓰려면 라이선스가 먼저예요.
 - **SHACL 읽기에는 rdflib이 필요해요.** 선택 설치(`toprope[ontology]`)로 두고, 개발 의존성에도 넣어서 CI에서 테스트가 돌아요.
 - **예제는 이번에 새로 썼어요.** `bike-rental.ontology.json`, `greenhouse.linkml.yaml`, `greenhouse.shacl.ttl`이고, 어떤 플랫폼의 문서나 데이터도 복사하지 않았어요.
 
-**진행 중:** 없음.
+**진행 중:** 릴리스 `v0.2.0` 준비. 정리 PR(STATUS 다듬기, `Cleaned for release: v0.2.0`)과 release PR이 이어서 올라가요.
 
 **당신이 할 일:**
-1. M2의 방향을 develop에 반영해요. M2는 모의투자에서 **파트너와 함께 데이터 마트를 관리하는 도메인**으로 바꾸기로 했어요.
-   - 그 결정의 ADR과 새 스펙은 아직 develop에 없어요. develop의 STATUS·ADR-0054·M2-spec은 여전히 모의투자를 말해요.
-   - 다른 세션에서 하던 작업이 있다면 그것을 PR로 올려 develop에 넣어요. 없다면 새로 써요.
-   - 모의투자 기준의 Phase A 인터뷰(Q23에서 멈춤)와 동결된 사전등록은 새 방향에 맞춰 다시 정해야 해요.
-2. maintainer 작업:
-   - `v0.1.0` 태그 push
-   - M1을 `main`에 릴리스
-   - `tla`를 required check로 지정
+1. 라이선스를 정해요. ADR-0005가 제안한 건 Apache-2.0이에요.
+2. 회사 내용을 뺀 레지스트리 스펙 정제본을 주세요. 별도 리포도 만들어 주세요. 리포 만들기는 제가 할 수 없어요.
+3. 릴리스: 정리 PR과 release PR을 머지하고, `main`에 `v0.2.0` 태그를 달아요. `tla`는 required check로 지정해요.
+4. M2를 새 도메인으로 바꾸는 결정을 ADR로 남겨요. ADR-0054를 대체하는 ADR이에요. 사전등록과 held-out 문항은 새 도메인에 맞게 다시 정하고, 문항은 당신이 써요.
 3. ADR-0049 F2: 처음 써 보는 사람을 찾아서 ADR-0053의 경로로 진행해요.
 4. ADR-0051 §4–5 (Sources 도메인): 지금 proposed라 결정이 필요해요.
 

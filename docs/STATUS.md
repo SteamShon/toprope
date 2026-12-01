@@ -531,7 +531,7 @@ Not started. Plans: [`roadmap.md`](roadmap.md).
    Alpaca's account and positions (#275). #274 and #275 amend M2's frozen checks. Next: the interview (Phase A)
    and the probes, on the researcher's Mac (the Alpaca keys and the
    salt stay there).
-4. Push the `v0.1.0` tag on `main` (maintainer); release M1 to `main`.
+4. Release `v0.2.0` (M1 and everything since; `v0.1.0` was never pushed). The package is ready to be a dependency of another repository: version `0.2.0`, the `package` check, a README section, and Toprope's own repository not counted as a local patch. Next: a license (the maintainer's decision; ADR-0005 proposes Apache-2.0), the cleanup PR, then the release PR, which the maintainer merges and tags.
 5. When a domain is shared by several people or agents (M2, or a hosted server): its event
    log moves from git to a database (`--store postgres:DSN` for a composition, one schema per
    member), through a new ADR superseding decision 29A for that case; an export to git can

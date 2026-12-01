@@ -78,3 +78,13 @@ def test_a_checkout_changed_since_its_tag_is_a_patch_unless_you_work_on_toprope_
     assert local_patches(dist=d, cwd=co / "src") == []
     vcs = fake_dist(co, {}, direct={"url": "https://git.example.com/acme/toprope", "vcs_info": {"commit_id": "abc"}})
     assert local_patches(dist=vcs) == [("source:vcs", "https://git.example.com/acme/toprope")]
+
+
+def test_toprope_installed_from_its_own_repository_is_not_a_patch(tmp_path):
+    """A repository that depends on a Toprope release by its git URL is not patching it."""
+    for url in ("https://github.com/steamshon/toprope", "https://github.com/SteamShon/toprope.git",
+                "git+https://github.com/steamshon/toprope"):
+        own = fake_dist(tmp_path, {}, direct={"url": url, "vcs_info": {"vcs": "git", "requested_revision": "v0.2.0"}})
+        assert local_patches(dist=own) == [], url
+    fork = fake_dist(tmp_path, {}, direct={"url": "https://github.com/someone/toprope", "vcs_info": {"vcs": "git"}})
+    assert local_patches(dist=fork) == [("source:vcs", "https://github.com/someone/toprope")]
