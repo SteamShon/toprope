@@ -76,10 +76,17 @@ object it touches.
 | Item | Status | PR |
 |---|---|---|
 | ADR-0066: the harness reaches every action; approvals with `from_each`; fan-out steps | ✅ | |
-| The harness: actions on objects with no matrix get cases; string candidates include role names and the world's strings | ⬜ | |
+| The harness: actions on objects with no matrix get cases; string candidates include role names and the world's strings; an `admit` case meets a failing precondition by a param or one property of the world; preconditions read `referrers()` while planning | ✅ | this PR |
 | Approvals (ADR-0015) with `from_each`: `pending` until met, counted by people, reset on change | ⬜ | |
 | Fan-out steps (`for_each`, `from`, `item`): each item keyed, resumable, explored | ⬜ | |
 | The recall example, the schema and the docs | ⬜ | |
+
+- **The harness reaches every action.** An action on an object with no matrix is taken by each role,
+  like a matrix cell whose answer is "allowed". Where the default params fail a precondition, an
+  `admit` case tries one string param with the role names and the world's strings, or else one
+  property of the target, keeping every invariant, so the action's effects are checked. The planner
+  now gives `referrers()` the world's objects; before, every precondition using it failed while
+  planning, so no case reached the action.
 
 ## M0b, M2 to M5
 
