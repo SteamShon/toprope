@@ -1,0 +1,35 @@
+name: cla
+
+# The author of every pull request has signed the contributor agreement (ADR-0065). The signers
+# list and this check are read from the base branch, so a pull request cannot change either for
+# itself.
+on:
+  pull_request:
+    types: [opened, reopened, synchronize]
+
+permissions:
+  contents: read
+
+jobs:
+  cla:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: The author has signed
+        env:
+          AUTHOR: ${{ github.event.pull_request.user.login }}
+          BASE: ${{ github.base_ref }}
+        run: |
+          git fetch -q origin "$BASE"
+          if git cat-file -e "origin/$BASE:tools/cla_check.py" 2>/dev/null; then
+            git show "origin/$BASE:tools/cla_check.py" > "$RUNNER_TEMP/cla_check.py"
+            git show "origin/$BASE:.github/cla-signers.txt" > "$RUNNER_TEMP/cla-signers.txt" 2>/dev/null || : > "$RUNNER_TEMP/cla-signers.txt"
+          else    # the pull request that adds the check: its own copy, for the maintainer
+            cp tools/cla_check.py .github/cla-signers.txt "$RUNNER_TEMP/"
+          fi
+          python "$RUNNER_TEMP/cla_check.py" --author "$AUTHOR" --signers "$RUNNER_TEMP/cla-signers.txt"

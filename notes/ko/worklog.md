@@ -25,7 +25,7 @@ Link: none (enabler). 파트타임으로 따라오는 연구자와, 세션마다
   - #302 `toprope-verify`: 버전이 붙은 JSON 리포트 하나를 내고, 형태는 `schema/verify-report.v1.schema.json`으로 정해져 있어요. 같은 검증이 MCP `verify` 도구로도 열려 있어요.
   - #303 `osdk` 가져오기: OSDK `OntologyFullMetadata`를 초안으로 만들어요. submission criteria처럼 메타데이터에 없는 것은 질문으로 남겨요.
   - #304 `linkml`·`shacl` 가져오기와 `toprope-export linkml`: 내보낼 때 잃는 것을 줄마다 보여줘요.
-- **의존성으로 쓸 수 있게 준비 (이 PR):** 다른 리포가 Toprope 릴리스를 git 태그로 가져다 써요.
+- **#307 의존성으로 쓸 수 있게 준비:** 다른 리포가 Toprope 릴리스를 git 태그로 가져다 써요.
   - 버전은 `0.2.0`이에요.
   - `package` CI가 휠을 만들고, 리포 밖에 설치해서 명령을 실행해 봐요.
   - README에 "Use it from your own repository" 절을 추가했어요.
@@ -37,19 +37,27 @@ Link: none (enabler). 파트타임으로 따라오는 연구자와, 세션마다
 - **연구자의 데이터 적재 레지스트리 스펙을 1차로 선언해 봤어요.** 도메인으로 적합해요. 다만 선언은 리포 밖에만 두었어요.
   - 하네스, 탐색, TLC가 스펙의 슬롯 교대와 커밋 순서에서 실제 반례를 찾았고, 고친 뒤에는 통과했어요.
   - 이 과정에서 Toprope 쪽 빈틈 세 가지도 드러났어요. reservation을 모르는 하네스 기대값, id 비교와 하네스의 표본 복제, 문자열 파라미터가 있는 operation의 TLC 재생이에요. 고칠 예정이에요.
-- **라이선스가 아직 없어요.** 리포는 public인데, ADR-0005가 Apache-2.0을 제안한 채로 결정되지 않았어요. 남이 의존성으로 쓰려면 라이선스가 먼저예요.
+- **라이선스: Apache-2.0 (ADR-0065, 연구자 결정).**
+  - 코어만 오픈해요. 도메인 패키지와 SaaS는 이 리포 밖에 두고, 각자의 라이선스를 붙여요.
+  - "Toprope"라는 이름은 코드와 함께 라이선스되지 않아요.
+  - 외부 기여에는 CLA 서명이 필요해요(연구자 결정). 나중에 라이선스를 바꾸거나 이중 라이선스를 할 수 있게 하려는 거예요.
+  - `cla` CI가 서명자 목록(`.github/cla-signers.txt`) 밖의 작성자가 연 PR을 막아요. 목록은 base 브랜치에서 읽어요.
 - **SHACL 읽기에는 rdflib이 필요해요.** 선택 설치(`toprope[ontology]`)로 두고, 개발 의존성에도 넣어서 CI에서 테스트가 돌아요.
 - **예제는 이번에 새로 썼어요.** `bike-rental.ontology.json`, `greenhouse.linkml.yaml`, `greenhouse.shacl.ttl`이고, 어떤 플랫폼의 문서나 데이터도 복사하지 않았어요.
 
 **진행 중:** 릴리스 `v0.2.0` 준비. 정리 PR(STATUS 다듬기, `Cleaned for release: v0.2.0`)과 release PR이 이어서 올라가요.
 
 **당신이 할 일:**
-1. 라이선스를 정해요. ADR-0005가 제안한 건 Apache-2.0이에요.
+1. 라이선스 PR을 머지해요 (Apache-2.0: `LICENSE`, `NOTICE`, ADR-0065).
 2. 회사 내용을 뺀 레지스트리 스펙 정제본을 주세요. 별도 리포도 만들어 주세요. 리포 만들기는 제가 할 수 없어요.
 3. 릴리스: 정리 PR과 release PR을 머지하고, `main`에 `v0.2.0` 태그를 달아요. `tla`는 required check로 지정해요.
 4. M2를 새 도메인으로 바꾸는 결정을 ADR로 남겨요. ADR-0054를 대체하는 ADR이에요. 사전등록과 held-out 문항은 새 도메인에 맞게 다시 정하고, 문항은 당신이 써요.
-3. ADR-0049 F2: 처음 써 보는 사람을 찾아서 ADR-0053의 경로로 진행해요.
-4. ADR-0051 §4–5 (Sources 도메인): 지금 proposed라 결정이 필요해요.
+5. ADR-0049 F2: 처음 써 보는 사람을 찾아서 ADR-0053의 경로로 진행해요.
+6. ADR-0051 §4–5 (Sources 도메인): 지금 proposed라 결정이 필요해요.
+7. 외부 기여를 받기 전에 할 일이에요.
+   - CLA 본문을 골라요. Apache Individual CLA를 바탕으로 한 표준 템플릿을 추천해요.
+   - GitHub 설정에서 `cla`를 required check로 지정해요.
+   - 상표 사용 조건을 한 줄로 정해요.
 
 **에이전트가 다음에 할 것:** *Left from reviews*에 남은 6개를 정리해요.
 
