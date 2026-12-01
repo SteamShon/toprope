@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import copy
 import math
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
@@ -238,7 +238,9 @@ class Interpreter:
         return refusals.resolve(self.d, obj_type, state, action, [a.roles for a in actors])
 
     # -- the decision ----------------------------------------------------------------------
-    def decide(self, cmd: Command, state: dict[str, Any] | None, lookup: Lookup) -> Decision:
+    def decide(self, cmd: Command, state: dict[str, Any] | None, lookup: Lookup,
+               approvals: Sequence[Event] = ()) -> Decision:
+        """`approvals`: the object's approval events since its last change (ADR-0066 §2)."""
         d, at = self.d, cmd.at or self.clock()
         if cmd.actor is None:
             return Decision(Outcome("rejected", "unauthenticated", UNKNOWN_ACTOR), (), ())
@@ -364,10 +366,20 @@ class Interpreter:
             return Decision(Outcome("rejected", "invariant-guard", refusals.invariant(inv.reason, inv.check, d), state),
                             (), (ev,))
 
+        approved_by: list[dict[str, Any]] = []
+        if action.approvals is not None:                                                    # step 7
+            got = self._approve(cmd, action, approvals, at)
+            if isinstance(got, Decision):
+                return got
+            if isinstance(got, str):
+                return deny("approvals", got)
+            approved_by = got
+
         etype = action.event or (f"{obj}Created" if creating else f"{obj}{_pascal(cmd.action)}")
         # Events own deep copies, so no caller can mutate history (replay parity).
         events = [Event(etype, stream, obj, payload=copy.deepcopy(
-            {"changes": changes, "params": cmd.params, "action": cmd.action, "created": creating}), **meta)]
+            {"changes": changes, "params": cmd.params, "action": cmd.action, "created": creating,
+             **({"approved_by": approved_by} if approved_by else {})}), **meta)]
         if action.records_decision:
             events.append(Event("DecisionRecorded", stream, obj, kind="decision", payload=copy.deepcopy(
                 {"action": cmd.action, "params": cmd.params, "inputs": current,
@@ -376,6 +388,62 @@ class Interpreter:
         events += self._handoffs(cmd, obj, new, lookup, meta)                              # step 12
         events += self._calls(cmd, action, obj, new, lookup, meta)
         return Decision(Outcome("ok", state=copy.deepcopy(new)), tuple(events), ())
+
+    def _approve(self, cmd: Command, action: Action, prior: Sequence[Event],
+                 at: datetime) -> Decision | str | list[dict[str, Any]]:
+        """Step 7 (ADR-0015, ADR-0066 §2). The caller has passed every other check. Their approval
+        counts for `from_role` if they hold it, and for the first role of `from_each` they hold that
+        no one has approved yet. A person approves once: an agent's approval is its principal's.
+        Approvals for other params, or older than `within`, do not count. Returns the refusal's
+        reason, the `pending` decision that records this approval, or, when this one completes
+        them, every approval that counted (the caller's last)."""
+        spec = action.approvals
+        assert spec is not None
+        person = cmd.on_behalf_of if cmd.actor.kind == "agent" and cmd.on_behalf_of else cmd.actor
+        roles = set(cmd.actor.roles) & set(person.roles) if person is not cmd.actor else set(cmd.actor.roles)
+        live = [e.payload for e in prior if e.kind == "approval" and e.payload.get("action") == cmd.action
+                and e.payload.get("params") == cmd.params
+                and (spec.within is None or e.at is None or (at - e.at).total_seconds() <= spec.within.seconds())]
+        if any(p["person"] == person.id for p in live):
+            return fixed(f"{person.id} already approved {cmd.action} here; one person approves once. "
+                         f"Still needed: {self._missing(spec, live)}.",
+                         "ask another person who holds a role still needed")
+        counted = [r for p in live for r in p["counts"]]
+        mine = []
+        if spec.from_role in roles and counted.count(spec.from_role) < (spec.count or 0):
+            mine.append(spec.from_role)
+        each = next((r for r in spec.from_each or [] if r in roles and r not in counted), None)
+        if each is not None and each not in mine:
+            mine.append(each)
+        if not mine:                       # it would advance nothing still needed
+            return fixed(f"{person.id}'s approval would not count for {cmd.action}: it needs "
+                         f"{self._missing(spec, live)}.", "ask a person who holds a role still needed")
+        mine_rec = {"person": person.id, "counts": mine, "at": at.isoformat()}
+        after = live + [mine_rec]
+        if not self._missing(spec, after):
+            return [{"person": p["person"], "counts": p["counts"]} for p in after]
+        ev = Event("ApprovalRecorded", cmd.target or "", action.object_type, kind="approval", at=at,
+                   actor=cmd.actor.ref(), domain_version=self.d.version,
+                   on_behalf_of=cmd.on_behalf_of.ref() if cmd.on_behalf_of else None,
+                   grant=cmd.grant.id if cmd.grant else None, thread_id=cmd.thread_id, run_id=cmd.run_id,
+                   permissions=self._permissions(cmd),
+                   payload=copy.deepcopy({"action": cmd.action, "params": cmd.params, "person": person.id,
+                                          "counts": mine}))
+        return Decision(Outcome("pending", "approvals", fixed(
+            f"Approval of {cmd.action} recorded for {person.id}. Still needed: {self._missing(spec, after)}.",
+            "ask those people to take the same action with the same params; any change to "
+            f"{cmd.target} first resets the approvals"), None), (ev,), ())
+
+    @staticmethod
+    def _missing(spec: Any, live: list[dict[str, Any]]) -> str:
+        """What the approvals still need, in words; empty when they are met."""
+        counted = [r for p in live for r in p["counts"]]
+        out = []
+        if spec.count is not None and counted.count(spec.from_role) < spec.count:
+            n = spec.count - counted.count(spec.from_role)
+            out.append(f"{n} more {'person' if n == 1 else 'people'} with role {spec.from_role}")
+        out += [f"one person with role {r}" for r in spec.from_each or [] if r not in counted]
+        return ", ".join(out)
 
     def _calls(self, cmd: Command, action: Action, obj: str, new: dict[str, Any], lookup: Lookup,
                meta: dict[str, Any]) -> list[Event]:

@@ -62,7 +62,7 @@ def _unlock(a: Action) -> dict[str, Any]:
             "preconditions": [{"id": p.id, "reason": p.reason, "check": p.check, "status": _status(p)}
                               for p in a.preconditions],
             "requires_human": a.requires == "human",
-            "approvals": a.approvals,
+            "approvals": a.approvals.model_dump(exclude_none=True) if a.approvals else None,
             "reservations": []}
 
 

@@ -64,6 +64,17 @@ def mutants(d: Domain) -> Iterator[Mutant]:
             for key in e.set or {}:
                 out.append(make(f"skip-effect:{name}.{key}", f"{name} does not set {key}",
                                 lambda r, n=name, k=k, key=key: r["actions"][n]["effects"][k]["set"].pop(key)))
+        if a.approvals is not None:                                     # ADR-0066 §2
+            spec = a.approvals
+            out.append(make(f"skip-approvals:{name}", f"{name} applies without waiting for approvals",
+                            lambda r, n=name: r["actions"][n].pop("approvals")))
+            if spec.count is not None and spec.count > 1:
+                out.append(make(f"lower-count:{name}", f"{name} applies after {spec.count - 1} approval(s)",
+                                lambda r, n=name: r["actions"][n]["approvals"].update(count=spec.count - 1)))
+            for k, role in enumerate(spec.from_each or []):
+                if len(spec.from_each) > 1:
+                    out.append(make(f"drop-approver:{name}.{role}", f"{name} no longer waits for {role}",
+                                    lambda r, n=name, k=k: r["actions"][n]["approvals"]["from_each"].pop(k)))
     for obj, tr in d.transitions.items():
         states = list(tr.matrix)
         for state, cells in tr.matrix.items():

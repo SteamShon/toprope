@@ -262,9 +262,14 @@ coordinate `error:<id>` (ADR-0063 §1); `toprope gaps` lists them.
 
 | Error | Fix |
 |---|---|
+| `approvals` gives `count` and `from_role` together | give both, e.g. {count: 2, from_role: reviewer}, or use `from_each` |
+| `approvals` names who approves | give {count: N, from_role: R}, or {from_each: [R1, R2]} |
 | `builds_on: {…}` is not <domain>@<version> | write it as `ads@3`, or `{domain: ads, version: 3, from: <file>}` |
+| `distinct: false` is not supported: one person approves an action once (ADR-0066 §2) | remove `distinct`, or set it to true |
 | `enforced_by` is only valid on `scope: cross` invariants | remove `enforced_by`, or make the invariant `scope: cross` |
+| `from_each` names each role once | remove the repeated role |
 | `with` and `reply` belong to a `call` effect | add `call:`, or remove `with` and `reply` |
+| `within` is one of {days: N}, {hours: N} or {minutes: N}, more than 0 | give exactly one of them |
 | `within` is only valid on `scope: cross` invariants: the gate guards an aggregate one, so it is never broken | remove `within`, or make it `scope: cross` |
 | a `call` effect names the `reply` action that receives the result | add `reply:` with the action that receives the result |
 | a `do` or `read` step needs an actor | add `actor:` with the role that takes the step |
@@ -275,6 +280,7 @@ coordinate `error:<id>` (ADR-0063 §1); `toprope gaps` lists them.
 | a timer's `after` is one of {days: N}, {hours: N}, {minutes: N} or {field: F, unit: U} | give exactly one of them |
 | an action has exactly one of `target` or `creates` | give the action `target` (it acts on an object) or `creates` (it makes one) |
 | an effect is exactly one of `set`, `create` or `call` | split the effect so each has one of `set`, `create` or `call` |
+| approvals are recorded on the object they are for, so a create action cannot have them (ADR-0066 §2) | create the object first, then give `approvals` to an action with a `target` |
 
 ## `src/toprope/deploy/__init__.py`
 

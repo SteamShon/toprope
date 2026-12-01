@@ -155,13 +155,16 @@ class Harness:
             for n, c in enumerate(cases):
                 if c.gap:
                     continue
-                actor = self.world.actors[c.role]
+                actor = c.actor or self.world.actors[c.role]
                 oid = f"{c.instance.data['id']}~h{n}" if c.instance else f"{c.obj}~h{n}"
                 if c.instance:
                     s.seed(c.obj, {**copy.deepcopy(c.instance.data), "id": oid})
                     shown = s.allowed(actor, oid)
                     if shown is not None:
                         side[c.id + "#allowed"] = sorted(shown)
+                for k, (who, act, ps) in enumerate(c.prelude):     # approvals and changes before it
+                    side[f"{c.id}#before{k}"] = s.do(who, act, oid, ps, f"h{n}b{k}")
+                before = s.state(oid)
                 if c.agent:
                     from ..identity import Caller
                     from .cases import agent_grant, agent_of
@@ -169,6 +172,8 @@ class Harness:
                 else:
                     o = s.do(actor, c.action, oid, c.params, f"h{n}")
                 obs[c.id] = o
+                if o.get("status") == "pending" and s.state(oid) != before:     # an approval changes nothing
+                    self.findings.append(Finding("approval", level, c.id, {"before": before, "after": s.state(oid)}))
                 expect = c.expect if s.compares is None else {k: v for k, v in c.expect.items() if k != "reason"}
                 if not matches(expect, o, self.d, c.obj):
                     kind = "invariant" if o.get("code") == "invariant-guard" else "expectation"
