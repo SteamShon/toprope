@@ -16,6 +16,33 @@ Link: none (enabler). 파트타임으로 따라오는 연구자와, 세션마다
 
 ---
 
+## 2026-12-01
+
+**끝난 것 (develop):**
+- **#305 작업 로그(이 파일)와 그 검사.** develop으로 가는 PR은 이 로그에 항목을 남기거나, `worklog: no change - <이유>`를 적어요. 에이전트는 세션을 시작하면 이 로그 맨 위와 STATUS부터 읽어요.
+- **#300 kinetic 온톨로지 검증과 플랫폼 연동 (ADR-0064):** 이 항목은 이 umbrella와 함께 들어가요.
+  - #301 `docs/ontology-terms.md`: Palantir의 semantic·kinetic 두 층과 W3C 용어로 Toprope을 설명해요. README 첫머리도 고쳤어요.
+  - #302 `toprope-verify`: 버전이 붙은 JSON 리포트 하나를 내고, 형태는 `schema/verify-report.v1.schema.json`으로 정해져 있어요. 같은 검증이 MCP `verify` 도구로도 열려 있어요.
+  - #303 `osdk` 가져오기: OSDK `OntologyFullMetadata`를 초안으로 만들어요. submission criteria처럼 메타데이터에 없는 것은 질문으로 남겨요.
+  - #304 `linkml`·`shacl` 가져오기와 `toprope-export linkml`: 내보낼 때 잃는 것을 줄마다 보여줘요.
+
+**알아둘 것:**
+- **SHACL 읽기에는 rdflib이 필요해요.** 선택 설치(`toprope[ontology]`)로 두고, 개발 의존성에도 넣어서 CI에서 테스트가 돌아요.
+- **예제는 이번에 새로 썼어요.** `bike-rental.ontology.json`, `greenhouse.linkml.yaml`, `greenhouse.shacl.ttl`이고, 어떤 플랫폼의 문서나 데이터도 복사하지 않았어요.
+
+**진행 중:** 없음.
+
+**당신이 할 일:**
+1. M2 Phase A 인터뷰를 Q23부터 재개해요. Alpaca 키와 salt가 있는 당신의 Mac에서 해야 해요.
+2. maintainer 작업:
+   - `v0.1.0` 태그 push
+   - M1을 `main`에 릴리스
+   - `tla`를 required check로 지정
+3. ADR-0049 F2: 처음 써 보는 사람을 찾아서 ADR-0053의 경로로 진행해요.
+4. ADR-0051 §4–5 (Sources 도메인): 지금 proposed라 결정이 필요해요.
+
+**에이전트가 다음에 할 것:** *Left from reviews*에 남은 6개를 정리해요.
+
 ## 2026-11-30
 
 **끝난 것 (develop):**

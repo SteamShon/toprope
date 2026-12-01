@@ -6,7 +6,7 @@ this page); plans live in [`roadmap.md`](roadmap.md) and the milestone and exper
 Every PR into `develop` or an `umbrella/*` branch fixes any line here it makes untrue, or says
 why not; each release trims it ([`AGENTS.md`](../AGENTS.md), "Progress").
 
-Updated: 2026-11-30
+Updated: 2026-12-01
 
 Legend: ✅ done · 🟡 in part · ⬜ not started
 
@@ -498,7 +498,7 @@ from the formats the ontology platforms use.
 | `docs/ontology-terms.md` (each element under Palantir's semantic and kinetic terms and the W3C ones, how Toprope checks it, what it adds, how to connect, what it does not do) and the README's opening | ✅ | #301 |
 | `toprope-verify` (a declaration, or `--from KIND` through any importer; the checks of `--ci`): a report with `report_version` 1 and `schema/verify-report.v1.schema.json` (findings by check, stories, bounds, mutants, TLC, `left_out`, unconfirmed `proposed` elements); `verify` as a read-only MCP tool on `toprope-server` | ✅ | #302 |
 | The `osdk` extractor (`OntologyFullMetadata`, the shape of `@osdk/foundry.ontologies` 2.89.0): things, scalar facts, links, actions with params, ranges as preconditions, closed lists as enums, `creates`/`target` and `set` effects from the full rules; questions for submission criteria (not in the metadata), actors, stages and what it cannot say; unknown fields refused by name; `bike-rental.ontology.json` | ✅ | #303 |
-| `linkml` and `shacl` importers (SHACL through rdflib, `toprope[ontology]`): things, facts, links, numeric bounds as invariants, stage enums as stages, questions for the rest and for the actions; `toprope-export linkml` on a new exporter port (`toprope.exporters`), listing what it loses; round-trips the semantic half; the `greenhouse` example both ways | ✅ | |
+| `linkml` and `shacl` importers (SHACL through rdflib, `toprope[ontology]`): things, facts, links, numeric bounds as invariants, stage enums as stages, questions for the rest and for the actions; `toprope-export linkml` on a new exporter port (`toprope.exporters`), listing what it loses; round-trips the semantic half; the `greenhouse` example both ways | ✅ | #304 |
 
 ## M0b, M2 to M5
 
