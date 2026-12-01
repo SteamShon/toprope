@@ -194,7 +194,28 @@ def build_server(ex: Execution, credentials: Credentials, *, harness: dict[str, 
         except AuthoringError as e:
             raise ToolError(str(e)) from None
 
-    tools = [get_object, history, attempts, allowed_actions, describe_domain, world_map, how_to_reach]
+    def verify(declaration: str, depth: int = 4) -> dict[str, Any]:
+        """Can a declaration's rules be broken? Give a whole declaration as YAML (for example this
+        domain with a proposed change). Returns the versioned report of `toprope-verify` (ADR-0064):
+        findings with their shortest flows, the mutants caught, the exploration's bounds, TLC's
+        verdict where the server has a pinned jar (TOPROPE_TLC_JAR), and what was left out. It reads
+        and changes nothing in this domain."""
+        import os
+
+        from pydantic import ValidationError
+
+        from ...decl import load_yaml
+        from ...verify import verify as run_verify
+        caller()
+        import yaml
+        try:
+            d = Domain.model_validate(load_yaml(declaration))
+        except (ValidationError, ValueError, yaml.YAMLError) as e:
+            raise ToolError(fixed(f"not a valid declaration: {e}", "send a whole *.domain.yaml as text")) from None
+        return run_verify(d, levels=("model", "execution"), tlc=os.environ.get("TOPROPE_TLC_JAR") or None,
+                          depth=max(1, min(depth, 8)), source={"kind": "mcp"})
+
+    tools = [get_object, history, attempts, allowed_actions, describe_domain, world_map, how_to_reach, verify]
     if sources is not None:
         tools.append(read_source)
     for fn in tools:

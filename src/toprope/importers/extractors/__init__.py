@@ -83,13 +83,16 @@ def stages(out: Extraction, obj: str, field: str, states: list[str], ref: str) -
                                                            "matrix": {s: {} for s in states}}, ref))
 
 
+from .linkml import LinkMLExtractor, ShaclExtractor
 from .mcp import McpExtractor
 from .openapi import OpenAPIExtractor
+from .osdk import OsdkExtractor
 from .rules import RulesExtractor
 from .sql import SQLExtractor
 from .workflow import WorkflowExtractor
 
-BUILTIN = [McpExtractor(), OpenAPIExtractor(), RulesExtractor(), SQLExtractor(), WorkflowExtractor()]
+BUILTIN = [LinkMLExtractor(), ShaclExtractor(), McpExtractor(), OpenAPIExtractor(), OsdkExtractor(), RulesExtractor(),
+           SQLExtractor(), WorkflowExtractor()]
 
 __all__ = ["BUILTIN", "TYPES", "Any", "Candidate", "Extraction", "Profile", "a_", "enum_fact", "ignored", "mapping", "pascal", "put",
            "singular", "snake", "stages"]

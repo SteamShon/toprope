@@ -16,6 +16,9 @@ dependencies = [
 postgres = [
     "psycopg[binary]>=3.2",
 ]
+ontology = [
+    "rdflib>=7",
+]
 
 [project.scripts]
 toprope-server = "toprope.adapters.mcp.cli:main"
@@ -36,6 +39,8 @@ toprope-interview = "toprope.adapters.cli.interview:main"
 toprope-import = "toprope.importers.cli:main"
 toprope-proxy = "toprope.proxy.cli:main"
 toprope-gaps = "toprope.gaps.cli:main"
+toprope-export = "toprope.exporters.cli:main"
+toprope-verify = "toprope.verify.cli:main"
 
 [dependency-groups]
 dev = [
@@ -43,6 +48,7 @@ dev = [
     "jsonschema>=4.20",
     "psycopg[binary]>=3.2",
     "pytest-xdist>=3.6",
+    "rdflib>=7",
 ]
 
 [build-system]

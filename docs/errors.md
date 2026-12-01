@@ -192,6 +192,7 @@ coordinate `error:<id>` (ADR-0063 §1); `toprope gaps` lists them.
 | No object {…}. | check the id, or create the object |
 | Unknown or missing credentials. | give a token or git identity the identity file lists |
 | action {…}: param name(s) {…} are reserved tool arguments | rename those params in the declaration |
+| not a valid declaration: {…} | send a whole *.domain.yaml as text |
 | {…} has no states. | act on it with the actions `describe_domain` lists |
 
 ## `src/toprope/adapters/mcp/cli.py`
@@ -305,6 +306,12 @@ coordinate `error:<id>` (ADR-0063 §1); `toprope gaps` lists them.
 | step {…} of {…}: {…} | fix the step's expressions, or the params |
 | {…} is started by {…}. | ask someone with one of those roles |
 | {…} needs the param {…}. | send the operation again with a value for {…} |
+
+## `src/toprope/exporters/cli.py`
+
+| Error | Fix |
+|---|---|
+| give a format and a declaration | e.g. `toprope-export linkml shop.domain.yaml` |
 
 ## `src/toprope/gaps/__init__.py`
 
@@ -445,6 +452,20 @@ coordinate `error:<id>` (ADR-0063 §1); `toprope gaps` lists them.
 | Error | Fix |
 |---|---|
 | {…} is not {…}: its top level is a {…}, not a mapping | give the {…} document itself |
+
+## `src/toprope/importers/extractors/linkml.py`
+
+| Error | Fix |
+|---|---|
+| reading SHACL needs rdflib | install it: `pip install 'toprope[ontology]'` |
+| {…} is not RDF this importer can read ({…}: {…}) | give SHACL in Turtle, or set `rdf_format` in the profile's options |
+
+## `src/toprope/importers/extractors/osdk.py`
+
+| Error | Fix |
+|---|---|
+| {…} has field(s) the osdk importer does not know (@osdk/foundry.ontologies 2.89.0): {…} | set `unknown_fields: ask` in the profile's options to turn each into a question, or update the importer to the newer shape |
+| {…} is not JSON ({…}) | give the ontology's full metadata as a JSON file |
 
 ## `src/toprope/importers/loop.py`
 
@@ -649,6 +670,14 @@ coordinate `error:<id>` (ADR-0063 §1); `toprope gaps` lists them.
 | a param value TLC cannot hold: {…} | replay only traces of Toprope's own TLA export, whose params it can hold |
 | cannot read TLC value at {…} | give the trace as TLC prints it, one state per value |
 | trailing text after a TLC value: {…} | give the trace as TLC prints it, one state per value |
+
+## `src/toprope/verify/cli.py`
+
+| Error | Fix |
+|---|---|
+| --from needs --domain | give the draft's domain name |
+| no ontology given | give a *.domain.yaml, or --from KIND SOURCE --domain NAME |
+| {…} is not a valid declaration: {…} | fix what is listed, then verify again |
 
 ## `src/toprope/workspace/__init__.py`
 

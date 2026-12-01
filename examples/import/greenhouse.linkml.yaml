@@ -1,0 +1,33 @@
+# A greenhouse's schema in LinkML, written for Toprope's import example (ADR-0064).
+id: https://example.org/greenhouse
+name: greenhouse
+default_range: string
+classes:
+  NamedThing:
+    abstract: true
+    attributes:
+      id: {identifier: true}
+      label: {}
+  Bed:
+    is_a: NamedThing
+    description: A raised bed of soil.
+    attributes:
+      capacity: {range: integer, required: true, minimum_value: 1, maximum_value: 40}
+  Planting:
+    is_a: NamedThing
+    description: One crop planted in one bed.
+    attributes:
+      bed: {range: Bed, required: true}
+      crop: {range: Crop, required: true}
+      stage: {range: GrowthStage, required: true}
+      seedlings: {range: integer, minimum_value: 0}
+      notes: {multivalued: true}
+      sown_on: {range: date, pattern: "^20"}
+    rules:
+      - preconditions: {slot_conditions: {stage: {equals_string: harvested}}}
+        postconditions: {slot_conditions: {seedlings: {equals_number: 0}}}
+enums:
+  Crop:
+    permissible_values: {lettuce: {}, basil: {}, tomato: {}}
+  GrowthStage:
+    permissible_values: {sown: {}, growing: {}, harvested: {}}

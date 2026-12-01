@@ -1,0 +1,256 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://toprope.dev/schema/verify-report.v1.schema.json",
+  "title": "toprope-verify report, version 1 (ADR-0064)",
+  "type": "object",
+  "properties": {
+    "report_version": {
+      "const": 1
+    },
+    "ok": {
+      "type": "boolean"
+    },
+    "toprope": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "version"
+      ],
+      "additionalProperties": true
+    },
+    "ontology": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "version": {
+          "type": "integer"
+        },
+        "source": {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": true
+        }
+      },
+      "required": [
+        "name",
+        "version",
+        "source"
+      ],
+      "additionalProperties": false
+    },
+    "checks": {
+      "type": "object",
+      "properties": {
+        "harness": {
+          "type": "object",
+          "properties": {
+            "ok": {
+              "type": "boolean"
+            },
+            "levels": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "cells": {
+              "type": "object"
+            }
+          },
+          "required": [
+            "ok",
+            "levels",
+            "cells"
+          ],
+          "additionalProperties": false
+        },
+        "mutants": {
+          "type": "object",
+          "properties": {
+            "total": {
+              "type": "integer"
+            },
+            "killed": {
+              "type": "integer"
+            },
+            "survived": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "total",
+            "killed",
+            "survived"
+          ],
+          "additionalProperties": false
+        },
+        "exploration": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "mode": {
+                  "type": "string"
+                },
+                "depth": {
+                  "type": "integer"
+                },
+                "max_states": {
+                  "type": "integer"
+                },
+                "states": {
+                  "type": "integer"
+                },
+                "complete": {
+                  "type": "boolean"
+                }
+              },
+              "required": [],
+              "additionalProperties": true
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "tlc": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "verdict": {
+                  "type": "string"
+                },
+                "passes": {
+                  "type": "boolean"
+                },
+                "distinct_states": {
+                  "anyOf": [
+                    {
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "verdict",
+                "passes"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "harness",
+        "mutants",
+        "exploration",
+        "tlc"
+      ],
+      "additionalProperties": false
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "check": {
+            "enum": [
+              "harness",
+              "mutants",
+              "tlc"
+            ]
+          },
+          "kind": {
+            "type": "string"
+          },
+          "level": {
+            "type": "string"
+          },
+          "case": {
+            "type": "string"
+          },
+          "detail": {
+            "type": "object"
+          }
+        },
+        "required": [
+          "check",
+          "kind",
+          "level",
+          "case",
+          "detail"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "stories": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "left_out": {
+      "type": "object",
+      "properties": {
+        "tla": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "exploration": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "tla"
+      ],
+      "additionalProperties": false
+    },
+    "proposed": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "summary": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "report_version",
+    "ok",
+    "toprope",
+    "ontology",
+    "checks",
+    "findings",
+    "stories",
+    "left_out",
+    "proposed",
+    "summary"
+  ],
+  "additionalProperties": false
+}
