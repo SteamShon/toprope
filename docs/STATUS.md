@@ -78,8 +78,8 @@ object it touches.
 | ADR-0066: the harness reaches every action; approvals with `from_each`; fan-out steps | ✅ | |
 | The harness: actions on objects with no matrix get cases; string candidates include role names and the world's strings; an `admit` case meets a failing precondition by a param or one property of the world; preconditions read `referrers()` while planning | ✅ | #312 |
 | Approvals (ADR-0015) with `from_each`: `pending` until met, counted by people, reset on change; harness sequences and mutants; joint explorer moves; left out of TLA+ with a signal | ✅ | #313 |
-| Fan-out steps (`for_each`, `from`, `item`): each item keyed, resumable, explored; left out of TLA+ with a signal | ✅ | this PR |
-| The recall example, the schema and the docs | ⬜ | |
+| Fan-out steps (`for_each`, `from`, `item`): each item keyed, resumable, explored; left out of TLA+ with a signal | ✅ | #314 |
+| The recall example (`examples/recall/`), the schema and the docs; the harness copies the objects that point at a case's instance | ✅ | this PR |
 
 - **The harness reaches every action.** An action on an object with no matrix is taken by each role,
   like a matrix cell whose answer is "allowed". Where the default params fail a precondition, an
@@ -100,6 +100,9 @@ object it touches.
   `op:<run>:<k>:<item>`, so a resumed run writes no item twice; an empty set passes the step. The
   execution and the joint explorer share one reading of a step (`semantics/fanout.py`); the
   explorer can stop or fail after each item. TLA+ leaves such an operation out (`tla:fan-out`).
+- **The harness copies referrers with each case.** A case runs on a copy of its instance; the world's
+  objects that link to the instance are now copied to link to the copy, so `referrers()` reads
+  what the case was planned from. The recall example found this.
 
 ## M0b, M2 to M5
 
@@ -129,9 +132,17 @@ Not started. Plans: [`roadmap.md`](roadmap.md).
    `main`. Then make `tla` and `cla` required checks.
 2. M2's new domain: the researcher's refined spec and a separate repository; an ADR superseding
    ADR-0054; the preregistration and held-out items set again.
-3. The gaps the first declarations of the data-loading spec and of SEAM-01 showed in Toprope: the harness reach, approvals and fan-out are in umbrella `umbrella/approvals-and-fan-out` (ADR-0066); left: the harness's cell expectations do not account for reservations; a precondition that compares ids disagrees with the harness's cloned samples; TLC's trace for an operation with a string param does not replay; identities from outside (a GitHub user to an actor).
-   do not account for reservations; a precondition that compares ids disagrees with the harness's
-   cloned samples; TLC's trace for an operation with a string param does not replay.
+3. The gaps the first declarations of the data-loading spec and of SEAM-01 showed in Toprope. The
+   harness reach, approvals and fan-out are built in umbrella `umbrella/approvals-and-fan-out`
+   (ADR-0066). Left:
+   - the harness's cell expectations do not account for reservations;
+   - a precondition that compares an instance's id with a stored string disagrees with the
+     harness's copies (objects that link to it are now copied; other stored ids are not);
+   - TLC's trace for an operation with a string param does not replay;
+   - TLC does not model approvals or fan-out yet (`left-out` signals);
+   - the small world grows with one person per role, so a state behind `count: 2` approvals is
+     reported unreachable from the examples (the recall's `closed`);
+   - identities from outside (a GitHub user to an actor).
 4. ADR-0049's left items (above).
 5. Before outside contributions: the CLA's text, `cla` as a required check, and a one-line
    trademark policy (ADR-0065).

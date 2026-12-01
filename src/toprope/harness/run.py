@@ -137,6 +137,16 @@ class Harness:
             s.seed(obj, copy.deepcopy(data))
         return s
 
+    def _seed_referrers(self, s: Surface, obj: str, was: str, oid: str, n: int) -> None:
+        """The world's objects that link to a case's instance, copied to link to its copy, so
+        `referrers()` reads on the copy what the cases were planned from (ADR-0066 §1)."""
+        links = [name for name, l in self.d.links.items() if l.to == obj]
+        for other, data in self.world.fixtures:
+            hit = {k: data[k] for k in links if data.get(k) == was or (isinstance(data.get(k), list) and was in data[k])}
+            if hit:
+                moved = {k: (oid if v == was else [oid if x == was else x for x in v]) for k, v in hit.items()}
+                s.seed(other, {**copy.deepcopy(data), **moved, "id": f"{data['id']}~h{n}"})
+
     def _check_invariants(self, s: Surface, level: str, case: str, obj: str, oid: str) -> None:
         st = s.state(oid)
         if st is None:
@@ -159,6 +169,7 @@ class Harness:
                 oid = f"{c.instance.data['id']}~h{n}" if c.instance else f"{c.obj}~h{n}"
                 if c.instance:
                     s.seed(c.obj, {**copy.deepcopy(c.instance.data), "id": oid})
+                    self._seed_referrers(s, c.obj, c.instance.data["id"], oid, n)
                     shown = s.allowed(actor, oid)
                     if shown is not None:
                         side[c.id + "#allowed"] = sorted(shown)
