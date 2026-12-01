@@ -4,6 +4,7 @@ case that runs the action, so a mutant that drops its effect or its role is caug
 from datetime import UTC, datetime
 
 from toprope.decl import Domain
+from toprope.harness import Harness
 from toprope.harness.cases import Planner
 from toprope.harness.mutants import run_mutants
 from toprope.harness.world import grow_world
@@ -78,3 +79,17 @@ def test_a_precondition_reading_referrers_is_met_by_a_property_from_the_world():
 def test_every_mutant_of_the_matrix_less_actions_is_caught():
     out = run_mutants(Domain.model_validate(signs_domain()))
     assert out["total"] > 0 and out["survived"] == []
+
+
+def test_the_joint_explorer_acts_on_an_object_with_no_matrix():
+    raw = signs_domain()
+    raw["actions"]["rename_shop"] = {
+        "description": "The clerk renames the shop.", "actor": ["clerk"], "target": "Shop",
+        "params": {"wording": {"type": "string"}}, "effects": [{"set": {"target.wording": "params.wording"}}]}
+    raw["world"]["fixtures"][1]["Notice"]["text"] = "Bakery"
+    raw["invariants"] = [{"id": "notices-show-the-sign", "on": "Shop", "scope": "cross",
+                          "check": "all(referrers('posted_for'), n, n.text == target.wording)",
+                          "reason": "Every notice shows the shop's sign."}]
+    r = Harness(Domain.model_validate(raw), levels=("model",)).run(explore_examples=50, races=False, mechanical=0)
+    found = [f for f in r.findings if f.kind == "exploration"]
+    assert found and any(s.get("action") == "rename_shop" for s in found[0].detail["steps"])

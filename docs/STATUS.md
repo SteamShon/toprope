@@ -86,7 +86,7 @@ object it touches.
   `admit` case tries one string param with the role names and the world's strings, or else one
   property of the target, keeping every invariant, so the action's effects are checked. The planner
   now gives `referrers()` the world's objects; before, every precondition using it failed while
-  planning, so no case reached the action.
+  planning, so no case reached the action. The joint explorer also acts on objects with no matrix.
 
 ## M0b, M2 to M5
 

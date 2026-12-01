@@ -175,9 +175,7 @@ class Joint:
         d, out = self.d, []
         objects = st.data()
         for oid, (obj, data) in sorted(objects.items()):
-            tr = d.transitions.get(obj)
-            if tr is None:
-                continue
+            tr = d.transitions.get(obj)       # an object with no matrix is acted on too (ADR-0066 §1)
             for name, a in d.actions.items():
                 if a.target != obj or a.creates is not None:
                     continue
@@ -188,7 +186,8 @@ class Joint:
                                         f"{role} {name} {oid}")
                     if o.get("status") == "ok":
                         out.append(({"actor": f"{role} {actor.id}", "action": name, "target": oid,
-                                     "from": data.get(tr.field), "outcome": "ok", "handoffs": self.outbox},
+                                     "from": data.get(tr.field) if tr else None, "outcome": "ok",
+                                     "handoffs": self.outbox},
                                     replace(st, objects=_freeze(after))))
         for op_name, op in sorted(d.operations.items()):
             run = st.run(op_name)
