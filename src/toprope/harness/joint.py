@@ -54,6 +54,7 @@ class Run:
     step: int = 0               # the next step to take
     tries: int = 0              # failed tries of that step
     params: str = "{}"          # its params, as sorted JSON
+    items: tuple[str, ...] = ()   # the items of a fan-out step already written (ADR-0066 §3)
 
 
 @dataclass(frozen=True)
@@ -259,28 +260,43 @@ class Joint:
         return evaluate(parse(src), self.interp._env(None, SYSTEM, params))
 
     def _advance(self, st: State, op_name: str, op: Any, run: Run, objects: dict) -> list:
+        from ..semantics.fanout import step_command, step_items
         params = json.loads(run.params)
         k = run.step
         step = op.steps[k]
-        try:
-            target = self._eval(step.target, params)
-            sparams = {p: self._eval(src, params) for p, src in step.params.items()}
+        try:          # a fan-out step: the next item not yet written, read from the objects now (ADR-0066 §3)
+            self._views(objects)
+            items = step_items(self.d, self.interp, step, params, SYSTEM, lambda oid: objects.get(oid))
+            todo = None if items is None else [i for i in items if i not in run.items]
+            if todo == []:                                          # every item written: the step is passed
+                last_step = k + 1 == len(op.steps)
+                nxt = Run("done" if last_step else "running", k + 1, 0, run.params)
+                return [({"actor": "system", "action": step.do, "operation": op_name, "step": k + 1, "target": "-",
+                          "outcome": WRITTEN}, self._with_run(st, op_name, nxt))]
+            item = None if todo is None else todo[0]
+            target, sparams = step_command(self.interp, step, params, SYSTEM, item)
         except EvalError as e:
             return [({"actor": "system", "action": step.do, "operation": op_name, "step": k + 1, "target": "?",
                       "outcome": f"error: {e}"}, self._with_run(st, op_name, replace(run, status="refused")))]
-        last = k + 1 == len(op.steps)
+        more = todo is not None and len(todo) > 1                  # items of this step left after this one
+        last = k + 1 == len(op.steps) and not more
         tr = self.d.transitions.get(self.d.actions[step.do].object_type)
         frm = (objects.get(target, (None, {}))[1] or {}).get(tr.field) if tr else None
         base = {"actor": "system", "action": step.do, "operation": op_name, "step": k + 1, "target": target,
                 "from": frm}
         out = []
+        if item is not None:
+            base["item"] = item
         o, after = self._do(st, SYSTEM, step.do, target, sparams, f"op:{op_name}:{k}", f"{op_name} step {k + 1}")
         if o.get("status") == "ok":
             base["handoffs"] = self.outbox
-            done = Run("done", k + 1, 0, run.params) if last else Run("running", k + 1, 0, run.params)
+            if more:                                               # the same step, the next item
+                done = Run("running", k, 0, run.params, (*run.items, item))
+            else:
+                done = Run("done", k + 1, 0, run.params) if last else Run("running", k + 1, 0, run.params)
             out.append(({**base, "outcome": WRITTEN}, replace(self._with_run(st, op_name, done), objects=_freeze(after))))
             if not last:
-                stopped = Run("stopped", k + 1, 0, run.params)
+                stopped = replace(done, status="stopped")
                 out.append(({**base, "outcome": STOPPED},
                             replace(self._with_run(st, op_name, stopped), objects=_freeze(after))))
         else:

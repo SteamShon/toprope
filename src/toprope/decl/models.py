@@ -290,10 +290,21 @@ class Invariant(Provenance):
 
 class OperationStep(Strict):
     """One write of an operation: an action, its target and its params, each an expression over
-    the operation's `params` (ADR-0060 §2)."""
+    the operation's `params` (ADR-0060 §2). With `for_each`, the step fans out (ADR-0066 §3): the
+    expression is read from the object `from` names, when the step is reached, and the step is taken
+    once for each item, with `item` bound in `target` and `params`."""
     do: str
     target: str
     params: dict[str, str] = Field(default_factory=dict)
+    for_each: str | None = None
+    from_: str | None = Field(default=None, alias="from")
+
+    @model_validator(mode="after")
+    def _fan_out(self) -> OperationStep:
+        if (self.for_each is None) != (self.from_ is None):
+            raise ValueError(fixed("a step's `for_each` and `from` go together",
+                                   "give both: `for_each` the list, `from` the object it is read from"))
+        return self
 
 
 class Operation(Provenance):
