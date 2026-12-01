@@ -91,8 +91,9 @@ class Execution:
         `op:<run_id>:<k>`. It stops at the first step that is not admitted. Called again with the
         same `run_id`, it resumes: a written step returns its stored outcome and is not applied
         twice. It is not a durable engine: whatever runs it (a worker, a scheduler) calls it again
-        after a stop."""
-        from ..expr import EvalError, evaluate, parse
+        after a stop. A fan-out step (ADR-0066 §3) is taken once per item, with the key
+        `op:<run_id>:<k>:<item>`, so a resumed run skips the items already written."""
+        from ..expr import EvalError
         from ..semantics.model import SYSTEM
         op = self.d.operations.get(name)
         if op is None:
@@ -110,21 +111,28 @@ class Execution:
         if bad:
             return [{"status": "rejected", "code": "invalid-command",
                      "reason": fixed(f"{name} needs the param {bad}.", f"send the operation again with a value for {bad}")}]
-        out = []
+        from ..semantics.fanout import step_command, step_items, step_key
+        interp, out = self._model.interp, []
         for k, step in enumerate(op.steps):
-            env = self._model.interp._env(None, SYSTEM, params)
-            try:
-                target = evaluate(parse(step.target), env)
-                sparams = {p: evaluate(parse(src), env) for p, src in step.params.items()}
+            try:                    # a fan-out step's items are read when it is reached (ADR-0066 §3)
+                items = step_items(self.d, interp, step, params, SYSTEM, self._model.lookup)
             except EvalError as e:
                 out.append({"step": k + 1, "action": step.do, "status": "rejected", "code": "invalid-command",
-                            "reason": fixed(f"step {k + 1} of {name}: {e}", "fix the step's expressions, or the params")})
-                break
-            o = self._as_system(step.do, str(target), f"op:{run_id}:{k}", f"operation:{name}:{run_id}", sparams)
-            out.append({"step": k + 1, "action": step.do, "target": target, "status": o.status, "code": o.code,
-                        "reason": o.reason})
-            if not o.ok:
-                break
+                            "reason": fixed(f"step {k + 1} of {name}: {e}", "fix the step's `from` and `for_each`, "
+                                            "or the params")})
+                return out
+            for item in ([None] if items is None else items):     # an empty set passes the step
+                try:
+                    target, sparams = step_command(interp, step, params, SYSTEM, item)
+                except EvalError as e:
+                    out.append({"step": k + 1, "action": step.do, "status": "rejected", "code": "invalid-command",
+                                "reason": fixed(f"step {k + 1} of {name}: {e}", "fix the step's expressions, or the params")})
+                    return out
+                o = self._as_system(step.do, str(target), step_key(run_id, k, item), f"operation:{name}:{run_id}", sparams)
+                out.append({"step": k + 1, "action": step.do, "target": target, "status": o.status, "code": o.code,
+                            "reason": o.reason, **({"item": item} if item is not None else {})})
+                if not o.ok:
+                    return out
         return out
 
     def tick(self) -> list[dict[str, Any]]:
