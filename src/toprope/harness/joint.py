@@ -63,6 +63,7 @@ class State:
     lag: tuple[tuple[str, int], ...] = ()          # (invariant:object, consecutive broken states)
     pending: tuple[tuple[str, str], ...] = ()      # queued reactions: (reaction, object)
     fired: tuple[tuple[str, str], ...] = ()        # timers fired for the object's current entry
+    approved: tuple[tuple[str, str, str], ...] = ()   # (object, action, role): approvals since it last changed
 
     def data(self) -> dict[str, tuple[str, dict[str, Any]]]:
         return {oid: (obj, json.loads(s)) for oid, obj, s in self.objects}
@@ -91,6 +92,8 @@ class Joint:
         s = factory(self.d, self.h.clock) if factory else ModelSurface(self.d, self.h.clock)
         for oid, (obj, data) in st.data().items():
             s.seed(obj, copy.deepcopy(data))
+        for oid, action, role in st.approved:            # approvals recorded on the way here (ADR-0066 §2)
+            s.do(self.h.world.actors[role], action, oid, self.h.planner.params(self.d.actions[action]), "ja")
         return s
 
     def _do(self, st: State, actor: Any, action: str, target: str, params: dict[str, Any], key: str,
@@ -121,7 +124,15 @@ class Joint:
     # -- moves -----------------------------------------------------------------------------------
     def moves(self, st: State) -> list[tuple[dict[str, Any], State]]:
         """Every move from `st`, each with the reactions it queues and the timers it re-arms."""
-        return [(mv, self._after_move(st, nxt)) for mv, nxt in self._moves(st)]
+        return [(mv, self._reset_approvals(st, self._after_move(st, nxt))) for mv, nxt in self._moves(st)]
+
+    @staticmethod
+    def _reset_approvals(st: State, nxt: State) -> State:
+        """Any change to an object resets its approvals (ADR-0066 §2)."""
+        if not nxt.approved or nxt.objects == st.objects:
+            return nxt
+        before, after = st.data(), nxt.data()
+        return replace(nxt, approved=tuple(x for x in nxt.approved if before.get(x[0]) == after.get(x[0])))
 
     def _after_move(self, st: State, nxt: State) -> State:
         if not self.d.reactions and not self.d.timers:
@@ -189,6 +200,10 @@ class Joint:
                                      "from": data.get(tr.field) if tr else None, "outcome": "ok",
                                      "handoffs": self.outbox},
                                     replace(st, objects=_freeze(after))))
+                    elif o.get("status") == "pending":          # an approval: a move that changes no object
+                        out.append(({"actor": f"{role} {actor.id}", "action": name, "target": oid,
+                                     "from": data.get(tr.field) if tr else None, "outcome": "pending"},
+                                    replace(st, approved=tuple(sorted({*st.approved, (oid, name, role)})))))
         for op_name, op in sorted(d.operations.items()):
             run = st.run(op_name)
             if run.status == "idle":

@@ -138,6 +138,53 @@ class Effect(Strict):
         return self
 
 
+class Within(Strict):
+    """How long an approval counts: one of `days`, `hours` or `minutes` (ADR-0066 §2)."""
+    days: float | None = None
+    hours: float | None = None
+    minutes: float | None = None
+
+    @model_validator(mode="after")
+    def _one(self) -> Within:
+        given = [x for x in (self.days, self.hours, self.minutes) if x is not None]
+        if len(given) != 1 or given[0] <= 0:
+            raise ValueError(fixed("`within` is one of {days: N}, {hours: N} or {minutes: N}, more than 0",
+                                   "give exactly one of them"))
+        return self
+
+    def seconds(self) -> float:
+        return (self.days or 0) * 86400 + (self.hours or 0) * 3600 + (self.minutes or 0) * 60
+
+
+class Approvals(Strict):
+    """Who must approve before an action applies (ADR-0015, ADR-0066 §2): `count` people holding
+    `from_role`, one person from each role of `from_each`, or both. A call that does not complete
+    them is recorded and answered `pending`; the one that completes them applies the action."""
+    count: Annotated[int, Field(ge=1)] | None = None
+    from_role: str | None = None
+    from_each: list[str] | None = None
+    distinct: bool = True
+    within: Within | None = None
+
+    @model_validator(mode="after")
+    def _shape(self) -> Approvals:
+        if (self.count is None) != (self.from_role is None):
+            raise ValueError(fixed("`approvals` gives `count` and `from_role` together",
+                                   "give both, e.g. {count: 2, from_role: reviewer}, or use `from_each`"))
+        if self.count is None and not self.from_each:
+            raise ValueError(fixed("`approvals` names who approves",
+                                   "give {count: N, from_role: R}, or {from_each: [R1, R2]}"))
+        if self.from_each is not None and len(set(self.from_each)) != len(self.from_each):
+            raise ValueError(fixed("`from_each` names each role once", "remove the repeated role"))
+        if not self.distinct:
+            raise ValueError(fixed("`distinct: false` is not supported: one person approves an action once "
+                                   "(ADR-0066 §2)", "remove `distinct`, or set it to true"))
+        return self
+
+    def roles(self) -> list[str]:
+        return ([self.from_role] if self.from_role else []) + [r for r in self.from_each or [] if r != self.from_role]
+
+
 class Action(Provenance):
     description: str
     actor: Annotated[list[Union[str, ActorRule]], Field(min_length=1)]
@@ -150,7 +197,7 @@ class Action(Provenance):
     event: str | None = None
     applies_in: list[str] | None = None
     requires: Literal["human"] | None = None
-    approvals: dict[str, Any] | None = None
+    approvals: Approvals | None = None
 
     _added: set[str] = PrivateAttr(default_factory=set)        # params the kernel added, not declared
     _declared_rationale: bool = PrivateAttr(default=False)
@@ -178,8 +225,10 @@ class Action(Provenance):
         if (self.target is None) == (self.creates is None):
             raise ValueError(fixed("an action has exactly one of `target` or `creates`",
                                    "give the action `target` (it acts on an object) or `creates` (it makes one)"))
-        if self.approvals is not None:
-            raise not_yet("approvals", "M0b", "actions.approvals")
+        if self.approvals is not None and self.creates is not None:
+            raise ValueError(fixed("approvals are recorded on the object they are for, so a create action "
+                                   "cannot have them (ADR-0066 §2)",
+                                   "create the object first, then give `approvals` to an action with a `target`"))
         for r in self.actor:
             if isinstance(r, str) and r.startswith("external:") and r != "external:kernel":
                 raise not_yet("external actors other than `external:kernel` (ADR-0028)", "M0b", "actions.actor.external")

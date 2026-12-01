@@ -5,7 +5,7 @@ raises an error it marks as its own gap, it writes a line to a local log. Nothin
 anywhere. A person reads the log with `toprope gaps`, and may send a coordinate upstream
 (ADR-0063 §4).
 
-    {"kind": "not-built", "coord": "schema:actions.approvals", "version": "0.0.0",
+    {"kind": "not-built", "coord": "schema:actions.actor.external", "version": "0.0.0",
      "at": "2026-11-30T10:00:00+00:00", "where": "billing.domain.yaml"}
 
 - **Where the log is.** `TOPROPE_GAPS` names the file, or `off` turns signals off. Without it, the
