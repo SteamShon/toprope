@@ -27,13 +27,17 @@ Link: none (enabler). 파트타임으로 따라오는 연구자와, 세션마다
   - #304 `linkml`·`shacl` 가져오기와 `toprope-export linkml`: 내보낼 때 잃는 것을 줄마다 보여줘요.
 
 **알아둘 것:**
+- **M2 방향이 바뀌었어요.** 모의투자가 아니라 데이터 마트 관리 도메인이에요(연구자, 2026-12-01). 11-30 항목의 "Phase A Q23 재개"는 그때 기준이라 지금은 맞지 않아요.
 - **SHACL 읽기에는 rdflib이 필요해요.** 선택 설치(`toprope[ontology]`)로 두고, 개발 의존성에도 넣어서 CI에서 테스트가 돌아요.
 - **예제는 이번에 새로 썼어요.** `bike-rental.ontology.json`, `greenhouse.linkml.yaml`, `greenhouse.shacl.ttl`이고, 어떤 플랫폼의 문서나 데이터도 복사하지 않았어요.
 
 **진행 중:** 없음.
 
 **당신이 할 일:**
-1. M2 Phase A 인터뷰를 Q23부터 재개해요. Alpaca 키와 salt가 있는 당신의 Mac에서 해야 해요.
+1. M2의 방향을 develop에 반영해요. M2는 모의투자에서 **파트너와 함께 데이터 마트를 관리하는 도메인**으로 바꾸기로 했어요.
+   - 그 결정의 ADR과 새 스펙은 아직 develop에 없어요. develop의 STATUS·ADR-0054·M2-spec은 여전히 모의투자를 말해요.
+   - 다른 세션에서 하던 작업이 있다면 그것을 PR로 올려 develop에 넣어요. 없다면 새로 써요.
+   - 모의투자 기준의 Phase A 인터뷰(Q23에서 멈춤)와 동결된 사전등록은 새 방향에 맞춰 다시 정해야 해요.
 2. maintainer 작업:
    - `v0.1.0` 태그 push
    - M1을 `main`에 릴리스
