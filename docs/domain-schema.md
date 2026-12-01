@@ -25,7 +25,7 @@ readable schemas: [`schema/domain.v1.schema.json`](../schema/domain.v1.schema.js
 | `read` on objects and properties | [Read visibility](#read-visibility-adr-0042) | defined; M0b |
 | `invariants` with `scope: cross`, no `enforced_by`; `within` | [Cross invariants, checked](#cross-invariants-checked-adr-0060) | implemented (ADR-0060): checked by the harness, not guarded |
 | `invariants` with `scope: cross` + `reservations` | [Reservations](#cross-aggregate-invariants-and-reservations) | implemented (ADR-0062), with `blocks` |
-| `operations` | [Operations](#operations-adr-0060) | implemented (ADR-0060) |
+| `operations` | [Operations](#operations-adr-0060) | implemented (ADR-0060); steps that fan out with `for_each` and `from` (ADR-0066) |
 | `timers` | [Timers](#timers) | implemented (ADR-0059); scenario `advance` steps defined, not built |
 | `reactions` | [Reactions](#reactions-adr-0059) | implemented (ADR-0059) |
 | `functions` | [Functions](#functions) | defined; M0b |
@@ -495,6 +495,38 @@ operations:
   - the operation's roles are declared.
 - In the explorer, the `system` actor takes no action on its own: it acts as an operation's
   worker. So a step's action cannot be taken outside its operation.
+
+### A step that fans out (ADR-0066 §3)
+
+A change that must reach every object of a set, known only when the run gets there, is one step
+with `for_each`:
+
+```yaml
+operations:
+  pull_from_shelves:
+    description: Approve the pull, then pull the lot in each store that stocked it.
+    actor: [quality]
+    params: {recall: {ref: Recall}}
+    steps:
+      - do: approve_pull
+        target: params.recall
+      - do: pull_lot
+        for_each: "referrers('stocked')"   # read from the object `from` names, when the step is reached
+        from: params.recall
+        target: item                       # each item in turn; `item` is its id
+```
+
+- **Items.** `for_each` is evaluated with `target` bound to the object `from` names, as it is
+  when the step is reached. It gives a list of objects or ids. The step is taken once for each,
+  in that order, with `item` bound in `target` and `params`. A `from` that names no object refuses
+  the run (`invalid-command`).
+- **Keys.** Each item's command has the key `op:<run>:<k>:<item>`. A resumed run skips the items
+  already written, and applies none of them twice.
+- **Stops.** The run stops at the first item that is not admitted, as at a step. An empty set
+  passes the step.
+- **Checks.** The joint explorer takes each item as a step it can stop after or fail. The TLA+
+  export leaves the operation out, names it, and writes a `left-out` signal (`tla:fan-out`).
+- **Validation.** `for_each` and `from` go together, and `item` is read only in a step with them.
 
 ## Cross invariants, checked (ADR-0060)
 

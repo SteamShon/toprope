@@ -76,9 +76,9 @@ object it touches.
 | Item | Status | PR |
 |---|---|---|
 | ADR-0066: the harness reaches every action; approvals with `from_each`; fan-out steps | ✅ | |
-| The harness: actions on objects with no matrix get cases; string candidates include role names and the world's strings; an `admit` case meets a failing precondition by a param or one property of the world; preconditions read `referrers()` while planning | ✅ | this PR |
-| Approvals (ADR-0015) with `from_each`: `pending` until met, counted by people, reset on change; harness sequences and mutants; joint explorer moves; left out of TLA+ with a signal | ✅ | this PR |
-| Fan-out steps (`for_each`, `from`, `item`): each item keyed, resumable, explored | ⬜ | |
+| The harness: actions on objects with no matrix get cases; string candidates include role names and the world's strings; an `admit` case meets a failing precondition by a param or one property of the world; preconditions read `referrers()` while planning | ✅ | #312 |
+| Approvals (ADR-0015) with `from_each`: `pending` until met, counted by people, reset on change; harness sequences and mutants; joint explorer moves; left out of TLA+ with a signal | ✅ | #313 |
+| Fan-out steps (`for_each`, `from`, `item`): each item keyed, resumable, explored; left out of TLA+ with a signal | ✅ | this PR |
 | The recall example, the schema and the docs | ⬜ | |
 
 - **The harness reaches every action.** An action on an object with no matrix is taken by each role,
@@ -95,6 +95,11 @@ object it touches.
   between); three mutant operators (`skip-approvals`, `lower-count`, `drop-approver`) must be
   caught. The joint explorer takes each approval as a move. TLA+ leaves such an action out
   (`tla:approvals`).
+- **Fan-out steps are built.** A step with `for_each` and `from` is taken once per item of the set,
+  read from the `from` object when the step is reached, with `item` bound. Each item's key is
+  `op:<run>:<k>:<item>`, so a resumed run writes no item twice; an empty set passes the step. The
+  execution and the joint explorer share one reading of a step (`semantics/fanout.py`); the
+  explorer can stop or fail after each item. TLA+ leaves such an operation out (`tla:fan-out`).
 
 ## M0b, M2 to M5
 
