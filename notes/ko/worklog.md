@@ -30,7 +30,7 @@ Link: none (enabler). 파트타임으로 따라오는 연구자와, 세션마다
 - **TLC 빈틈 두 개 (다음 PR).**
   - 한 번도 실행되지 않은 이동이 있으면 `checked, but never took …`로 보고하고, 통과가 아니에요. TLC의 coverage 보고를 읽어요. 이 리포가 CI에서 TLC로 검사하는 선언들에는 그런 이동이 없어요.
   - 선언된 world가 시작부터 불변식을 어기면(drift), `broken at the start (<객체> already breaks <불변식>)`로 보고해요. 전에는 "model mismatch"였어요.
-- **다음:** 이 둘이 머지되면 `v0.3.1`을 한 번에 릴리스해요.
+- **릴리스 `v0.3.1` 준비 (이 정리 PR):** #319–#321을 담아요. `closes.yaml`에 `tla:fan-out`을 적어서, fan-out을 "모델에서 빠짐"으로 기록해 둔 리포는 우회 방법을 지워도 된다는 안내를 받아요.
 
 **진행 중 (이전):** 릴리스 `v0.3.0`.
 - 이 정리 PR: 버전 `0.3.0`, STATUS 정리(`Cleaned for release: v0.3.0`), `closes.yaml`에 `schema:actions.approvals`를 적었어요. 그래서 승인을 "아직 안 만듦"으로 기록해 둔 리포는 우회 방법을 지워도 된다는 안내를 받아요.
