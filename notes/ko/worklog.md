@@ -27,6 +27,11 @@ Link: none (enabler). 파트타임으로 따라오는 연구자와, 세션마다
 
 - **TLC가 fan-out 단계를 모델링해요 (다음 PR).** 탐색기처럼 항목 하나하나가 이동이고, 순서는 world 객체를 선언한 순서(저장소 순서)예요. 비공개 atlas 브랜치의 생성 선언에서 TLC가 탐색기 깊이(9)를 넘는 23단계짜리 반례를 찾았어요. 선언 쪽 불변식이 너무 엄격했던 거라, atlas 생성기에서 고쳐요.
 
+- **TLC 빈틈 두 개 (다음 PR).**
+  - 한 번도 실행되지 않은 이동이 있으면 `checked, but never took …`로 보고하고, 통과가 아니에요. TLC의 coverage 보고를 읽어요. 이 리포가 CI에서 TLC로 검사하는 선언들에는 그런 이동이 없어요.
+  - 선언된 world가 시작부터 불변식을 어기면(drift), `broken at the start (<객체> already breaks <불변식>)`로 보고해요. 전에는 "model mismatch"였어요.
+- **다음:** 이 둘이 머지되면 `v0.3.1`을 한 번에 릴리스해요.
+
 **진행 중 (이전):** 릴리스 `v0.3.0`.
 - 이 정리 PR: 버전 `0.3.0`, STATUS 정리(`Cleaned for release: v0.3.0`), `closes.yaml`에 `schema:actions.approvals`를 적었어요. 그래서 승인을 "아직 안 만듦"으로 기록해 둔 리포는 우회 방법을 지워도 된다는 안내를 받아요.
 - 이게 머지되면 release PR(develop → `main`)을 올려요.

@@ -154,6 +154,7 @@ class Export:
     left_out: dict[str, str] = field(default_factory=dict)    # action → why it is not modeled
     actors: dict[str, str] = field(default_factory=dict)      # role → the actor's id
     steps: list[str] = field(default_factory=list)            # the modeled TLA+ step operators
+    origin: dict[str, str] = field(default_factory=dict)     # step operator → the element it models
 
 
 # -- values ------------------------------------------------------------------------------------
@@ -509,6 +510,7 @@ def export(d: Domain, name: str | None = None, bound: int = BOUND) -> Export:
                 continue
             lines += [s for _, s in steps]
             out.steps += [op for op, _ in steps if op]
+            out.origin.update({op: name_ for op, _ in steps if op})
             continue
         if a.approvals is not None:                     # ADR-0066 §2: not modeled yet
             _left(out.left_out, name_, Unsupported("approvals, which the model does not count yet", "approvals"))
@@ -529,6 +531,7 @@ def export(d: Domain, name: str | None = None, bound: int = BOUND) -> Export:
             continue
         lines += [s for _, s in steps]
         out.steps += [op for op, _ in steps if op]
+        out.origin.update({op: name_ for op, _ in steps if op})
 
     if sysmoves:
         for kind, items in (("reaction", reactions), ("timer", timers)):
@@ -540,6 +543,7 @@ def export(d: Domain, name: str | None = None, bound: int = BOUND) -> Export:
                     continue
                 lines += [s for _, s in steps]
                 out.steps += [o for o, _ in steps]
+                out.origin.update({o: f"{kind} {xid}" for o, _ in steps})
     for op_name, op in sorted(d.operations.items()):
         try:
             steps = _operation(d, op_name, op, actors, ids, lines, post)
@@ -548,6 +552,11 @@ def export(d: Domain, name: str | None = None, bound: int = BOUND) -> Export:
             continue
         lines += [s for _, s in steps]
         out.steps += [o for o, _ in steps]
+        for o, _ in steps:
+            k = o.rsplit("_", 1)[-1]
+            out.origin[o] = (f"operation {op_name}, its start" if o.startswith("Start_") else
+                             f"operation {op_name}, a resumed run" if o.startswith("Resume_") else
+                             f"operation {op_name}, step {k}")
 
     # No move modeled: the next state is the same one (TLC refuses a constant `Next`); the initial
     # states are still checked, and `tlc.partial` says what the left-out moves could change.

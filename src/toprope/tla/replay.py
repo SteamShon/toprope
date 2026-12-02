@@ -28,6 +28,7 @@ from ..errors import fixed
 from ..semantics import refusals
 
 KNOWN, GAP, MISMATCH = "known", "harness gap", "model mismatch"
+START = "broken at the start"     # the world as declared already breaks it: no step to replay
 
 
 @dataclass
@@ -213,6 +214,14 @@ def judge(d: Domain, invariant_op: str | None, steps: list[Step], harness_broken
     """The verdict on one counterexample. `harness_broken` holds the invariant ids the harness
     reports broken for this declaration."""
     inv = next((i for i in d.invariants if invariant_op == "Inv_" + re.sub(r"[^A-Za-z0-9]", "_", i.id)), None)
+    if inv is not None and not steps:          # TLC's first state: the fixtures themselves
+        objects = broken_at_start(d, inv)
+        if objects:
+            return {"verdict": START, "reproduced": True, "invariant": inv.id, "steps": [], "objects": objects,
+                    "why": f"{', '.join(objects)} already break{'s' if len(objects) == 1 else ''} {inv.id} in the "
+                           "world as declared"}
+        return {"verdict": MISMATCH, "reproduced": False, "invariant": inv.id,
+                "why": f"TLC finds {inv.id} broken at the start, and the interpreter does not"}
     if inv is None or not steps:
         return {"verdict": MISMATCH, "reproduced": False, "invariant": invariant_op,
                 "why": "no invariant or no step to replay" if inv is None or not steps else ""}
@@ -233,6 +242,17 @@ def judge(d: Domain, invariant_op: str | None, steps: list[Step], harness_broken
                        f"gave {bad['status']} {bad['code'] or ''} on the interpreter"}
     return {"verdict": KNOWN if inv.id in harness_broken else GAP, "reproduced": True, "invariant": inv.id,
             "steps": outcomes}
+
+
+def broken_at_start(d: Domain, inv: Any) -> list[str]:
+    """The ids of the world's objects that break `inv` as declared, read by the interpreter."""
+    from ..semantics.interpreter import Interpreter
+    fixtures = [next(iter(fx.items())) for fx in d.world.fixtures]
+    by_id = {data["id"]: (obj, data) for obj, data in fixtures}
+    interp = Interpreter(d)
+    interp.scan = lambda t: [(data["id"], data) for obj, data in fixtures if obj == t]
+    return [data["id"] for obj, data in fixtures if obj == inv.on and any(
+        i.id == inv.id for i in interp.violated_invariants(obj, data, by_id.get, scope=inv.scope))]
 
 
 def harness_broken(d: Domain) -> set[str]:

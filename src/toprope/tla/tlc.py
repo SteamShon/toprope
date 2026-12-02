@@ -66,6 +66,23 @@ def partial(d: Domain, e: Any) -> dict[str, list[str]]:
     return out
 
 
+def never_taken(e: Any, tlc_output: str) -> list[str]:
+    """The declaration's elements none of whose step operators TLC ever took, from its coverage
+    report (`-coverage`): an action, a reaction or timer, or an operation's start or step. A model
+    that never takes a move checks nothing about it, so a "checked" that hides one is not a pass.
+    A resumed run is not counted: a run need not stop."""
+    taken: dict[str, int] = {}
+    for name, total in re.findall(r"^<(\w+) line [^>]*>: \d+:(\d+)\s*$", tlc_output, re.MULTILINE):
+        taken[name] = int(total)              # the last report wins: TLC prints one at the end
+    if not taken:
+        return []
+    by: dict[str, list[str]] = {}
+    for op, el in e.origin.items():
+        if not el.endswith("a resumed run"):
+            by.setdefault(el, []).append(op)
+    return sorted(el for el, ops in by.items() if all(taken.get(op, 0) == 0 for op in ops))
+
+
 def model_check(d: Domain, jar: Path, out: Path, stem: str) -> dict[str, Any]:
     """Export `d`, run TLC on it with one worker in `out/stem`, and replay a violation on the
     interpreter. `verdict` is TLC's; `judged` adds the replay's (see PASSING)."""
@@ -73,7 +90,7 @@ def model_check(d: Domain, jar: Path, out: Path, stem: str) -> dict[str, Any]:
     dirp = Path(out) / stem
     write(e, dirp)
     trace = dirp / f"{e.name}.trace.json"
-    cmd = ["java", "-XX:+UseParallelGC", "-cp", str(jar), "tlc2.TLC", "-workers", "1", "-metadir",
+    cmd = ["java", "-XX:+UseParallelGC", "-cp", str(jar), "tlc2.TLC", "-workers", "1", "-coverage", "60", "-metadir",
            str(dirp / "states"), "-dumpTrace", "json", str(trace), "-config", f"{e.name}.cfg", f"{e.name}.tla"]
     r = subprocess.run(cmd, cwd=dirp, capture_output=True, text=True, check=False)
     (dirp / "tlc.out").write_text(r.stdout + r.stderr)
@@ -89,6 +106,9 @@ def model_check(d: Domain, jar: Path, out: Path, stem: str) -> dict[str, Any]:
         from .replay import harness_broken, judge, parse_trace
         inv, steps = parse_trace(r.stdout)
         replay = judge(d, inv, steps, harness_broken(d))
+    idle = never_taken(e, r.stdout) if verdict == "checked" else []
+    if idle:            # a move no reachable state allows: the check says nothing about it
+        verdict = "checked, but never took " + "; ".join(idle) + ": no state the model reaches allows it"
     partly = partial(d, e) if verdict == "checked" else {}
     if partly:          # left-out moves could change what an invariant reads: not a pass
         verdict = "checked in part: " + "; ".join(f"{inv} can change through {', '.join(els)}, which the model leaves out"
@@ -97,5 +117,5 @@ def model_check(d: Domain, jar: Path, out: Path, stem: str) -> dict[str, Any]:
         f"violation: {replay['verdict']}" + (f" ({replay['why']})" if replay.get("why") else "")
     return {"module": e.name, "dir": stem, "replay": replay, "verdict": verdict, "judged": judged,
             "distinct_states": distinct, "broken": broken, "steps": len(e.steps), "left_out": e.left_out,
-            "partial": partly,
+            "partial": partly, "never_taken": idle,
             "trace": str(trace) if trace.exists() else None}

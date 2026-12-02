@@ -110,7 +110,8 @@ Not started. Plans: [`roadmap.md`](roadmap.md).
    - TLC's trace for an operation with a string param does not replay;
    - TLC does not model approvals yet (`left-out` signals); its verdict there is `checked in part`,
      which does not pass, naming each invariant those moves can change. Fan-out steps are modeled
-     since the PRs after `v0.3.0`;
+     since the PRs after `v0.3.0`. TLC also names a move it never took (`checked, but never took`,
+     from its coverage report), and a world broken as declared (`broken at the start`); neither passes;
    - TLC on a whole declaration does not finish: a field an effect increments has no bound, and
      the model is not cut to one invariant's cone of influence (done by hand, outside the
      repository, on 2026-12-02: each slice finished in seconds);
