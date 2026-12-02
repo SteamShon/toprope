@@ -120,3 +120,11 @@ operations:
 - **A fan-out as a reaction** (a change issues one command per related object). A reaction is
   not a run: it cannot be resumed, stopped or failed, and its items cannot be explored the way a
   run's steps are.
+
+## Update, 2026-12-02
+- The TLA+ export now models fan-out steps (§3) whose `from` is a param naming one object: each
+  item is a move, as in the joint explorer, in the order the world's objects are declared. Its
+  "for now" is over for those; approvals (§2) are still left out.
+- A TLC "checked" with left-out moves that can change what an invariant reads is reported as
+  `checked in part`, which does not pass.
+

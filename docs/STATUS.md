@@ -108,8 +108,9 @@ Not started. Plans: [`roadmap.md`](roadmap.md).
    - a precondition that compares an instance's id with a stored string disagrees with the
      harness's copies (objects that link to it are now copied; other stored ids are not);
    - TLC's trace for an operation with a string param does not replay;
-   - TLC does not model approvals or fan-out yet (`left-out` signals). Since the PR after `v0.3.0`, its
-     verdict there is `checked in part`, which does not pass, naming each invariant those moves can change;
+   - TLC does not model approvals yet (`left-out` signals); its verdict there is `checked in part`,
+     which does not pass, naming each invariant those moves can change. Fan-out steps are modeled
+     since the PRs after `v0.3.0`;
    - TLC on a whole declaration does not finish: a field an effect increments has no bound, and
      the model is not cut to one invariant's cone of influence (done by hand, outside the
      repository, on 2026-12-02: each slice finished in seconds);

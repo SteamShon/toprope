@@ -1,6 +1,6 @@
 """Fan-out steps (ADR-0066 §3): a step with `for_each` is taken once for each item of a set read
 when the step is reached, keyed per item, so a resumed run writes no item twice."""
-import json
+import os
 
 import pytest
 from pydantic import ValidationError
@@ -114,11 +114,41 @@ def test_the_explorer_takes_each_item_as_a_step_it_can_stop_after():
     assert any(s.get("item") == "S-1" for s in steps) and not any(s.get("item") == "S-2" for s in steps)
 
 
-def test_the_tla_export_leaves_a_fan_out_operation_out_and_signals_it(tmp_path, monkeypatch):
-    from toprope import gaps
+def test_the_tla_export_models_a_fan_out_operation():
     from toprope.tla import export
-    log = tmp_path / "gaps.jsonl"
-    monkeypatch.setenv(gaps.ENV, str(log))
     e = export(Domain.model_validate(recall_domain()))
-    assert "fans out" in e.left_out["operation pull_from_shelves"]
-    assert ("left-out", "tla:fan-out") in {(r["kind"], r["coord"]) for r in map(json.loads, log.read_text().splitlines())}
+    assert "operation pull_from_shelves" not in e.left_out and "OpStep_pull_from_shelves_2" in e.steps
+
+
+def test_a_from_that_is_not_a_param_naming_one_object_is_left_out():
+    from toprope.tla import export
+    raw = recall_domain()
+    raw["operations"]["pull_from_shelves"]["steps"][1]["from"] = "'R-1'"
+    e = export(Domain.model_validate(raw))
+    assert "`from` that is not a param" in e.left_out["operation pull_from_shelves"]
+
+
+@pytest.mark.skipif(not os.environ.get("TOPROPE_TLC_JAR"), reason="TLC runs where TOPROPE_TLC_JAR names its jar")
+def test_tlc_finds_the_stop_between_two_items_and_the_interpreter_reproduces_it(tmp_path):
+    # Before, the operation was left out and TLC checked a model where no store could be pulled.
+    from pathlib import Path
+
+    from toprope.tla.tlc import model_check
+    raw = recall_domain()
+    raw["invariants"] = [{"id": "pulled-everywhere-or-nowhere", "on": "Recall", "scope": "cross",
+                          "check": "all(referrers('stocked'), s, s.state == 'pulled') or "
+                                   "all(referrers('stocked'), s, s.state == 'stocked')",
+                          "reason": "A lot is never on some shelves of a recall and off others."}]
+    r = model_check(Domain.model_validate(raw), Path(os.environ["TOPROPE_TLC_JAR"]), tmp_path, "t")
+    assert r["verdict"] == "violation" and r["replay"]["reproduced"]
+    steps = [(s["action"], s.get("outcome"), s["target"]) for s in r["replay"]["steps"]]
+    assert ("pull_lot", "stopped", "S-1") in steps
+
+
+@pytest.mark.skipif(not os.environ.get("TOPROPE_TLC_JAR"), reason="TLC runs where TOPROPE_TLC_JAR names its jar")
+def test_tlc_checks_a_fan_out_that_keeps_its_invariant(tmp_path):
+    from pathlib import Path
+
+    from toprope.tla.tlc import model_check
+    r = model_check(Domain.model_validate(recall_domain()), Path(os.environ["TOPROPE_TLC_JAR"]), tmp_path, "t")
+    assert r["verdict"] == "checked" and not r["partial"] and r["distinct_states"] > 3
