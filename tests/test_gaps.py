@@ -50,10 +50,10 @@ def test_a_signal_is_written_once_per_process_and_bad_lines_are_skipped(log):
 
 def test_a_construct_not_built_yet_writes_its_schema_path(log):
     r = load_yaml(TWO.read_text())
-    r["actions"]["hold_seat"]["approvals"] = {"by": ["customer"]}
+    r["actions"]["hold_seat"]["actor"] = ["external:billing"]   # approvals, the example before, are built (ADR-0066)
     with pytest.raises(ValidationError, match="not implemented until M0b"):
         Domain.model_validate(r)
-    assert signals(log) == [("not-built", "schema:actions.approvals")]
+    assert signals(log) == [("not-built", "schema:actions.actor.external")]
 
 
 def test_an_error_marked_as_a_gap_writes_its_id_when_raised_only(log, tmp_path):

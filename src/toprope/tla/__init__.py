@@ -31,7 +31,8 @@ whole number of days from the clock gives `days_since` an error value, failing c
 
 Left out of the model, and named in `Export.left_out`: actions whose object has no matrix, a
 link path to a field some action changes or through a second link, `new.` on a non-creating action, an unknown function, a non-integer number, or a param of a type the model
-cannot enumerate, and an action no actor of the model may take.
+cannot enumerate, an action no actor of the model may take, and an action with approvals
+(ADR-0066 §2), and an operation with a step that fans out (ADR-0066 §3).
 """
 
 from __future__ import annotations
@@ -508,6 +509,9 @@ def export(d: Domain, name: str | None = None, bound: int = BOUND) -> Export:
             lines += [s for _, s in steps]
             out.steps += [op for op, _ in steps if op]
             continue
+        if a.approvals is not None:                     # ADR-0066 §2: not modeled yet
+            _left(out.left_out, name_, Unsupported("approvals, which the model does not count yet", "approvals"))
+            continue
         if tr is None and not joint:
             out.left_out[name_] = f"{obj} has no matrix"
             continue
@@ -715,6 +719,8 @@ def _operation(d: Domain, name: str, op: Any, actors: dict[str, Any], ids: list[
     again while `retries` allows); and resume a stopped run. `last` names each move:
     `<<"op", name, "start", role, params>>`, `<<"op", name, "step", k, outcome, action, target>>`,
     `<<"op", name, "resume">>`."""
+    if any(step.for_each for step in op.steps):        # ADR-0066 §3: not modeled yet
+        raise Unsupported("a step that fans out over a set, which the model does not take yet", "fan-out")
     role = op.actor[0]
     if role not in actors:
         raise Unsupported(f"the role {role}, which no actor of the model has")

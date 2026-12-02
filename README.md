@@ -286,7 +286,7 @@ changes only in a PR that reports a preregistered experiment verdict.
 
 | To | Read |
 |---|---|
-| try it | [`docs/tutorial.md`](docs/tutorial.md) (15 minutes), [`examples/paid-media/`](examples/paid-media/), [`examples/refunds/`](examples/refunds/) |
+| try it | [`docs/tutorial.md`](docs/tutorial.md) (15 minutes), [`examples/paid-media/`](examples/paid-media/), [`examples/refunds/`](examples/refunds/), [`examples/recall/`](examples/recall/) (approvals and fan-out) |
 | see how it works | [`docs/concepts.md`](docs/concepts.md) (every part, and how they work together), [`docs/how-it-works.md`](docs/how-it-works.md), [`docs/domain-model.md`](docs/domain-model.md), [`docs/commits.md`](docs/commits.md) |
 | the problem, at length | [`docs/problem.md`](docs/problem.md) |
 | the design and its claims | [`docs/charter.md`](docs/charter.md), [`docs/architecture.md`](docs/architecture.md) |

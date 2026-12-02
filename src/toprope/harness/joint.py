@@ -54,6 +54,7 @@ class Run:
     step: int = 0               # the next step to take
     tries: int = 0              # failed tries of that step
     params: str = "{}"          # its params, as sorted JSON
+    items: tuple[str, ...] = ()   # the items of a fan-out step already written (ADR-0066 §3)
 
 
 @dataclass(frozen=True)
@@ -63,6 +64,7 @@ class State:
     lag: tuple[tuple[str, int], ...] = ()          # (invariant:object, consecutive broken states)
     pending: tuple[tuple[str, str], ...] = ()      # queued reactions: (reaction, object)
     fired: tuple[tuple[str, str], ...] = ()        # timers fired for the object's current entry
+    approved: tuple[tuple[str, str, str], ...] = ()   # (object, action, role): approvals since it last changed
 
     def data(self) -> dict[str, tuple[str, dict[str, Any]]]:
         return {oid: (obj, json.loads(s)) for oid, obj, s in self.objects}
@@ -91,6 +93,8 @@ class Joint:
         s = factory(self.d, self.h.clock) if factory else ModelSurface(self.d, self.h.clock)
         for oid, (obj, data) in st.data().items():
             s.seed(obj, copy.deepcopy(data))
+        for oid, action, role in st.approved:            # approvals recorded on the way here (ADR-0066 §2)
+            s.do(self.h.world.actors[role], action, oid, self.h.planner.params(self.d.actions[action]), "ja")
         return s
 
     def _do(self, st: State, actor: Any, action: str, target: str, params: dict[str, Any], key: str,
@@ -121,7 +125,15 @@ class Joint:
     # -- moves -----------------------------------------------------------------------------------
     def moves(self, st: State) -> list[tuple[dict[str, Any], State]]:
         """Every move from `st`, each with the reactions it queues and the timers it re-arms."""
-        return [(mv, self._after_move(st, nxt)) for mv, nxt in self._moves(st)]
+        return [(mv, self._reset_approvals(st, self._after_move(st, nxt))) for mv, nxt in self._moves(st)]
+
+    @staticmethod
+    def _reset_approvals(st: State, nxt: State) -> State:
+        """Any change to an object resets its approvals (ADR-0066 §2)."""
+        if not nxt.approved or nxt.objects == st.objects:
+            return nxt
+        before, after = st.data(), nxt.data()
+        return replace(nxt, approved=tuple(x for x in nxt.approved if before.get(x[0]) == after.get(x[0])))
 
     def _after_move(self, st: State, nxt: State) -> State:
         if not self.d.reactions and not self.d.timers:
@@ -175,9 +187,7 @@ class Joint:
         d, out = self.d, []
         objects = st.data()
         for oid, (obj, data) in sorted(objects.items()):
-            tr = d.transitions.get(obj)
-            if tr is None:
-                continue
+            tr = d.transitions.get(obj)       # an object with no matrix is acted on too (ADR-0066 §1)
             for name, a in d.actions.items():
                 if a.target != obj or a.creates is not None:
                     continue
@@ -188,8 +198,13 @@ class Joint:
                                         f"{role} {name} {oid}")
                     if o.get("status") == "ok":
                         out.append(({"actor": f"{role} {actor.id}", "action": name, "target": oid,
-                                     "from": data.get(tr.field), "outcome": "ok", "handoffs": self.outbox},
+                                     "from": data.get(tr.field) if tr else None, "outcome": "ok",
+                                     "handoffs": self.outbox},
                                     replace(st, objects=_freeze(after))))
+                    elif o.get("status") == "pending":          # an approval: a move that changes no object
+                        out.append(({"actor": f"{role} {actor.id}", "action": name, "target": oid,
+                                     "from": data.get(tr.field) if tr else None, "outcome": "pending"},
+                                    replace(st, approved=tuple(sorted({*st.approved, (oid, name, role)})))))
         for op_name, op in sorted(d.operations.items()):
             run = st.run(op_name)
             if run.status == "idle":
@@ -245,28 +260,43 @@ class Joint:
         return evaluate(parse(src), self.interp._env(None, SYSTEM, params))
 
     def _advance(self, st: State, op_name: str, op: Any, run: Run, objects: dict) -> list:
+        from ..semantics.fanout import step_command, step_items
         params = json.loads(run.params)
         k = run.step
         step = op.steps[k]
-        try:
-            target = self._eval(step.target, params)
-            sparams = {p: self._eval(src, params) for p, src in step.params.items()}
+        try:          # a fan-out step: the next item not yet written, read from the objects now (ADR-0066 §3)
+            self._views(objects)
+            items = step_items(self.d, self.interp, step, params, SYSTEM, lambda oid: objects.get(oid))
+            todo = None if items is None else [i for i in items if i not in run.items]
+            if todo == []:                                          # every item written: the step is passed
+                last_step = k + 1 == len(op.steps)
+                nxt = Run("done" if last_step else "running", k + 1, 0, run.params)
+                return [({"actor": "system", "action": step.do, "operation": op_name, "step": k + 1, "target": "-",
+                          "outcome": WRITTEN}, self._with_run(st, op_name, nxt))]
+            item = None if todo is None else todo[0]
+            target, sparams = step_command(self.interp, step, params, SYSTEM, item)
         except EvalError as e:
             return [({"actor": "system", "action": step.do, "operation": op_name, "step": k + 1, "target": "?",
                       "outcome": f"error: {e}"}, self._with_run(st, op_name, replace(run, status="refused")))]
-        last = k + 1 == len(op.steps)
+        more = todo is not None and len(todo) > 1                  # items of this step left after this one
+        last = k + 1 == len(op.steps) and not more
         tr = self.d.transitions.get(self.d.actions[step.do].object_type)
         frm = (objects.get(target, (None, {}))[1] or {}).get(tr.field) if tr else None
         base = {"actor": "system", "action": step.do, "operation": op_name, "step": k + 1, "target": target,
                 "from": frm}
         out = []
+        if item is not None:
+            base["item"] = item
         o, after = self._do(st, SYSTEM, step.do, target, sparams, f"op:{op_name}:{k}", f"{op_name} step {k + 1}")
         if o.get("status") == "ok":
             base["handoffs"] = self.outbox
-            done = Run("done", k + 1, 0, run.params) if last else Run("running", k + 1, 0, run.params)
+            if more:                                               # the same step, the next item
+                done = Run("running", k, 0, run.params, (*run.items, item))
+            else:
+                done = Run("done", k + 1, 0, run.params) if last else Run("running", k + 1, 0, run.params)
             out.append(({**base, "outcome": WRITTEN}, replace(self._with_run(st, op_name, done), objects=_freeze(after))))
             if not last:
-                stopped = Run("stopped", k + 1, 0, run.params)
+                stopped = replace(done, status="stopped")
                 out.append(({**base, "outcome": STOPPED},
                             replace(self._with_run(st, op_name, stopped), objects=_freeze(after))))
         else:

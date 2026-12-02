@@ -45,10 +45,16 @@ class Case:
     expect: dict[str, Any] = field(default_factory=dict)
     gap: str | None = None
     agent: bool = False               # taken by an agent on behalf of the role's person (rule cases)
+    actor: Actor | None = None        # who takes it, when not the role's actor (a second approver)
+    prelude: tuple[tuple[Actor, str, dict[str, Any]], ...] = ()   # (actor, action, params) taken first
+    alone: bool = False               # run without copies of the objects that link to the instance
 
 
 def raw_cell(d: Domain, obj: str, state: str, action: str, role: str) -> Any:
-    """The declared cell for one role: a target state, Deny, "n/a" or "undecided"."""
+    """The declared cell for one role: a target state, Deny, "n/a" or "undecided". An object with no
+    matrix has one cell per action, which admits it and moves nothing: None (ADR-0066 §1)."""
+    if obj not in d.transitions:
+        return None
     c = d.transitions[obj].matrix.get(state, {}).get(action, "undecided")
     if isinstance(c, ByRole):
         c = c.by_role.get(role, "n/a")
@@ -61,6 +67,19 @@ def undecided_cells(d: Domain, world: Any) -> list[str]:
     return sorted({f"{obj}.{st}.{a}" for obj, tr in d.transitions.items() for st in tr.matrix
                    for a, act in d.actions.items() if act.target == obj and act.creates is None
                    for role in world.actors if raw_cell(d, obj, st, a, role) == "undecided"})
+
+
+def approval_expectation(spec: Any, roles: tuple[str, ...]) -> str:
+    """What one call, with no approvals before it, gets from `approvals` (ADR-0066 §2), read from
+    the declaration: "ok" if it completes them alone, "denied" if it counts for nothing, else
+    "pending"."""
+    counts = spec.count is not None and spec.from_role in roles
+    each = next((r for r in spec.from_each or [] if r in roles), None)
+    if not counts and each is None:
+        return "denied"
+    done_count = spec.count is None or (counts and spec.count == 1)
+    done_each = not spec.from_each or (len(spec.from_each) == 1 and each is not None)
+    return "ok" if done_count and done_each else "pending"
 
 
 def cell_expectation(d: Domain, obj: str, state: str, action: str, role: str, c: Any) -> dict[str, Any]:
@@ -82,6 +101,8 @@ class Planner:
         self.w, self.d = world, world.domain
         self.interp = Interpreter(self.d, clock)
         self._fixtures = {data["id"]: (obj, data) for obj, data in world.fixtures}
+        # `referrers()` in a precondition reads the world's objects, as the model it runs on does.
+        self.interp.scan = lambda obj: [(data["id"], data) for o, data in world.fixtures if o == obj]
 
     def lookup(self, oid: str):
         return self._fixtures.get(oid)
@@ -149,18 +170,149 @@ class Planner:
         for name, a in self.d.actions.items():
             if a.creates is not None:
                 out += self._create_cases(name, a)
-            elif a.target in self.d.transitions:
+            elif a.target is not None:           # with a matrix or not: every action is run (ADR-0066 §1)
                 out += self._cell_cases(name, a)
                 out += self._rule_agent_cases(name, a)
                 out += self._param_cases(name, a)
+                out += self._admit_cases(name, a)
                 out += self._precondition_cases(name, a)
                 out += self._boundary_cases(name, a)
+        return self._with_approvals(self._with_reservations(out))
+
+    # -- reservations (ADR-0062 §2) ----------------------------------------------------------------
+    def _with_reservations(self, cases: list[Case]) -> list[Case]:
+        """A case expected to succeed is refused (`reservation`) where the world's objects hold a
+        reservation against it: its action is a `blocks` action and something holds its target, or
+        it would claim a key that is already at `capacity`. The world's objects that link to an
+        instance are copied with each case, so the holders read here are the ones the case meets."""
+        if not self.d.reservations:
+            return cases
+        extra = []
+        for c in cases:
+            why = self._reservation_refuses(c) if c.expect.get("status") == "ok" and c.instance is not None else None
+            if why is not None:
+                ok, c.expect = c.expect, {"status": "denied", "code": "reservation"}
+                # Blocked: the same instance with nothing holding it, where its checks still pass, tests the cell.
+                a, inst = self.d.actions[c.action], c.instance
+                if why == "blocks" and self._alone(inst.data["id"], lambda: self.first_failing(a, inst.data, c.role, c.params)) is None:
+                    extra.append(Case(f"unheld:{c.id}", c.kind, c.obj, c.state, c.action, c.role, inst, c.params, ok,
+                                      agent=c.agent, actor=c.actor, alone=True))
+        return cases + extra
+
+    def _alone(self, oid: str, check: Callable[[], Any]) -> Any:
+        """`check()` with the world's objects that link to `oid` left out of `referrers()`."""
+        links = [n for n, l in self.d.links.items()]
+        scan = self.interp.scan
+        self.interp.scan = lambda obj: [(i, data) for i, data in scan(obj)
+                                        if not any(data.get(k) == oid or (isinstance(data.get(k), list) and oid in data[k])
+                                                   for k in links)]
+        try:
+            return check()
+        finally:
+            self.interp.scan = scan
+
+    def _key(self, r: Any, obj: str, data: dict[str, Any]) -> Any:
+        from ..expr import EvalError, evaluate
+        from ..semantics.interpreter import ObjectView
+        try:
+            v = evaluate(parse(r.key), self.interp._env(ObjectView(self.d, obj, data, self.lookup), None, {}))
+        except EvalError:
+            return None
+        if hasattr(v, "get") and not isinstance(v, str):          # a linked object: the key is its id, as the model reads it
+            v = v.get("id")
+        return v if isinstance(v, str) and v else None
+
+    def _holders(self, r: Any, key: Any, but: str | None = None) -> list[str]:
+        tr = self.d.transitions.get(r.on)
+        return [data["id"] for o, data in self.w.fixtures if o == r.on and data["id"] != but and tr is not None
+                and data.get(tr.field) in r.while_in and self._key(r, o, data) == key]
+
+    def _reservation_refuses(self, c: Case) -> str | None:
+        """"blocks" or "capacity" when a reservation refuses the case, else None."""
+        oid = c.instance.data["id"]
+        for r in self.d.reservations.values():
+            if c.action in r.blocks and self._holders(r, oid):
+                return "blocks"
+            tr = self.d.transitions.get(r.on)
+            if r.on != c.obj or tr is None or r.capacity is None:
+                continue
+            before, after = c.instance.data.get(tr.field), c.expect.get("to") or c.instance.data.get(tr.field)
+            if before not in r.while_in and after in r.while_in:
+                key = self._key(r, c.obj, c.instance.data)
+                if key is not None and len(self._holders(r, key, but=oid)) >= r.capacity:
+                    return "capacity"
+        return None
+
+    # -- approvals (ADR-0066 §2) -------------------------------------------------------------------
+    def _with_approvals(self, cases: list[Case]) -> list[Case]:
+        """A case of an action with approvals that one call does not complete expects `pending`
+        (or `denied: approvals`, where the role counts for nothing). Each state where the action is
+        allowed also gets the sequence: the approvals in turn, the last applying it; a second
+        approval by the same person; and a change to the object in between, which resets them."""
+        ok_cells: dict[tuple[str, str | None, str], Case] = {}
+        for c in cases:
+            if c.kind == "cell" and c.expect.get("status") == "ok" and not c.gap:
+                ok_cells[(c.action, c.state, c.role)] = c
+        extra: list[Case] = []
+        done: set[tuple[str, str | None]] = set()
+        for c in cases:
+            spec = self.d.actions[c.action].approvals
+            if spec is None or c.expect.get("status") != "ok":
+                continue
+            ok_expect = c.expect
+            got = approval_expectation(spec, self.w.actors[c.role].roles)
+            if got != "ok":
+                c.expect = {"status": got, "code": "approvals"}
+            if c.kind == "cell" and got == "pending" and (c.action, c.state) not in done:
+                done.add((c.action, c.state))
+                extra += self._approval_sequence(c, ok_expect, ok_cells)
+        return cases + extra
+
+    def _approvers(self, spec: Any) -> list[Actor] | None:
+        """People who complete `spec` together: `count` people with `from_role` (the world's actor,
+        then copies of it), and the world's actor of each other role in `from_each`."""
+        out: list[Actor] = []
+        if spec.count is not None:
+            base = self.w.actors.get(spec.from_role)
+            if base is None:
+                return None
+            out += [base] + [Actor(f"{base.id}~{k}", base.kind, base.roles, base.attrs) for k in range(1, spec.count)]
+        for r in spec.from_each or []:
+            if spec.count is not None and r == spec.from_role:
+                continue
+            if r not in self.w.actors:
+                return None
+            out.append(self.w.actors[r])
+        return out if len({a.id for a in out}) == len(out) else None
+
+    def _approval_sequence(self, c: Case, ok_expect: dict[str, Any], ok_cells: dict) -> list[Case]:
+        spec = self.d.actions[c.action].approvals
+        people = self._approvers(spec)
+        if not people or len(people) < 2 or any((c.action, c.state, p.roles[0]) not in ok_cells for p in people):
+            return []
+        at = f"{c.obj}.{c.state}.{c.action}"
+        first = [(p, c.action, c.params) for p in people[:-1]]
+        last = people[-1]
+        out = [Case(f"approve:{at}", "approval", c.obj, c.state, c.action, last.roles[0], c.instance, c.params,
+                    ok_expect, actor=last, prelude=tuple(first)),
+               Case(f"approve-twice:{at}", "approval", c.obj, c.state, c.action, people[0].roles[0], c.instance,
+                    c.params, {"status": "denied", "code": "approvals"}, actor=people[0], prelude=tuple(first[:1]))]
+        # A change in between: another action allowed here that leaves the object in this state.
+        tr = self.d.transitions.get(c.obj)
+        change = next((o for (act, st, _), o in ok_cells.items() if st == c.state and act != c.action
+                       and self.d.actions[act].approvals is None and o.instance is not None
+                       and o.instance.data.get("id") == c.instance.data.get("id")
+                       and (tr is None or o.expect.get("to") in (None, c.state))), None)
+        if change is not None:
+            out.append(Case(f"approve-reset:{at}", "approval", c.obj, c.state, c.action, last.roles[0], c.instance,
+                            c.params, {"status": "pending", "code": "approvals"}, actor=last,
+                            prelude=(*first, (self.w.actors[change.role], change.action, change.params))))
         return out
 
     def _cell_cases(self, name: str, a: Action) -> list[Case]:
         out = []
         obj = a.object_type
-        for state in self.d.transitions[obj].matrix:
+        for state in self._states(obj):
             insts = self.w.in_state(obj, state)
             for role in self.w.actors:
                 cid = f"cell:{obj}.{state}.{name}.{role}"
@@ -172,12 +324,70 @@ class Planner:
                 if not self.actor_ok(name, a, role, inst, rules=False):
                     expect = {"status": "denied", "code": "actor"}
                 else:
-                    expect = cell_expectation(self.d, obj, state, name, role, raw_cell(self.d, obj, state, name, role))
+                    expect = self._cell(obj, state, name, role)
                     if expect["status"] == "ok" and (rule := self.rule_refusing(name, a, role, inst)):
                         expect = {"status": "denied", "code": rule}
                     elif expect["status"] == "ok" and (pre := self.first_failing(a, inst.data, role)):
                         expect = {"status": "denied", "code": pre}
                 out.append(Case(cid, "cell", obj, state, name, role, inst, self.params(a), expect))
+        return out
+
+    def _states(self, obj: str) -> list[str | None]:
+        """The matrix's states, or one state, None, for an object with no matrix (ADR-0066 §1)."""
+        tr = self.d.transitions.get(obj)
+        return list(tr.matrix) if tr is not None else [None]
+
+    def _cell(self, obj: str, state: str | None, name: str, role: str) -> dict[str, Any]:
+        """What the cell gives one role; an object with no matrix admits every action."""
+        if obj not in self.d.transitions:
+            return {"status": "ok"}
+        return cell_expectation(self.d, obj, state, name, role, raw_cell(self.d, obj, state, name, role))
+
+    def _admit_cases(self, name: str, a: Action) -> list[Case]:
+        """Where the default params fail a precondition, one case per role with params that pass
+        them all, so the action's effects are checked (ADR-0066 §1). A string param is tried with
+        the declaration's role names, the world's strings and the actors' ids, one param at a
+        time; else one property of the target is set to such a value, where every invariant still
+        holds. Finding none adds nothing."""
+        out = []
+        obj = a.object_type
+        base = self.params(a)
+        strings = [(p, s) for p, s in a.params.items() if s.ref is None and not s.enum and (s.type or "string") == "string"
+                   and not s.many]
+        tr = self.d.transitions.get(obj)
+        props = [(k, v) for k, v in self.d.objects[obj].properties.items() if not (tr and k == tr.field)]
+        if not a.preconditions:
+            return out
+        for role in self.w.actors:
+            done = False
+            for state in self._states(obj):
+                cell = self._cell(obj, state, name, role)
+                if done or cell["status"] != "ok":
+                    continue
+                for inst in self.w.in_state(obj, state):
+                    if done or not self.actor_ok(name, a, role, inst) or self.rule_refusing(name, a, role, inst) \
+                            or self.first_failing(a, inst.data, role) is None:
+                        continue
+                    for p, spec in strings:
+                        hit = next((v for v in self._candidates(spec) if v != base.get(p)
+                                    and self.first_failing(a, inst.data, role, {**base, p: v}) is None), None)
+                        if hit is not None:
+                            out.append(Case(f"admit:{obj}.{state}.{name}.{role}@{inst.data['id']}:{p}={hit}", "param",
+                                            obj, state, name, role, inst, {**base, p: hit}, cell))
+                            done = True
+                            break
+                    for k, spec in ([] if done else props):    # or one property of the object, keeping every invariant
+                        for v in self._candidates(spec):
+                            data = {**inst.data, k: v}
+                            if v == inst.data.get(k) or self.first_failing(a, data, role) is not None \
+                                    or self.interp.violated_invariants(obj, data, self.lookup):
+                                continue
+                            out.append(Case(f"admit:{obj}.{state}.{name}.{role}@{inst.data['id']}:{k}={v}", "param", obj,
+                                            state, name, role, Instance(inst.obj, inst.id, data, inst.path), base, cell))
+                            done = True
+                            break
+                        if done:
+                            break
         return out
 
     def _rule_agent_cases(self, name: str, a: Action) -> list[Case]:
@@ -191,7 +401,7 @@ class Planner:
         obj = a.object_type
         if any(isinstance(r, ActorRule) and r.where for r in a.actor):
             return out
-        for state in self.d.transitions[obj].matrix:
+        for state in self._states(obj):
             if not covering(self.d, name, state):
                 continue
             for role in self.w.actors:
@@ -200,7 +410,7 @@ class Planner:
                 insts = [i for i in self.w.in_state(obj, state) if self.first_failing(a, i.data, role) is None]
                 if not insts or not self.actor_ok(name, a, role, insts[0]):
                     continue
-                expect = cell_expectation(self.d, obj, state, name, role, raw_cell(self.d, obj, state, name, role))
+                expect = self._cell(obj, state, name, role)
                 if expect["status"] != "ok":
                     continue
                 if a.requires == "human":
@@ -224,9 +434,9 @@ class Planner:
                   and (s.enum or s.type in ("boolean", "integer"))]
         if not finite:
             return out
-        for state in self.d.transitions[obj].matrix:
+        for state in self._states(obj):
             for role in self.w.actors:
-                cell = cell_expectation(self.d, obj, state, name, role, raw_cell(self.d, obj, state, name, role))
+                cell = self._cell(obj, state, name, role)
                 if cell["status"] != "ok":
                     continue
                 for k, inst in enumerate(self.w.in_state(obj, state)):
@@ -264,9 +474,9 @@ class Planner:
 
     def _boundary(self, name: str, a: Action, pre: Any):
         obj = a.object_type
-        for state in self.d.transitions[obj].matrix:
+        for state in self._states(obj):
             for role in self.w.actors:
-                if cell_expectation(self.d, obj, state, name, role, raw_cell(self.d, obj, state, name, role))["status"] != "ok":
+                if self._cell(obj, state, name, role)["status"] != "ok":
                     continue
                 for inst in self.w.in_state(obj, state):
                     for data, params in self._variants(a, pre, inst.data):
@@ -301,7 +511,15 @@ class Planner:
             return list(spec.enum)
         return {"integer": list(INTS) + [1000, 10000], "number": list(NUMS) + [1000.0, 10000.0],
                 "boolean": [True, False], "datetime": list(DATES),
-                "string": list(STRS) + sorted({x.id for x in self.w.actors.values()})}[spec.type or "string"]
+                "string": list(STRS) + sorted({x.id for x in self.w.actors.values()}) + self._names()}[spec.type or "string"]
+
+    def _names(self) -> list[str]:
+        """The declaration's role names and the strings its world holds, as candidate values: a
+        precondition comparing a param with a role or a stored string can then hold (ADR-0066 §1)."""
+        found = set(self.d.roles)
+        for _obj, data in self.w.fixtures:
+            found |= {v for k, v in data.items() if isinstance(v, str) and k != "id"}
+        return sorted(found)
 
     def _boundary_cases(self, name: str, a: Action) -> list[Case]:
         """At a precondition's number threshold, the value that just passes and the one that just
@@ -336,9 +554,9 @@ class Planner:
     def _at(self, name: str, a: Action, pre: Any, root: str, attr: str, v: Any):
         obj = a.object_type
         others = [p for p in a.preconditions if p is not pre]
-        for state in self.d.transitions[obj].matrix:
+        for state in self._states(obj):
             for role in self.w.actors:
-                cell = cell_expectation(self.d, obj, state, name, role, raw_cell(self.d, obj, state, name, role))
+                cell = self._cell(obj, state, name, role)
                 if cell["status"] != "ok":
                     continue
                 for inst in self.w.in_state(obj, state):

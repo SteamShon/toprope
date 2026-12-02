@@ -235,15 +235,17 @@ class ReferenceModel:
             state = None if found is None else found[1]
             if found is not None and action is not None and action.creates is None and found[0] != action.object_type:
                 state = None
-            dec = self.interp.decide(cmd, state, self.lookup)
+            approvals = self.approvals(stream) if v and action is not None and action.approvals else []
+            dec = self.interp.decide(cmd, state, self.lookup, approvals)
             for att in dec.attempts:
                 self.store.append_attempt(att)
             if not dec.events:
                 return dec.outcome
             obj = action.object_type if action is not None else None
             applied: list[tuple[str, str, str, str | None]] = []
+            plan = self.d.reservations and dec.outcome.ok          # a pending approval claims nothing
             try:                                                               # step 8: reservations
-                for op in self._plan(cmd, obj, state, dec.outcome.state) if self.d.reservations else []:
+                for op in self._plan(cmd, obj, state, dec.outcome.state) if plan else []:
                     self._apply(op, cmd.actor.ref())
                     applied.append(op)
             except ConcurrencyError:
@@ -267,6 +269,16 @@ class ReferenceModel:
         return Outcome("rejected", "conflict", fixed(
             f"{cmd.target} kept changing; gave up after {MAX_RETRIES} retries.",
             "send the command again; it is safe with the same key"))
+
+    def approvals(self, oid: str) -> list[Event]:
+        """The object's approvals since its last change: any change resets them (ADR-0066 §2)."""
+        out: list[Event] = []
+        for e in self.store.read(oid):
+            if e.kind == "domain":
+                out = []
+            elif e.kind == "approval":
+                out.append(e)
+        return out
 
     def allowed_actions(self, oid: str, actor: Actor, on_behalf_of: Actor | None = None,
                         grant: Grant | None = None) -> list[str]:

@@ -137,6 +137,16 @@ class Harness:
             s.seed(obj, copy.deepcopy(data))
         return s
 
+    def _seed_referrers(self, s: Surface, obj: str, was: str, oid: str, n: int) -> None:
+        """The world's objects that link to a case's instance, copied to link to its copy, so
+        `referrers()` reads on the copy what the cases were planned from (ADR-0066 §1)."""
+        links = [name for name, l in self.d.links.items() if l.to == obj]
+        for other, data in self.world.fixtures:
+            hit = {k: data[k] for k in links if data.get(k) == was or (isinstance(data.get(k), list) and was in data[k])}
+            if hit:
+                moved = {k: (oid if v == was else [oid if x == was else x for x in v]) for k, v in hit.items()}
+                s.seed(other, {**copy.deepcopy(data), **moved, "id": f"{data['id']}~h{n}"})
+
     def _check_invariants(self, s: Surface, level: str, case: str, obj: str, oid: str) -> None:
         st = s.state(oid)
         if st is None:
@@ -155,13 +165,18 @@ class Harness:
             for n, c in enumerate(cases):
                 if c.gap:
                     continue
-                actor = self.world.actors[c.role]
+                actor = c.actor or self.world.actors[c.role]
                 oid = f"{c.instance.data['id']}~h{n}" if c.instance else f"{c.obj}~h{n}"
                 if c.instance:
                     s.seed(c.obj, {**copy.deepcopy(c.instance.data), "id": oid})
+                    if not c.alone:
+                        self._seed_referrers(s, c.obj, c.instance.data["id"], oid, n)
                     shown = s.allowed(actor, oid)
                     if shown is not None:
                         side[c.id + "#allowed"] = sorted(shown)
+                for k, (who, act, ps) in enumerate(c.prelude):     # approvals and changes before it
+                    side[f"{c.id}#before{k}"] = s.do(who, act, oid, ps, f"h{n}b{k}")
+                before = s.state(oid)
                 if c.agent:
                     from ..identity import Caller
                     from .cases import agent_grant, agent_of
@@ -169,6 +184,8 @@ class Harness:
                 else:
                     o = s.do(actor, c.action, oid, c.params, f"h{n}")
                 obs[c.id] = o
+                if o.get("status") == "pending" and s.state(oid) != before:     # an approval changes nothing
+                    self.findings.append(Finding("approval", level, c.id, {"before": before, "after": s.state(oid)}))
                 expect = c.expect if s.compares is None else {k: v for k, v in c.expect.items() if k != "reason"}
                 if not matches(expect, o, self.d, c.obj):
                     kind = "invariant" if o.get("code") == "invariant-guard" else "expectation"

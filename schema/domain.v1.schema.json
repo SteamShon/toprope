@@ -494,12 +494,37 @@
               },
               "within": {
                 "$ref": "#/$defs/fixed_duration"
+              },
+              "from_each": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "minItems": 1,
+                "uniqueItems": true
               }
             },
-            "required": [
-              "count",
-              "from_role"
+            "anyOf": [
+              {
+                "required": [
+                  "count",
+                  "from_role"
+                ]
+              },
+              {
+                "required": [
+                  "from_each"
+                ]
+              }
             ],
+            "dependentRequired": {
+              "count": [
+                "from_role"
+              ],
+              "from_role": [
+                "count"
+              ]
+            },
             "additionalProperties": false
           },
           "source": {
@@ -831,12 +856,28 @@
                     "type": "string",
                     "description": "check-language expression (docs/domain-schema.md)"
                   }
+                },
+                "for_each": {
+                  "type": "string",
+                  "description": "a fan-out step's set, read from the object `from` names (ADR-0066)"
+                },
+                "from": {
+                  "type": "string",
+                  "description": "check-language expression: the object `for_each` is read from"
                 }
               },
               "required": [
                 "do",
                 "target"
               ],
+              "dependentRequired": {
+                "for_each": [
+                  "from"
+                ],
+                "from": [
+                  "for_each"
+                ]
+              },
               "additionalProperties": false
             }
           },
