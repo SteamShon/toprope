@@ -54,17 +54,28 @@
    the held-out items and the verdict rules. An agent drafts rules or thresholds only when the
    researcher asks, marked `draft`.
 
+## Answered (2026-12-02)
+- **② is judged by people inside the company, through an evaluation of questions and answers.**
+  The researcher does not judge it; they are still learning the company's policies and systems
+  ("나도 아직 회사 내부의 정책이나 시스템을 이해를 못해서 내가 안 할 거고 회사 내부의 챗봇으로 해서
+  Q&A를 쌓을 거야. 정답은 사람이 판정하게 할 거고. 그걸 이밸류에이션으로 돌릴 거고").
+  - The company's internal chatbot answers questions from the package and the overlay.
+  - The questions and answers are kept.
+  - People who know the answer judge each one; their judgment is the label.
+  - The labelled set is run as an evaluation.
+
+  This meets ADR-0030: the judges are not the builder. The questions, answers and labels stay in
+  the company, as any held-out set does (human-only). This repository records only the protocol
+  and the scores.
+- **ADR-0054's setup stays as it is**, unused ("그냥 놔둬도 될 것 같아").
+
 ## Open questions (for the researcher)
-1. **② needs an expert who is not the builder (ADR-0030).** The researcher builds both the
-   package and, with an agent, Toprope. Who judges ②, or does ② stay an observation, as in
-   ADR-0054?
-2. **The seeds.** ADR-0054's preregistered draw seeds problems into a declaration. Here the
+1. **The seeds.** ADR-0054's preregistered draw seeds problems into a declaration. Here the
    declarations are generated. Are the seeds placed in the package's data, in the overlay, or in
    the generator?
-3. **The UI.** Toprope generates an authoring UI for its self domains (roadmap, M1). Is M2's UI
-   that one, generated from the company's declaration, or one the package builds?
-4. **ADR-0054's setup** (the paper-trading binding, the sealed held-out items): keep it unused,
-   or retire it with this record?
+2. **The UI.** Toprope generates no UI yet: the roadmap puts it in M0b (`toprope-shell`, the
+   representation compiler), not started. Is M2's UI one Toprope generates from the company's
+   declaration (M0b's first slice, built for M2), or one the package builds?
 
 ## Consequences
 - On acceptance:
