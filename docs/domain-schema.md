@@ -524,8 +524,10 @@ operations:
   already written, and applies none of them twice.
 - **Stops.** The run stops at the first item that is not admitted, as at a step. An empty set
   passes the step.
-- **Checks.** The joint explorer takes each item as a step it can stop after or fail. The TLA+
-  export leaves the operation out, names it, and writes a `left-out` signal (`tla:fan-out`).
+- **Checks.** The joint explorer and TLC take each item as a step the run can stop after, be
+  refused at, or fail, in the order the world's objects are declared (the store's order). TLC
+  models a step whose `from` is a param naming one object; another `from` leaves the operation
+  out, with a `left-out` signal (`tla:fan-out-from`).
 - **Validation.** `for_each` and `from` go together, and `item` is read only in a step with them.
 
 ## Cross invariants, checked (ADR-0060)

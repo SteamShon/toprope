@@ -120,6 +120,7 @@ OpCountP(l, P(_)) == IF Tag(l) # "l" THEN E ELSE LET s == Preds(l, P) IN
                      IF \E k \in 1..Len(s) : NotBool(s[k]) THEN E
                      ELSE I(Cardinality({k \in 1..Len(s) : s[k] = B(TRUE)}))
 Names(r, l, sid) == LET v == Get(r, l) IN v = sid \/ (Tag(v) = "l" /\ \E k \in 1..Len(v[2]) : v[2][k] = sid)
+Ids(v) == [k \in 1..Len(v[2]) |-> IF Tag(v[2][k]) = "r" THEN Get(v[2][k][2], "id")[2] ELSE v[2][k][2]]
 Refs(F, ids, l, sid) == LET sel == SelectSeq(ids, LAMBDA x : x \in DOMAIN F /\ Names(F[x], l, sid))
                         IN L([k \in 1..Len(sel) |-> R(F[sel[k]])])
 """
@@ -427,7 +428,7 @@ def export(d: Domain, name: str | None = None, bound: int = BOUND) -> Export:
     init = "\n          \\/ ".join(f"obj = {x}" for x in starts)
     extra_init = []
     if d.operations:
-        lines.append('IdleRun == [status |-> "idle", step |-> 0, tries |-> 0, params |-> [x \\in {} |-> N]]')
+        lines.append('IdleRun == [status |-> "idle", step |-> 0, tries |-> 0, items |-> {}, params |-> [x \\in {} |-> N]]')
         lines.append("Settled == \\A r \\in DOMAIN runs : runs[r].status # \"running\"")
         extra_init.append(f"runs = [r \\in {{{', '.join(tla_str(o) for o in sorted(d.operations))}}} |-> IdleRun]")
     else:
@@ -721,8 +722,6 @@ def _operation(d: Domain, name: str, op: Any, actors: dict[str, Any], ids: list[
     again while `retries` allows); and resume a stopped run. `last` names each move:
     `<<"op", name, "start", role, params>>`, `<<"op", name, "step", k, outcome, action, target>>`,
     `<<"op", name, "resume">>`."""
-    if any(step.for_each for step in op.steps):        # ADR-0066 §3: not modeled yet
-        raise Unsupported("a step that fans out over a set, which the model does not take yet", "fan-out")
     role = op.actor[0]
     if role not in actors:
         raise Unsupported(f"the role {role}, which no actor of the model has")
@@ -745,7 +744,7 @@ def _operation(d: Domain, name: str, op: Any, actors: dict[str, Any], ids: list[
     start = ident("Start", name)
     out.append((start, f"{start} ==" + (f" \\E {args} :" if args else "") +
                 f"\n    /\\ runs[{q}].status = \"idle\"" +
-                f"\n    /\\ runs' = [runs EXCEPT ![{q}] = [status |-> \"running\", step |-> 0, tries |-> 0, "
+                f"\n    /\\ runs' = [runs EXCEPT ![{q}] = [status |-> \"running\", step |-> 0, tries |-> 0, items |-> {{}}, "
                 f"params |-> {params_fn}]]" +
                 f"\n    /\\ UNCHANGED obj\n    /\\ last' = <<\"op\", {q}, \"start\", {tla_str(role)}, {params_rec}>>" +
                 "".join(f"\n    /\\ {k}" for k in lagged)))
@@ -756,6 +755,9 @@ def _operation(d: Domain, name: str, op: Any, actors: dict[str, Any], ids: list[
             raise Unsupported(f"the step {step.do}, which the model leaves out")
         if any(p not in a.params or a.params[p].optional for p in step.params):
             raise Unsupported(f"an optional param of {step.do} in a step", gap="optional-param-in-step")
+        if step.for_each is not None:                   # ADR-0066 §3: one move per item
+            out.append(_fan_out_step(d, name, op, k, step, a, ex_params, defined, lagged))
+            continue
         ex = Expr(d, a.object_type, "Actor_system", ex_params, True)
         tid = ex(step.target)
         sargs = [ex(step.params[p]) for p, s in a.params.items() if not s.optional]
@@ -792,6 +794,71 @@ def _operation(d: Domain, name: str, op: Any, actors: dict[str, Any], ids: list[
                     f"    /\\ runs' = [runs EXCEPT ![{q}].status = \"running\"] /\\ UNCHANGED obj\n"
                     f"    /\\ last' = <<\"op\", {q}, \"resume\">>" + "".join(f"\n    /\\ {x}" for x in lagged)))
     return out
+
+
+def _fan_out_step(d: Domain, name: str, op: Any, k: int, step: Any, a: Any, ex_params: dict[str, str],
+                  defined: list[str], lagged: list[str]) -> tuple[str, str]:
+    """A step with `for_each` (ADR-0066 §3), as the explorer takes it: the set is read from the
+    object `from` names, as it is now; the first item not yet written is taken (written, stopped
+    after, refused or failed), and the run stays on the step while items are left; the last item
+    moves it on. With none left (an empty set, or a run resumed after its last item), one move
+    passes the step. A `from` that names no object refuses the run. The run keeps the items written
+    (`items`), as the execution's keys do."""
+    m = re.fullmatch(r"params\.([A-Za-z_][A-Za-z0-9_]*)", (step.from_ or "").strip())
+    spec = op.params.get(m.group(1)) if m else None
+    if spec is None or spec.ref is None or spec.many:
+        raise Unsupported("a `from` that is not a param naming one object", gap="fan-out-from")
+    q = tla_str(name)
+    fid = Expr(d, a.object_type, "Actor_system", ex_params, True)(step.from_)
+    items = Expr(d, spec.ref, "Actor_system", ex_params, True)(step.for_each)
+    tid = Expr(d, a.object_type, "Actor_system", ex_params, True, {"item": "S(it)"})(step.target)
+    sargs = [Expr(d, a.object_type, "Actor_system", ex_params, True, {"item": "S(it)"})(step.params[p])
+             for p, s in a.params.items() if not s.optional]
+    call = "(t[2]" + "".join(f", {x}" for x in sargs) + ")"
+    last_step = k + 1 == len(op.steps)
+    after = '"done"' if last_step else '"running"'
+
+    def moved(outcome: str, target: str) -> str:
+        return f"last' = <<\"op\", {q}, \"step\", {k + 1}, \"{outcome}\", {tla_str(step.do)}, {target}>>"
+
+    on = (f"[runs EXCEPT ![{q}].step = IF more THEN {k} ELSE {k + 1}, ![{q}].tries = 0, "
+          f"![{q}].items = IF more THEN @ \\cup {{it}} ELSE {{}}")
+    tgt = 'IF Tag(t) = "s" THEN t[2] ELSE "?"'
+    branches = [
+        (f"/\\ Tag(t) = \"s\" /\\ {ident('Do', step.do, 'system')}{call}\n"
+         f"                      /\\ runs' = {on}, ![{q}].status = IF more THEN \"running\" ELSE {after}]\n"
+         f"                      /\\ {moved('written', tgt)}"),
+        (f"/\\ Tag(t) = \"s\" /\\ {ident('Do', step.do, 'system')}{call}"
+         + (" /\\ more" if last_step else "") + "\n"
+         f"                      /\\ runs' = {on}, ![{q}].status = \"stopped\"]\n"
+         f"                      /\\ {moved('stopped', tgt)}"),
+        (f"/\\ ~(Tag(t) = \"s\" /\\ {ident('Can', step.do, 'system')}{call})\n"
+         f"                      /\\ runs' = [runs EXCEPT ![{q}].status = \"refused\"] /\\ UNCHANGED obj\n"
+         f"                      /\\ {moved('refused', tgt)}"),
+        (f"/\\ runs' = [runs EXCEPT ![{q}].tries = @ + 1, ![{q}].status = "
+         f"IF runs[{q}].tries + 1 > {op.retries} THEN \"failed\" ELSE \"running\"] /\\ UNCHANGED obj\n"
+         f"                      /\\ {moved('failed', tgt)}")]
+    opn = ident("OpStep", name, str(k + 1))
+    body = (f"{opn} ==\n    /\\ runs[{q}].status = \"running\" /\\ runs[{q}].step = {k}\n"
+            f"    /\\ LET f == {fid}\n"
+            f"           xs == IF Tag(f) = \"s\" /\\ f[2] \\in DOMAIN obj THEN (LET o == obj[f[2]] IN {items}) ELSE E\n"
+            f"           todo == IF Tag(xs) = \"l\" THEN SelectSeq(Ids(xs), LAMBDA x : x \\notin runs[{q}].items) ELSE <<>>\n"
+            f"       IN \\/ /\\ Tag(xs) # \"l\"\n"
+            f"             /\\ runs' = [runs EXCEPT ![{q}].status = \"refused\"] /\\ UNCHANGED obj\n"
+            f"             /\\ {moved('refused', '"?"')}\n"
+            f"          \\/ /\\ Tag(xs) = \"l\" /\\ Len(todo) = 0\n"
+            f"             /\\ runs' = [runs EXCEPT ![{q}].step = {k + 1}, ![{q}].tries = 0, ![{q}].items = {{}}, "
+            f"![{q}].status = {after}]\n"
+            f"             /\\ UNCHANGED obj /\\ {moved('written', '"-"')}\n"
+            f"          \\/ /\\ Tag(xs) = \"l\" /\\ Len(todo) > 0\n"
+            f"             /\\ LET it == todo[1]\n"
+            f"                   more == Len(todo) > 1\n"
+            f"                   t == {tid}\n"
+            f"               IN \\/ " + "\n                  \\/ ".join(branches) +
+            "".join(f"\n    /\\ {x}" for x in lagged))
+    if not any(o.startswith(ident("Do", step.do, "system") + "(") for o in defined):
+        raise Unsupported(f"the step {step.do}, which the model leaves out")
+    return opn, body
 
 
 def _queued(d: Domain, modeled: list[str], lines: list[str], left_out: dict[str, str]) -> tuple[dict, dict]:
