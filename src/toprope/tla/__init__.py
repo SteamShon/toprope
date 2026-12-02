@@ -548,7 +548,9 @@ def export(d: Domain, name: str | None = None, bound: int = BOUND) -> Export:
         lines += [s for _, s in steps]
         out.steps += [o for o, _ in steps]
 
-    nxt = " \\/ ".join(out.steps) if out.steps else "FALSE"
+    # No move modeled: the next state is the same one (TLC refuses a constant `Next`); the initial
+    # states are still checked, and `tlc.partial` says what the left-out moves could change.
+    nxt = " \\/ ".join(out.steps) if out.steps else "UNCHANGED vars"
     lines += [f"Next == {nxt}", "Spec == Init /\\ [][Next]_vars",
               f"Bound == TLCGet(\"distinct\") < {bound}", "===="]
     out.module = "\n".join(lines) + "\n"
