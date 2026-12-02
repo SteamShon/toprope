@@ -2,15 +2,15 @@
 
 - Link: ③ works as built (the gate and the tools generated from the declarations are used for
   real), ① iterate safely (a change to a shared rule waits for every owner), ② model is right
-  (observed) · Status: **proposed**, 2026-12-02. The researcher moved M2 from paper trading to the
+  (judged by people in the company) · Status: **accepted**, 2026-12-02, decided by SteamShon ("이대로 가자"). The researcher moved M2 from paper trading to the
   domain package they build at work. In their words: can what they made by hand be put in
   Toprope's declaration form, and can a repository take it as a dependency and get MCP and a UI
   from it ("결국 … 손으로 만든것들이 toprope 스펙 형태로 정리할수 있을지, 그리고 그대로 overlay에
   가져가서 디펜던시로, mcp랑 ui만들수 있을지가 m2일거 같고, 내가 회사에서 이 도메인 만들고 있으니
-  제일 fresh하게 해볼수있고 의미도 있을거 같아"). Drafted by the assistant. The open questions
-  below are the researcher's to answer before acceptance.
-- Supersedes: ADR-0054's choice of domain (paper trading). Its rules on who seeds, freezing,
-  the sealed key and the draw stay, unless this record's open questions change them.
+  제일 fresh하게 해볼수있고 의미도 있을거 같아"). Drafted by the assistant; the researcher answered each
+  open question (below).
+- Supersedes: ADR-0054's choice of domain (paper trading), and its "② only observed". Its rules on
+  freezing, the sealed key and the preregistered draw stay.
 - Amends: `docs/roadmap.md` (M2's domain) and `docs/experiments/M2-design.md`, once accepted.
 
 ## Context
@@ -35,7 +35,7 @@
   rules are fresh and the use is real (③). The package exists before Toprope: it tests whether
   Toprope can take a domain someone already built, the brownfield case the README calls primary.
 
-## Decision (proposed)
+## Decision
 1. **M2's domain is the researcher's domain package.**
    - The questions it answers:
      - **Expressible.** Can what the package holds be put in Toprope's declaration form? It must
@@ -69,18 +69,29 @@
   and the scores.
 - **ADR-0054's setup stays as it is**, unused ("그냥 놔둬도 될 것 같아").
 
-## Open questions (for the researcher)
-1. **The seeds.** ADR-0054's preregistered draw seeds problems into a declaration. Here the
-   declarations are generated. Are the seeds placed in the package's data, in the overlay, or in
-   the generator?
-2. **The UI.** Toprope generates no UI yet: the roadmap puts it in M0b (`toprope-shell`, the
-   representation compiler), not started. Is M2's UI one Toprope generates from the company's
-   declaration (M0b's first slice, built for M2), or one the package builds?
+- **The seeds go into the generation's sources, mostly the overlay.**
+  - A seeded problem is a change request the checks must catch.
+  - Most are edits to a company overlay, where real incidents start. Examples: one system's value
+    changed alone (drift); a system's owning team removed or wrong; a value changed without every
+    team's acceptance.
+  - Some are edits to the package's data. Examples: a domain no role owns; a component missing
+    from a rule key it uses.
+  - None goes into the generator: that would test Toprope's code, not the domain.
+  - The preregistered draw picks them (ADR-0054), and a person writes them.
+- **The UI is one Toprope generates from the company's declaration.**
+  - M2 asks whether a dependent repository gets a UI from the declaration. A UI the package
+    builds would test the package, not Toprope.
+  - Toprope has none yet, so M0b's first slice is built for M2: a general UI over the gate
+    (`toprope-server`). It shows the objects and their states, the actions an actor may take and
+    why one is refused, and takes proposals, acceptances and merges.
+  - Views that only make sense in the package's field (maps, cards) stay the package's.
+  - Its scope is a separate ADR.
 
 ## Consequences
-- On acceptance:
+- Next:
   - `docs/roadmap.md` and `docs/experiments/M2-design.md` are rewritten for the new domain;
-  - STATUS's M2 rows are updated;
+  - an ADR scopes the UI's first slice;
+  - STATUS's M2 rows are updated (this PR);
   - the claim-status table stays as it is.
 - The fixes this domain needs land as ordinary PRs, with unrelated examples (#311–#321 are the
   first).
