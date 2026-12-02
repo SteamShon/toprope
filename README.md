@@ -182,8 +182,8 @@ Toprope's own repository holds the framework; your declarations, bindings and to
 (ADR-0063's layers). Pin a release tag:
 
 ```bash
-uv add "toprope @ git+https://github.com/steamshon/toprope@v0.3.0"            # or pip install "toprope @ git+…"
-uv add "toprope[ontology] @ git+https://github.com/steamshon/toprope@v0.3.0"  # with SHACL import (rdflib)
+uv add "toprope @ git+https://github.com/steamshon/toprope@v0.3.1"            # or pip install "toprope @ git+…"
+uv add "toprope[ontology] @ git+https://github.com/steamshon/toprope@v0.3.1"  # with SHACL import (rdflib)
 ```
 
 Then `toprope-verify`, `toprope-harness`, `toprope-import`, `toprope-server` and the other
