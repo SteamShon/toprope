@@ -79,7 +79,8 @@ object it touches.
 | The harness: actions on objects with no matrix get cases; string candidates include role names and the world's strings; an `admit` case meets a failing precondition by a param or one property of the world; preconditions read `referrers()` while planning | ✅ | #312 |
 | Approvals (ADR-0015) with `from_each`: `pending` until met, counted by people, reset on change; harness sequences and mutants; joint explorer moves; left out of TLA+ with a signal | ✅ | #313 |
 | Fan-out steps (`for_each`, `from`, `item`): each item keyed, resumable, explored; left out of TLA+ with a signal | ✅ | #314 |
-| The recall example (`examples/recall/`), the schema and the docs; the harness copies the objects that point at a case's instance | ✅ | this PR |
+| The recall example (`examples/recall/`), the schema and the docs; the harness copies the objects that point at a case's instance | ✅ | #315 |
+| The harness expects reservation refusals (`blocks`, `capacity`); a blocked case also runs unheld, so the cell is still tested | ✅ | this PR |
 
 - **The harness reaches every action.** An action on an object with no matrix is taken by each role,
   like a matrix cell whose answer is "allowed". Where the default params fail a precondition, an
@@ -103,6 +104,10 @@ object it touches.
 - **The harness copies referrers with each case.** A case runs on a copy of its instance; the world's
   objects that link to the instance are now copied to link to the copy, so `referrers()` reads
   what the case was planned from. The recall example found this.
+- **The harness expects reservation refusals.** A case expected to succeed is expected `denied:
+  reservation` where the world's objects hold its target against a `blocks` action, or its claim
+  meets a key at `capacity`. A blocked case also runs on the same instance with nothing holding
+  it (`unheld:`), where its checks still pass, so the cell itself is still tested.
 
 ## M0b, M2 to M5
 
@@ -134,7 +139,6 @@ Not started. Plans: [`roadmap.md`](roadmap.md).
 3. The gaps the first declarations of the data-loading spec and of a seam between teams (both kept
    outside this repository) showed in Toprope. The harness reach, approvals and fan-out are built
    in umbrella `umbrella/approvals-and-fan-out` (ADR-0066). Left:
-   - the harness's cell expectations do not account for reservations;
    - a precondition that compares an instance's id with a stored string disagrees with the
      harness's copies (objects that link to it are now copied; other stored ids are not);
    - TLC's trace for an operation with a string param does not replay;

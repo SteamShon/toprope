@@ -47,6 +47,7 @@ class Case:
     agent: bool = False               # taken by an agent on behalf of the role's person (rule cases)
     actor: Actor | None = None        # who takes it, when not the role's actor (a second approver)
     prelude: tuple[tuple[Actor, str, dict[str, Any]], ...] = ()   # (actor, action, params) taken first
+    alone: bool = False               # run without copies of the objects that link to the instance
 
 
 def raw_cell(d: Domain, obj: str, state: str, action: str, role: str) -> Any:
@@ -176,7 +177,71 @@ class Planner:
                 out += self._admit_cases(name, a)
                 out += self._precondition_cases(name, a)
                 out += self._boundary_cases(name, a)
-        return self._with_approvals(out)
+        return self._with_approvals(self._with_reservations(out))
+
+    # -- reservations (ADR-0062 §2) ----------------------------------------------------------------
+    def _with_reservations(self, cases: list[Case]) -> list[Case]:
+        """A case expected to succeed is refused (`reservation`) where the world's objects hold a
+        reservation against it: its action is a `blocks` action and something holds its target, or
+        it would claim a key that is already at `capacity`. The world's objects that link to an
+        instance are copied with each case, so the holders read here are the ones the case meets."""
+        if not self.d.reservations:
+            return cases
+        extra = []
+        for c in cases:
+            why = self._reservation_refuses(c) if c.expect.get("status") == "ok" and c.instance is not None else None
+            if why is not None:
+                ok, c.expect = c.expect, {"status": "denied", "code": "reservation"}
+                # Blocked: the same instance with nothing holding it, where its checks still pass, tests the cell.
+                a, inst = self.d.actions[c.action], c.instance
+                if why == "blocks" and self._alone(inst.data["id"], lambda: self.first_failing(a, inst.data, c.role, c.params)) is None:
+                    extra.append(Case(f"unheld:{c.id}", c.kind, c.obj, c.state, c.action, c.role, inst, c.params, ok,
+                                      agent=c.agent, actor=c.actor, alone=True))
+        return cases + extra
+
+    def _alone(self, oid: str, check: Callable[[], Any]) -> Any:
+        """`check()` with the world's objects that link to `oid` left out of `referrers()`."""
+        links = [n for n, l in self.d.links.items()]
+        scan = self.interp.scan
+        self.interp.scan = lambda obj: [(i, data) for i, data in scan(obj)
+                                        if not any(data.get(k) == oid or (isinstance(data.get(k), list) and oid in data[k])
+                                                   for k in links)]
+        try:
+            return check()
+        finally:
+            self.interp.scan = scan
+
+    def _key(self, r: Any, obj: str, data: dict[str, Any]) -> Any:
+        from ..expr import EvalError, evaluate
+        from ..semantics.interpreter import ObjectView
+        try:
+            v = evaluate(parse(r.key), self.interp._env(ObjectView(self.d, obj, data, self.lookup), None, {}))
+        except EvalError:
+            return None
+        if hasattr(v, "get") and not isinstance(v, str):          # a linked object: the key is its id, as the model reads it
+            v = v.get("id")
+        return v if isinstance(v, str) and v else None
+
+    def _holders(self, r: Any, key: Any, but: str | None = None) -> list[str]:
+        tr = self.d.transitions.get(r.on)
+        return [data["id"] for o, data in self.w.fixtures if o == r.on and data["id"] != but and tr is not None
+                and data.get(tr.field) in r.while_in and self._key(r, o, data) == key]
+
+    def _reservation_refuses(self, c: Case) -> str | None:
+        """"blocks" or "capacity" when a reservation refuses the case, else None."""
+        oid = c.instance.data["id"]
+        for r in self.d.reservations.values():
+            if c.action in r.blocks and self._holders(r, oid):
+                return "blocks"
+            tr = self.d.transitions.get(r.on)
+            if r.on != c.obj or tr is None or r.capacity is None:
+                continue
+            before, after = c.instance.data.get(tr.field), c.expect.get("to") or c.instance.data.get(tr.field)
+            if before not in r.while_in and after in r.while_in:
+                key = self._key(r, c.obj, c.instance.data)
+                if key is not None and len(self._holders(r, key, but=oid)) >= r.capacity:
+                    return "capacity"
+        return None
 
     # -- approvals (ADR-0066 §2) -------------------------------------------------------------------
     def _with_approvals(self, cases: list[Case]) -> list[Case]:

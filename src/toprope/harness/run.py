@@ -169,7 +169,8 @@ class Harness:
                 oid = f"{c.instance.data['id']}~h{n}" if c.instance else f"{c.obj}~h{n}"
                 if c.instance:
                     s.seed(c.obj, {**copy.deepcopy(c.instance.data), "id": oid})
-                    self._seed_referrers(s, c.obj, c.instance.data["id"], oid, n)
+                    if not c.alone:
+                        self._seed_referrers(s, c.obj, c.instance.data["id"], oid, n)
                     shown = s.allowed(actor, oid)
                     if shown is not None:
                         side[c.id + "#allowed"] = sorted(shown)
