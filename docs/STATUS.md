@@ -6,7 +6,7 @@ this page); plans live in [`roadmap.md`](roadmap.md) and the milestone and exper
 Every PR into `develop` or an `umbrella/*` branch fixes any line here it makes untrue, or says
 why not; each release trims it ([`AGENTS.md`](../AGENTS.md), "Progress").
 
-Updated: 2026-12-02 · Cleaned for release: `v0.3.0`
+Updated: 2026-12-02 · Cleaned for release: `v0.3.1`
 
 Legend: ✅ done · 🟡 in part · ⬜ not started
 
@@ -25,6 +25,13 @@ Legend: ✅ done · 🟡 in part · ⬜ not started
 
 No link has a verdict yet: every row of the README
 [claim-status table](../README.md#claim-status) is `untested`.
+
+## Shipped in `v0.3.1`
+
+- **TLC says what it did not check** (#319–#321): fan-out steps are modeled; a check is `checked in
+  part` when left-out moves reach an invariant, `checked, but never took …` when a move is never
+  taken, and `broken at the start` when the world as declared breaks an invariant. None of them
+  passes.
 
 ## Shipped in `v0.3.0`
 
@@ -108,7 +115,10 @@ Not started. Plans: [`roadmap.md`](roadmap.md).
    - a precondition that compares an instance's id with a stored string disagrees with the
      harness's copies (objects that link to it are now copied; other stored ids are not);
    - TLC's trace for an operation with a string param does not replay;
-   - TLC does not model approvals or fan-out yet (`left-out` signals);
+   - TLC does not model approvals yet (`left-out` signals); its verdict there is `checked in part`,
+     which does not pass, naming each invariant those moves can change. Fan-out steps are modeled
+     in `v0.3.1`. TLC also names a move it never took (`checked, but never took`, from its coverage
+     report), and a world broken as declared (`broken at the start`); neither passes;
    - TLC on a whole declaration does not finish: a field an effect increments has no bound, and
      the model is not cut to one invariant's cone of influence (done by hand, outside the
      repository, on 2026-12-02: each slice finished in seconds);
@@ -130,7 +140,7 @@ Not started. Plans: [`roadmap.md`](roadmap.md).
 
 Each item names the PR it came from and the review date. The PR that resolves an item deletes
 it; each release's cleanup PR handles items older than one release. At `v0.3.0` every item below
-is still true (ADR-0066 touched none of them), so all are kept.
+is still true (ADR-0066 touched none of them), so all are kept; `v0.3.1` touched none either.
 
 - Examples (`world.fixtures`) carry no provenance in schema v1, so an example an agent adds from an answer is never confirmed by a person; the answer log keeps it. A schema change (provenance on fixtures, and the review listing them) needs an ADR (#220, 2026-11-10)
 - `toprope-proxy` (#240, review 2026-11-10): a binding's confirmation is a record in the binding file
