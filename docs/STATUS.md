@@ -6,7 +6,7 @@ this page); plans live in [`roadmap.md`](roadmap.md) and the milestone and exper
 Every PR into `develop` or an `umbrella/*` branch fixes any line here it makes untrue, or says
 why not; each release trims it ([`AGENTS.md`](../AGENTS.md), "Progress").
 
-Updated: 2026-12-01 · Cleaned for release: `v0.2.0`
+Updated: 2026-12-02 · Cleaned for release: `v0.3.0`
 
 Legend: ✅ done · 🟡 in part · ⬜ not started
 
@@ -25,6 +25,13 @@ Legend: ✅ done · 🟡 in part · ⬜ not started
 
 No link has a verdict yet: every row of the README
 [claim-status table](../README.md#claim-status) is `untested`.
+
+## Shipped in `v0.3.0`
+
+- **Every team signs off, and work fans out** (ADR-0066, #311): the harness runs every action,
+  matrix or not, and expects reservation refusals; `approvals` (with `from_each`) answer `pending`
+  until met; operation steps fan out with `for_each`; `examples/recall/`. TLA+ leaves approvals and
+  fan-out out, with `left-out` signals.
 
 ## Shipped in `v0.2.0`
 
@@ -92,13 +99,22 @@ Not started. Plans: [`roadmap.md`](roadmap.md).
 
 ## Next
 
-1. Release `v0.2.0`: the release PR (`develop` → `main`, a merge commit), then the maintainer tags
-   `main`. Then make `tla` and `cla` required checks.
+1. Make `tla` and `cla` required checks (`v0.2.0` is released and tagged).
 2. M2's new domain: the researcher's refined spec and a separate repository; an ADR superseding
    ADR-0054; the preregistration and held-out items set again.
-3. The gaps the first declaration of that spec showed in Toprope: the harness's cell expectations
-   do not account for reservations; a precondition that compares ids disagrees with the harness's
-   cloned samples; TLC's trace for an operation with a string param does not replay.
+3. The gaps the first declarations of the data-loading spec and of a seam between teams (both kept
+   outside this repository) showed in Toprope. The harness reach, approvals, fan-out and the
+   reservation expectations shipped in `v0.3.0` (ADR-0066). Left:
+   - a precondition that compares an instance's id with a stored string disagrees with the
+     harness's copies (objects that link to it are now copied; other stored ids are not);
+   - TLC's trace for an operation with a string param does not replay;
+   - TLC does not model approvals or fan-out yet (`left-out` signals);
+   - TLC on a whole declaration does not finish: a field an effect increments has no bound, and
+     the model is not cut to one invariant's cone of influence (done by hand, outside the
+     repository, on 2026-12-02: each slice finished in seconds);
+   - the small world grows with one person per role, so a state behind `count: 2` approvals is
+     reported unreachable from the examples (the recall's `closed`);
+   - identities from outside (a GitHub user to an actor).
 4. ADR-0049's left items (above).
 5. Before outside contributions: the CLA's text, `cla` as a required check, and a one-line
    trademark policy (ADR-0065).
@@ -113,8 +129,8 @@ Not started. Plans: [`roadmap.md`](roadmap.md).
 ## Left from reviews
 
 Each item names the PR it came from and the review date. The PR that resolves an item deletes
-it; each release's cleanup PR handles items older than one release. At `v0.2.0` (the first
-release after M0a) every item below is still true and none is resolved, so all are kept.
+it; each release's cleanup PR handles items older than one release. At `v0.3.0` every item below
+is still true (ADR-0066 touched none of them), so all are kept.
 
 - Examples (`world.fixtures`) carry no provenance in schema v1, so an example an agent adds from an answer is never confirmed by a person; the answer log keeps it. A schema change (provenance on fixtures, and the review listing them) needs an ADR (#220, 2026-11-10)
 - `toprope-proxy` (#240, review 2026-11-10): a binding's confirmation is a record in the binding file

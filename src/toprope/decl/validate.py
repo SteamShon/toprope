@@ -210,6 +210,12 @@ def validate_domain(d: Domain) -> list[Issue]:
                 add(Issue("unknown-role", where, f"unknown role '{role}'"))
             if isinstance(r, ActorRule) and r.where:
                 issues += _check_expr(d, r.where, f"{where}.actor", a.object_type, set(a.params))
+        if a.approvals is not None:
+            held = {r.role if isinstance(r, ActorRule) else r for r in a.actor}
+            for role in a.approvals.roles():
+                if role not in held:
+                    add(Issue("unknown-role", f"{where}.approvals",
+                              f"approvals from '{role}', which may not take the action: add it to `actor`"))
         if a._declared_rationale:
             add(Issue("reserved-param", f"{where}.params.rationale",
                       "'rationale' is reserved on a decision action: every one takes it (ADR-0041)"))
@@ -410,14 +416,22 @@ def _operations(d: Domain) -> list[Issue]:
             if not any((r.role if isinstance(r, ActorRule) else r) == "system" for r in a.actor):
                 out.append(Issue("not-system", f"{sw}.do", f"{step.do} does not name `system` in its actor rule, "
                                  "so the operation's worker could never take it"))
-            for src, at in [(step.target, f"{sw}.target"), *((v, f"{sw}.params.{p}") for p, v in step.params.items())]:
-                out += _check_expr(d, src, at, None, set(op.params))
+            allowed = {"params", "actor"} | ({"item"} if step.for_each else set())
+            exprs = [(step.target, f"{sw}.target"), *((v, f"{sw}.params.{p}") for p, v in step.params.items())]
+            if step.from_ is not None:                            # a fan-out step (ADR-0066 §3)
+                exprs.append((step.from_, f"{sw}.from"))
+                ref = op.params.get(step.from_[len("params."):]) if step.from_.startswith("params.") else None
+                out += _check_expr(d, step.for_each or "", f"{sw}.for_each", ref.ref if ref else None, set(op.params))
+            for src, at in exprs:
+                out += [i for i in _check_expr(d, src, at, None, set(op.params))    # `item`: reported below
+                        if not (i.code == "unknown-root" and "unknown root 'item'" in i.message)]
                 try:
                     roots = {pth.root for pth in paths_read(parse(src))}
                 except ParseError:
                     continue
-                for r in sorted(roots - {"params", "actor"}):
-                    out.append(Issue("unknown-root", at, f"a step reads only `params` and `actor`, not '{r}'"))
+                for r in sorted(roots - allowed):
+                    out.append(Issue("unknown-root", at, f"a step reads only {', '.join(f'`{x}`' for x in sorted(allowed))}, "
+                                     f"not '{r}'" + ("; `item` is bound only in a step with `for_each`" if r == "item" else "")))
             for p in step.params:
                 if p not in a.params:
                     out.append(Issue("unknown-param", f"{sw}.params.{p}", f"{step.do} has no param '{p}'"))

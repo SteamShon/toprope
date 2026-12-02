@@ -306,7 +306,7 @@ def play(where: Path) -> tuple[bool, list[dict[str, Any]]]:
                                    "rename the step's action in story.yaml, or put the action back"))
         o = ex.submit(st["who"], st["action"], st["target"], dict(st.get("params") or {}),
                       idempotency_key=str(uuid.uuid4()))
-        status = "ok" if o.ok else "denied"
+        status = o.status if o.status in ("ok", "pending") else "denied"     # pending: an approval (ADR-0066)
         as_told = status == st.get("expect", status) and (not st.get("code") or st["code"] == o.code)
         ok = ok and as_told
         rows.append({"who": st.get("as", st["who"]), "asks": st.get("says", f"{st['action']} {st['target']}"),
@@ -321,7 +321,7 @@ def render(story: dict[str, Any], rows: list[dict[str, Any]]) -> str:
     for r in rows:
         mark = "" if r["as_told"] else f"    <- the story expected {r['expected']}" + (
             f" ({r['expected_code']})" if r["expected_code"] else "")
-        said = f"{r['result']}: {r['reason']}" if r["result"] == "denied" else "done"
+        said = f"{r['result']}: {r['reason']}" if r["result"] in ("denied", "pending") else "done"
         lines.append(f"{r['who']:<{width}}  asks to {r['asks']}")
         lines.append(f"{'':<{width}}  -> {said}{mark}")
     if story.get("next"):
