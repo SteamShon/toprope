@@ -89,8 +89,8 @@ developer's machine and on a shared company host.
 
 | Item | Status | PR |
 |---|---|---|
-| Server, sign-in (static, git, JWT; session cookie, per-session form token), home and lists | ✅ | this PR |
-| Detail: fields, links, referrers, history, actions allowed or refused with the reason | ⬜ | |
+| Server, sign-in (static, git, JWT; session cookie, per-session form token), home and lists | ✅ | #327 |
+| Detail: fields, links, referrers, history, actions allowed or refused with the reason | ✅ | this PR |
 | Action forms, pending approvals, operation runs | ⬜ | |
 | The `shell` harness level (parity with the model) | ⬜ | |
 | A base representation's views and forms; docs | ⬜ | |
@@ -105,6 +105,10 @@ developer's machine and on a shared company host.
   - **Pages** cannot be framed or cached, and run no script.
   - **Views:** the overview (each object type, counted by state) and the lists (the declared
     fields, filtered by state) are generated from the declaration.
+- **The detail page** shows an object's fields and links, the objects pointing at it, its history
+  (approvals included), and each action as allowed or refused. A refusal's code and reason are
+  the gate's own: `Interpreter.action_options` gives them, and `allowed_actions` is now the
+  actions it does not refuse.
 
 ## M0b, M2 to M5
 

@@ -133,3 +133,50 @@ def test_a_shared_host_must_sign_in_with_jwt():
     for spec in ("static:tokens.yaml", "git"):
         with pytest.raises(SystemExit, match="use --identity jwt"):
             check_host("0.0.0.0", spec)
+
+
+def test_a_list_links_each_object_and_each_link_value():
+    page = signed_in().get("/o/Store").text
+    assert "href='/o/Store/S-1'" in page and "href='/o/Recall/R-1'" in page
+
+
+def test_the_detail_shows_fields_links_and_what_points_here():
+    c = signed_in()
+    store = c.get("/o/Store/S-2").text
+    assert "<th>state</th><td>stocked</td>" in store and "href='/o/Recall/R-2'" in store
+    recall = c.get("/o/Recall/R-2").text
+    assert "Store by stocked" in recall and "href='/o/Store/S-2'" in recall and "href='/o/Store/S-3'" in recall
+    assert c.get("/o/Recall/S-1").text.count("No Recall S-1") == 1       # an id of another type is not found
+
+
+def test_each_action_is_allowed_or_refused_with_the_gates_reason():
+    page = signed_in().get("/o/Recall/R-1").text              # ana, quality; R-1 is a draft
+    start = page.split("<th>start_recall</th>")[1].split("</tr>")[0]
+    close = page.split("<th>close_recall</th>")[1].split("</tr>")[0]
+    assert "You may" in start
+    assert "Refused (matrix)" in close and "The recall has not started." in close
+    legal = signed_in("tok-lee").get("/o/Recall/R-2").text     # lee, legal: close_recall is quality's
+    assert "Refused (actor)" in legal.split("<th>close_recall</th>")[1].split("</tr>")[0]
+    pull = signed_in().get("/o/Store/S-1").text.split("<th>pull_lot</th>")[1].split("</tr>")[0]
+    assert "Refused (actor)" in pull                           # the worker takes it, in an operation
+
+
+def test_the_history_lists_who_changed_what():
+    ex = Execution(load_domain(RECALL), MemoryEventStore(), StaticIdentity(PEOPLE))
+    ex.seed_world()
+    ex.submit("tok-ana", "start_recall", "R-1", {"reason": "contaminated"}, "k1")
+    c = TestClient(build_app(ex), base_url="http://127.0.0.1:8766")
+    c.post("/login", data={"token": "tok-ana"})
+    page = c.get("/o/Recall/R-1").text
+    assert "RecallCreated" in page and "ApprovalRecorded" in page and "approval by ana (quality)" in page
+
+
+def test_a_refusal_shown_is_the_one_the_gate_gives():
+    ex = Execution(load_domain(RECALL), MemoryEventStore(), StaticIdentity(PEOPLE))
+    ex.seed_world()
+    for token, oid in (("tok-ana", "R-1"), ("tok-lee", "R-2"), ("tok-ana", "S-1"), ("tok-ana", "R-2")):
+        for name, why in ex.action_options(oid, PEOPLE[token]).items():
+            if why is None or ex.d.actions[name].params:
+                continue
+            o = ex.submit(token, name, oid, {}, f"{token}-{oid}-{name}")
+            assert (o.code, o.reason) == why, name

@@ -562,21 +562,41 @@ class Interpreter:
         `params` are skipped (they depend on the input and are checked at call time). An action
         listed here can succeed with valid params; one not listed cannot succeed with any.
         An agent is checked with its principal and grant, exactly as in `decide`."""
-        out = []
+        return [n for n, why in self.action_options(obj_type, state, actor, lookup, on_behalf_of, grant).items()
+                if why is None]
+
+    def action_options(self, obj_type: str, state: dict[str, Any], actor: Actor, lookup: Lookup,
+                       on_behalf_of: Actor | None = None,
+                       grant: Grant | None = None) -> dict[str, tuple[str, str] | None]:
+        """Each action on this object type, and why this actor cannot take it now: None when it
+        can (as `allowed_actions` lists it), else (code, reason) worded as `decide` words that
+        refusal. Preconditions that read `params` are left to the call."""
+        out: dict[str, tuple[str, str] | None] = {}
         who = [actor] + ([on_behalf_of] if actor.kind == "agent" and on_behalf_of else [])
         view = ObjectView(self.d, obj_type, state, lookup)
+        tr = self.d.transitions.get(obj_type)
+        frm = state.get(tr.field) if tr else None
+        from ..decl.rules import covering, meets
         for name, a in self.d.actions.items():
             if a.target != obj_type:
                 continue
             cmd = Command(actor, name, state.get("id"), {}, at=self.clock(), on_behalf_of=on_behalf_of, grant=grant)
-            if not self.actor_allowed(a, cmd, view)[0]:
+            ok, why = self.actor_allowed(a, cmd, view)
+            if not ok:
+                out[name] = ("actor", why)
                 continue
-            tr = self.d.transitions.get(obj_type)
             if tr is not None:
-                c = self.cell(obj_type, state.get(tr.field), name, who)
-                if not isinstance(c, str) or c in ("n/a", "undecided"):
+                c = self.cell(obj_type, frm, name, who)
+                held = [w.roles for w in who]
+                if c == "n/a":
+                    out[name] = ("not-applicable", refusals.not_applicable(self.d, obj_type, frm, name, held))
                     continue
-            from ..decl.rules import covering, meets
+                if c == "undecided":
+                    out[name] = ("undecided", refusals.undecided(obj_type, frm, name))
+                    continue
+                if isinstance(c, Deny):
+                    out[name] = ("matrix", refusals.matrix_denied(self.d, obj_type, frm, name, c.deny, held))
+                    continue
 
             def rule_check(src: str) -> bool:      # a check that reads params is decided on submit
                 if any(p.root == "params" for p in paths_read(self._expr(src))):
@@ -585,19 +605,22 @@ class Interpreter:
                     return evaluate(self._expr(src), self._env(view, actor, {}, principal=on_behalf_of)) is True
                 except EvalError:
                     return False
-            if not all(meets(r, actor.kind, actor.roles, on_behalf_of.roles if on_behalf_of else None, rule_check)
-                       for _, r in covering(self.d, name, state.get(tr.field) if tr else None)):
+            unmet = next(((rid, r) for rid, r in covering(self.d, name, frm if tr else None)
+                          if not meets(r, actor.kind, actor.roles, on_behalf_of.roles if on_behalf_of else None,
+                                       rule_check)), None)
+            if unmet is not None:
+                rid, r = unmet
+                out[name] = (rid, refusals.rule_unmet(r.reason, r.requires, actor.kind, self.person_route))
                 continue
-            ok = True
+            out[name] = None
             for pre in a.preconditions:
                 if any(p.root == "params" for p in paths_read(self._expr(pre.check))):
                     continue
                 try:
-                    ok = evaluate(self._expr(pre.check), self._env(view, actor, {}, principal=on_behalf_of)) is True
+                    passed = evaluate(self._expr(pre.check), self._env(view, actor, {}, principal=on_behalf_of)) is True
                 except EvalError:
-                    ok = False
-                if not ok:
+                    passed = False
+                if not passed:
+                    out[name] = (pre.id, refusals.precondition(pre.reason, pre.check, self.d))
                     break
-            if ok:
-                out.append(name)
         return out

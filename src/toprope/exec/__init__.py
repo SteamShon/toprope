@@ -368,6 +368,14 @@ class Execution:
     def attempts(self, oid: str) -> list[Event]:
         return self.store.read_attempts(oid)
 
+    def action_options(self, oid: str, who: Caller) -> dict[str, tuple[str, str] | None]:
+        """Each action on `oid`, and why the caller cannot take it now (None: they can)."""
+        found = self._model.lookup(oid)
+        if found is None:
+            return {}
+        return self._model.interp.action_options(found[0], found[1], who.actor, self._model.lookup,
+                                                 who.on_behalf_of, who.grant)
+
     def allowed_actions(self, oid: str, who: Actor | Caller) -> list[str]:
         """Actions the caller could take on `oid` now. Pass the resolved Caller for an agent, so
         its principal and grant are applied as they would be at submit time."""

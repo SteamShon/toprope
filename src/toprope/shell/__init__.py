@@ -140,12 +140,77 @@ class Shell:
                 f"<a href='/o/{quote(obj)}?state={quote(x)}'{' class=on' if x == state else ''}>{esc(x)}</a>" for x in states)
                 + (f" <a href='/o/{quote(obj)}'>all</a>" if state else "") + "</p>")
         head = "".join(f"<th>{esc(c)}</th>" for c in cols)
-        body = "".join("<tr>" + "".join(f"<td>{esc(oid if c == 'id' else self.cell(st.get(c)))}</td>" for c in cols)
-                       + "</tr>" for oid, st in objs)
+        def td(oid: str, st: dict, c: str) -> str:
+            if c == "id":
+                return f"<td><a href='{self.href(obj, oid)}'>{esc(oid)}</a></td>"
+            if c in links:
+                return f"<td>{self.linked(self.d.links[c].to, st.get(c))}</td>"
+            return f"<td>{esc(self.cell(st.get(c)))}</td>"
+        body = "".join("<tr>" + "".join(td(oid, st, c) for c in cols) + "</tr>" for oid, st in objs)
         desc = self.d.objects[obj].description
         return ((f"<p>{esc(desc)}</p>" if desc else "") + filt +
                 f"<table><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table>"
                 + ("" if objs else "<p class=empty>None.</p>"))
+
+    @staticmethod
+    def href(obj: str, oid: str) -> str:
+        return f"/o/{quote(obj)}/{quote(oid, safe='')}"
+
+    def linked(self, obj: str, v: Any) -> str:
+        """A link field's value, each id a link to its object."""
+        ids = v if isinstance(v, list) else ([] if v is None else [v])
+        return ", ".join(f"<a href='{self.href(obj, str(i))}'>{esc(i)}</a>" for i in ids)
+
+    def detail(self, obj: str, oid: str, caller: Caller) -> str:
+        st = self.ex.state(oid) or {}
+        props = self.d.objects[obj].properties
+        rows = [f"<tr><th>{esc(k)}</th><td>{esc(self.cell(st.get(k)))}</td>"
+                f"<td class=why>{esc(p.type or 'one of ' + ', '.join(p.enum or []))}{', optional' if p.optional else ''}</td></tr>"
+                for k, p in props.items()]
+        rows += [f"<tr><th>{esc(n)}</th><td>{self.linked(l.to, st.get(n))}</td><td>link to {esc(l.to)}</td></tr>"
+                 for n, l in self.d.links.items() if l.from_ == obj]
+        out = [f"<section><h2>Fields</h2><table><tbody>{''.join(rows)}</tbody></table></section>"]
+        refs = []
+        for n, l in self.d.links.items():
+            if l.to != obj:
+                continue
+            hits = [r for r in self.ids(l.from_)
+                    if (lambda v: v == oid or (isinstance(v, list) and oid in v))((self.ex.state(r) or {}).get(n))]
+            if hits:
+                refs.append(f"<tr><th>{esc(l.from_)} by {esc(n)}</th><td>"
+                            + ", ".join(f"<a href='{self.href(l.from_, r)}'>{esc(r)}</a>" for r in hits) + "</td></tr>")
+        if refs:
+            out.append(f"<section><h2>Pointing here</h2><table><tbody>{''.join(refs)}</tbody></table></section>")
+        out.append(self.actions_table(oid, caller))
+        out.append(self.history(oid))
+        return "".join(out)
+
+    def actions_table(self, oid: str, caller: Caller) -> str:
+        rows = []
+        for name, why in self.ex.action_options(oid, caller).items():
+            a = self.d.actions[name]
+            what = ("<span class=ok>You may</span>" if why is None else
+                    f"<span class=refused>Refused ({esc(why[0])})</span><div class=why>{esc(why[1])}</div>")
+            rows.append(f"<tr><th>{esc(name)}</th><td>{esc(a.description)}</td><td>{what}</td></tr>")
+        return ("<section><h2>What you may do</h2>"
+                + (f"<table><tbody>{''.join(rows)}</tbody></table>" if rows else "<p class=empty>No action acts on it.</p>")
+                + "</section>")
+
+    def history(self, oid: str) -> str:
+        rows = []
+        for e in self.ex.history(oid):
+            who = (e.actor or {}).get("id", "")
+            if e.on_behalf_of:
+                who += f" for {e.on_behalf_of.get('id', '')}"
+            p = e.payload or {}
+            what = (", ".join(f"{k} → {self.cell(v)}" for k, v in (p.get("changes") or {}).items() if k != "id")
+                    if e.kind == "domain" else
+                    f"approval by {p.get('person', '')} ({', '.join(p.get('counts') or [])})" if e.kind == "approval" else
+                    "")
+            rows.append(f"<tr><td>{esc(e.version)}</td><td>{esc(e.at.isoformat() if e.at else '')}</td>"
+                        f"<td>{esc(e.type)}</td><td>{esc(who)}</td><td>{esc(what)}</td></tr>")
+        return ("<section><h2>History</h2><table><thead><tr><th>#</th><th>When</th><th>What</th><th>Who</th>"
+                f"<th>Changed</th></tr></thead><tbody>{''.join(rows)}</tbody></table></section>")
 
     @staticmethod
     def cell(v: Any) -> str:
@@ -213,10 +278,18 @@ class Shell:
                 return self.page("Not found", f"<p>No object type {esc(obj)}.</p>", s, c)
             return self.page(obj, self.listing(obj, request.query_params.get("state")), s, c)
 
+        async def detail(request: Request, s: Session, c: Caller) -> Response:
+            obj, oid = request.path_params["obj"], request.path_params["oid"]
+            found = self.ex.lookup(oid)
+            if obj not in self.d.objects or found is None or found[0] != obj:
+                return self.page("Not found", f"<p>No {esc(obj)} {esc(oid)}.</p>", s, c)
+            return self.page(f"{obj} {oid}", self.detail(obj, oid, c), s, c)
+
         return Starlette(routes=[
             Route("/login", login_get, methods=["GET"]), Route("/login", login_post, methods=["POST"]),
             Route("/logout", logout, methods=["POST"]),
             Route("/", signed_in(home)), Route("/o/{obj}", signed_in(listing)),
+            Route("/o/{obj}/{oid}", signed_in(detail)),
         ])
 
 
@@ -227,7 +300,7 @@ header nav{display:flex;gap:.8rem;flex:1;flex-wrap:wrap} .home{font-weight:600} 
 main{padding:1rem;max-width:72rem} table{border-collapse:collapse;width:100%;margin:.5rem 0}
 th,td{border-bottom:1px solid #e4e4e7;padding:.35rem .5rem;text-align:left;vertical-align:top}
 th{font-weight:600;background:#f6f6f7} a{color:#1d4ed8} .on{font-weight:600} .inline{display:inline}
-.refused{color:#b91c1c} .empty{color:#666} button{font:inherit}
+.refused{color:#b91c1c} .ok{color:#15803d} .why{color:#555;font-size:.92em} section{margin:1.2rem 0} .empty{color:#666} button{font:inherit}
 @media (prefers-color-scheme:dark){body{background:#151518;color:#e8e8ea}header{border-color:#333}
 th{background:#202024}th,td{border-color:#2c2c30}a{color:#8ab4ff}.who,.empty{color:#aaa}}
 """
