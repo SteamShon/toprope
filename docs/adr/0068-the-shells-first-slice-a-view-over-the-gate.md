@@ -1,7 +1,8 @@
 # ADR-0068: The shell's first slice: a view of a declaration over the gate, for M2
 
 - Link: ③ works as built (the UI a dependent repository gets is used for real in M2), ④ shared
-  language (labels and refusals come from the declaration) · Status: **proposed**, 2026-12-03.
+  language (labels and refusals come from the declaration) · Status: **accepted**, 2026-12-03, decided by
+  SteamShon ("1번 HTML, 2번 굳이 한국어 라벨로 시작할 필요 없고 3번 사내 공유 서버, AND 개발자 로컬 둘 다").
   ADR-0067 decided that M2's UI is one Toprope generates from the company's declaration, as M0b's
   first slice built for M2, scoped in its own record ("이대로 가자", 2026-12-02). Drafted by the
   assistant.
@@ -31,7 +32,7 @@
   spec of Toprope's own from the same representation layer, keeps the first slice in the Python
   core.
 
-## Decision (proposed)
+## Decision
 
 ### 1. `toprope-shell`, a web view of one declaration over the gate
 ```bash
@@ -40,8 +41,22 @@ toprope-shell --domain change-flow.domain.yaml --store sqlite:flow.db --identity
 - **One process,** served by the core, with Execution in process (ADR-0017's embedded shape).
 - **Plain HTML from the server,** with no build step and no script a page needs in order to
   work.
-- **Sign-in** through the same Identity port as `toprope-server`: static tokens, git, or JWT. A
-  person acts as themselves. Agents keep using MCP.
+- **Sign-in** through the same Identity port as `toprope-server`. A person acts as themselves.
+  Agents keep using MCP.
+- **It runs in two places,** both in the first slice:
+  - **On a developer's machine:**
+    - it binds to `127.0.0.1` by default;
+    - sign-in uses a static token file (`--identity static:tokens.yaml`) or the git identity;
+    - the token is entered once and kept in a session cookie.
+  - **On a shared host in the company's network:**
+    - `--host` binds it to another address, and `--identity jwt` verifies a JWT. The JWT comes
+      as a bearer token, usually set by the company's sign-in proxy, and the same
+      `TOPROPE_JWT_*` settings as `toprope-server` configure it;
+    - TLS is the proxy's.
+  - **In both places:**
+    - the session cookie is `HttpOnly` and `SameSite=Strict`;
+    - every form post carries a per-session token, so another site cannot submit for a person;
+    - nothing is served to someone who is not signed in.
 
 ### 2. What it shows, generated from the interface
 The views are ADR-0008's first layer, the schema defaults, built from the domain interface.
@@ -85,13 +100,11 @@ board views, branding, and translation of labels.
 - What M2 measures is the researcher's to preregister (ADR-0067). For example, whether people
   use the shell to change a shared value rather than going around it.
 
-## Open questions (for the researcher)
-1. **Plain HTML or React.** Server-rendered pages keep it in Python, with nothing to build or
-   host separately. A React page is nearer A2UI later. The recommendation is plain HTML now.
-2. **Labels in Korean.** The declaration's descriptions are in English. Do the company's people
-   need Korean labels in the first slice, through representation aliases (ADR-0008 §4), or later?
-3. **Where it runs.** On a developer's machine, on a shared host in the company's network, or
-   both. This decides whether the first slice needs JWT sign-in or static tokens are enough.
+## Answered (2026-12-03)
+1. **Plain HTML from the server.** No React, and no build step.
+2. **English labels.** The declaration's descriptions are shown as they are. Korean labels, through
+   representation aliases (ADR-0008 §4), come later.
+3. **Both places:** a developer's machine, and a shared host in the company's network (§1).
 
 ## Consequences
 - **Built as an umbrella:**
