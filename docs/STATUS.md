@@ -80,7 +80,7 @@ What is left of ADR-0049, with its targets as ADR-0053 restated them:
 | The checklist grader, validated for consistency on M1's combined run (noise 0.02 of recall, within 0.05) | ✅ | #249 |
 | The paper-trading setup: spec, preregistration frozen, held-out items sealed, `toprope-import mcp` with keys, `*` in the check language, `toprope-proxy` for Alpaca | ✅ | #261–#275 |
 | The grader frozen with M2's instruments; its validity against the expert's labels | ⬜ | |
-| **M2's domain.** The researcher is moving M2 from paper trading to a data-loading and versioning domain, declared in a separate repository that depends on a Toprope release. An ADR superseding ADR-0054 decides it; the preregistration and the held-out items are then set again for the new domain, the items by the researcher | ⬜ | |
+| **M2's domain.** ADR-0067 (accepted): M2 runs on the domain package the researcher builds at work, kept outside this repository; the data-loading domain becomes a second domain. ② is judged by people in the company (a labelled Q&A evaluation); seeds are change requests on the overlay and the package's data; the UI is Toprope's, generated from the declaration. Next: the roadmap and the M2 design rewritten, an ADR for the UI's first slice, then the researcher's preregistration | ✅ | this PR |
 
 ## M0b, M2 to M5
 
