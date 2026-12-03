@@ -1,0 +1,135 @@
+"""`toprope-shell` (ADR-0068): sign-in on a developer's machine and on a shared host, the session
+cookie and form token, and the overview and lists generated from the declaration."""
+import time
+from pathlib import Path
+
+import jwt
+import pytest
+from starlette.testclient import TestClient
+
+from toprope.decl import Domain, load_domain
+from toprope.exec import Execution
+from toprope.identity import Caller, StaticIdentity
+from toprope.identity.jwt import JWTIdentity
+from toprope.semantics.types import Actor, Grant
+from toprope.shell import COOKIE, build_app
+from toprope.shell.cli import check_host
+from toprope.store import MemoryEventStore
+
+RECALL = Path(__file__).resolve().parents[1] / "examples" / "recall" / "recall.domain.yaml"
+PEOPLE = {"tok-ana": Caller(Actor("ana", "person", ("quality",))),
+          "tok-lee": Caller(Actor("lee", "person", ("legal",))),
+          "tok-bot": Caller(Actor("bot", "agent", ("quality",)), Actor("ana", "person", ("quality",)),
+                            Grant("g", frozenset({"start_recall"})))}
+KEY, AUD = "test-key-for-the-shell-0123456789abcdef", "toprope-shell"
+
+
+def shell(domain=None, identity=None, **kw) -> TestClient:
+    ex = Execution(domain or load_domain(RECALL), MemoryEventStore(), identity or StaticIdentity(PEOPLE))
+    ex.seed_world()
+    return TestClient(build_app(ex, **kw), base_url="http://127.0.0.1:8766")
+
+
+def signed_in(token="tok-ana", **kw) -> TestClient:
+    c = shell(**kw)
+    r = c.post("/login", data={"token": token}, follow_redirects=False)
+    assert r.status_code == 303 and COOKIE in r.cookies
+    return c
+
+
+def test_nothing_is_shown_before_sign_in():
+    c = shell()
+    for path in ("/", "/o/Recall"):
+        r = c.get(path, follow_redirects=False)
+        assert r.status_code == 303 and r.headers["location"] == "/login"
+
+
+def test_a_person_signs_in_once_into_a_strict_http_only_session():
+    c = shell()
+    r = c.post("/login", data={"token": "tok-ana"}, follow_redirects=False)
+    cookie = r.headers["set-cookie"].lower()
+    assert "httponly" in cookie and "samesite=strict" in cookie
+    page = c.get("/").text
+    assert "ana (quality)" in page and "Recall" in page and "Store" in page
+
+
+def test_an_unknown_token_or_an_agent_does_not_sign_in():
+    c = shell()
+    for token in ("nope", "tok-bot"):          # agents use MCP, not the shell
+        r = c.post("/login", data={"token": token}, follow_redirects=False)
+        assert r.status_code == 200 and COOKIE not in r.cookies and "does not sign in" in r.text
+
+
+def test_a_sign_in_posted_from_another_site_is_refused():
+    r = shell().post("/login", data={"token": "tok-ana"}, headers={"origin": "https://evil.example"},
+                     follow_redirects=False)
+    assert r.status_code == 403
+
+
+def test_the_overview_counts_each_object_type_by_state():
+    page = signed_in().get("/").text
+    assert "started: 2" in page and "draft: 1" in page          # R-2, R-3 started; R-1 draft
+    assert "pulled: 1" in page and "stocked: 3" in page
+
+
+def test_a_list_shows_the_declared_fields_and_filters_by_state():
+    c = signed_in()
+    page = c.get("/o/Recall").text
+    assert "<th>lot</th>" in page and "R-1" in page and "L-7" in page and "R-2" in page
+    started = c.get("/o/Recall?state=started").text
+    assert "R-2" in started and "R-3" in started and "R-1" not in started
+    assert "S-1" in c.get("/o/Store").text and "<th>stocked</th>" in c.get("/o/Store").text
+
+
+def test_what_an_object_holds_is_escaped():
+    raw = load_domain(RECALL).model_dump(by_alias=True, exclude_none=True)
+    raw["world"]["fixtures"][0]["Recall"]["lot"] = "<script>alert(1)</script>"
+    page = signed_in(domain=Domain.model_validate(raw)).get("/o/Recall").text
+    assert "<script>alert(1)</script>" not in page and "&lt;script&gt;" in page
+
+
+def form_token(page: str) -> str:
+    return page.split('name="form_token" value="')[1].split('"')[0]
+
+
+def test_sign_out_needs_the_session_form_token():
+    c = signed_in()
+    assert c.post("/logout", data={"form_token": "wrong"}, follow_redirects=False).status_code == 403
+    page = c.get("/", follow_redirects=False)
+    assert page.status_code == 200                                  # still signed in
+    r = c.post("/logout", data={"form_token": form_token(page.text)}, follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"] == "/login"
+    assert c.get("/", follow_redirects=False).status_code == 303     # signed out
+
+
+def test_each_session_has_its_own_form_token():
+    assert form_token(signed_in().get("/").text) != form_token(signed_in().get("/").text)
+
+
+def test_pages_cannot_be_framed_cached_or_run_scripts():
+    r = signed_in().get("/")
+    assert r.headers["x-frame-options"] == "DENY" and r.headers["cache-control"] == "no-store"
+    assert "default-src 'none'" in r.headers["content-security-policy"]
+
+
+def bearer(sub="ana", roles=("quality",), **claims) -> dict:
+    tok = jwt.encode({"sub": sub, "roles": list(roles), "aud": AUD, "exp": int(time.time()) + 600, **claims},
+                     KEY, algorithm="HS256")
+    return {"authorization": f"Bearer {tok}"}
+
+
+def test_on_a_shared_host_every_request_carries_the_companys_jwt():
+    c = shell(identity=JWTIdentity(KEY, audience=AUD), bearer=True)
+    assert c.get("/").status_code == 401 and c.get("/login").status_code == 401
+    assert c.get("/", headers={"authorization": "Bearer forged"}).status_code == 401
+    page = c.get("/", headers=bearer())
+    assert page.status_code == 200 and "ana (quality)" in page.text and COOKIE not in page.cookies
+
+
+def test_a_shared_host_must_sign_in_with_jwt():
+    check_host("127.0.0.1", "static:tokens.yaml")
+    check_host("localhost", "git")
+    check_host("0.0.0.0", "jwt")
+    for spec in ("static:tokens.yaml", "git"):
+        with pytest.raises(SystemExit, match="use --identity jwt"):
+            check_host("0.0.0.0", spec)

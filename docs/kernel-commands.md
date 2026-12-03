@@ -490,3 +490,19 @@ The report's shape: schema/verify-report.v1.schema.json.
 | `--depth` `DEPTH` | exploration depth (default `5`) |
 | `--examples` `EXAMPLES` | exploration examples (0 disables) (default `200`) |
 | `--json` `FILE` | write the report here (default: print it) |
+
+## `toprope-shell`
+
+`toprope-shell`: serve one declaration over the gate as plain HTML (ADR-0068).
+
+A declaration over the gate as plain HTML, for people: ADR-0068.
+
+| Argument | What |
+|---|---|
+| `--domain` `DOMAIN` | the declaration to serve (required) |
+| `--store` `STORE` | memory, sqlite:FILE, jsonl:DIR or postgres:DSN (default `memory`) |
+| `--identity` `IDENTITY` | static:FILE, git (this machine), or jwt (a shared host) (required) |
+| `--host` `HOST` | the address to bind; another than this machine needs --identity jwt (default `127.0.0.1`) |
+| `--port` `PORT` | (default `8766`) |
+| `--secure-cookie` | mark the session cookie Secure (served over TLS) |
+| `--no-seed` | do not load the declaration's example objects |

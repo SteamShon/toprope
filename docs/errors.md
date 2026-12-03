@@ -653,6 +653,12 @@ coordinate `error:<id>` (ADR-0063 §1); `toprope gaps` lists them.
 | {…} | the result must keep {…} true; change the params or the object first |
 | {…} may not {…}. | ask a person with {…} to take it{…} |
 
+## `src/toprope/shell/cli.py`
+
+| Error | Fix |
+|---|---|
+| --host {…} serves the shell to other machines, with --identity {…} | on a shared host use --identity jwt behind the company's sign-in proxy; on your own machine leave --host at 127.0.0.1 |
+
 ## `src/toprope/sources/__init__.py`
 
 | Error | Fix |
