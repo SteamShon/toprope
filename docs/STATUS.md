@@ -89,11 +89,22 @@ developer's machine and on a shared company host.
 
 | Item | Status | PR |
 |---|---|---|
-| Server, sign-in (static, git, JWT; session cookie, per-session form token), home and lists | ⬜ | |
+| Server, sign-in (static, git, JWT; session cookie, per-session form token), home and lists | ✅ | this PR |
 | Detail: fields, links, referrers, history, actions allowed or refused with the reason | ⬜ | |
 | Action forms, pending approvals, operation runs | ⬜ | |
 | The `shell` harness level (parity with the model) | ⬜ | |
 | A base representation's views and forms; docs | ⬜ | |
+
+- **`toprope-shell` serves a declaration.**
+  - **On this machine** (`127.0.0.1`), a person signs in with a token or the git identity, into a
+    session cookie (`HttpOnly`, `SameSite=Strict`).
+  - **On a shared host** (`--host`), only `--identity jwt` is accepted, and the company's sign-in
+    proxy sends the bearer token on every request.
+  - **Who may use it:** agents cannot sign in; they use MCP.
+  - **Form posts** carry a per-session token. A sign-in posted from another origin is refused.
+  - **Pages** cannot be framed or cached, and run no script.
+  - **Views:** the overview (each object type, counted by state) and the lists (the declared
+    fields, filtered by state) are generated from the declaration.
 
 ## M0b, M2 to M5
 
