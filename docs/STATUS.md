@@ -82,6 +82,19 @@ What is left of ADR-0049, with its targets as ADR-0053 restated them:
 | The grader frozen with M2's instruments; its validity against the expert's labels | ⬜ | |
 | **M2's domain.** ADR-0067 (accepted): M2 runs on the domain package the researcher builds at work, kept outside this repository; the data-loading domain becomes a second domain. ② is judged by people in the company (a labelled Q&A evaluation); seeds are change requests on the overlay and the package's data; the UI is Toprope's, generated from the declaration. Next: the roadmap and the M2 design rewritten, ADR-0068 for the UI's first slice (accepted; built as an umbrella next), then the researcher's preregistration | ✅ | #324 |
 
+## The shell's first slice (umbrella `umbrella/shell`, ADR-0068, link: ③ ④)
+
+The UI M2 gets from a company's declaration: `toprope-shell`, plain HTML over the gate, on a
+developer's machine and on a shared company host.
+
+| Item | Status | PR |
+|---|---|---|
+| Server, sign-in (static, git, JWT; session cookie, per-session form token), home and lists | ⬜ | |
+| Detail: fields, links, referrers, history, actions allowed or refused with the reason | ⬜ | |
+| Action forms, pending approvals, operation runs | ⬜ | |
+| The `shell` harness level (parity with the model) | ⬜ | |
+| A base representation's views and forms; docs | ⬜ | |
+
 ## M0b, M2 to M5
 
 Not started. Plans: [`roadmap.md`](roadmap.md).
