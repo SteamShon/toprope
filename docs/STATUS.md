@@ -170,7 +170,9 @@ Not started. Plans: [`roadmap.md`](roadmap.md).
    - TLC does not model approvals yet (`left-out` signals); its verdict there is `checked in part`,
      which does not pass, naming each invariant those moves can change. Fan-out steps are modeled
      in `v0.3.1`. TLC also names a move it never took (`checked, but never took`, from its coverage
-     report), and a world broken as declared (`broken at the start`); neither passes;
+     report), and a world broken as declared (`broken at the start`); neither passes. A world it
+     cannot hold (a non-integer number in a fixture) is `not checked` and does not pass, where it
+     stopped with a traceback before;
    - TLC on a whole declaration does not finish: a field an effect increments has no bound, and
      the model is not cut to one invariant's cone of influence (done by hand, outside the
      repository, on 2026-12-02: each slice finished in seconds);

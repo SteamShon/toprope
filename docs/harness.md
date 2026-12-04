@@ -95,7 +95,8 @@ from the same fixtures (`toprope.tla.replay`):
   declaration says.
 
 The `tla` job fails on a harness gap, a model mismatch, a model TLC cannot check, or a reached
-state bound. It also requires a seeded break (`tests/tla/`) to be found and reproduced, so a
+state bound. A world the model cannot hold (a non-integer number in a fixture) is `not checked`,
+with the exporter's gap as a signal, and does not pass; `--tla DIR` stops with the same error. It also requires a seeded break (`tests/tla/`) to be found and reproduced, so a
 silent pass cannot mean that TLC checks nothing: one break in a step on an existing object
 (paid-media without a precondition), one made by creation alone (Delivery creating a request
 already deployed), and one read through a link (Authoring creating an Element that cites no
