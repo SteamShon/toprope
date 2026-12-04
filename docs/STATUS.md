@@ -91,8 +91,8 @@ developer's machine and on a shared company host.
 |---|---|---|
 | Server, sign-in (static, git, JWT; session cookie, per-session form token), home and lists | ✅ | #327 |
 | Detail: fields, links, referrers, history, actions allowed or refused with the reason | ✅ | #328 |
-| Action forms, pending approvals, operation runs | ✅ | this PR |
-| The `shell` harness level (parity with the model) | ⬜ | |
+| Action forms, pending approvals, operation runs | ✅ | #329 |
+| The `shell` harness level (parity with the model) | ✅ | this PR |
 | A base representation's views and forms; docs | ⬜ | |
 
 - **`toprope-shell` serves a declaration.**
@@ -118,6 +118,16 @@ developer's machine and on a shared company host.
   - An operation starts from `/ops` with its params; its run page shows each step and fan-out
     item. A stopped run is open work and runs again with its id, which resumes it. The list of
     runs is kept by the shell's process.
+  - An action that creates an object has its form on the list page (`/o/{type}/new/{action}`).
+  - A post goes to the gate as it is: the shell never refuses on its own, so an object that is
+    not there or a value that does not fit gets the gate's refusal.
+- **The `shell` harness level** (`--levels model,shell`) takes each case as a person's form post,
+  signed in with their own session, and compares the outcome with the model's. The outcome
+  page's words (done, pending, refused with code and reason) must match what the gate returned,
+  and the actions it offers must be the model's allowed actions. Agents and the system are not
+  shell callers, so their commands go to Execution. Every example and self domain gives no
+  difference (`tests/test_shell_harness.py`). It is not in the default levels, to keep the
+  usual run's time.
 
 ## M0b, M2 to M5
 

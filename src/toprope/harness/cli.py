@@ -50,7 +50,7 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--composition", help="a *.composition.yaml: check members and wiring (ADR-0026), "
                                           "then run the harness on every member")
     ap.add_argument("--levels", default=None,
-                    help="comma-separated: model, execution, mcp, impl (default model,execution,mcp; "
+                    help="comma-separated: model, execution, mcp, shell, impl (default model,execution,mcp; "
                          "model,impl with --surface)")
     ap.add_argument("--surface", metavar="MODULE:FACTORY",
                     help="attach an implementation you have as the level `impl` (ADR-0060 §5)")

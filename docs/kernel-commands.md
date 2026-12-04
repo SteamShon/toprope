@@ -347,7 +347,7 @@ The interview's route for a newcomer: docs/interview.md.
 |---|---|
 | `--domain` `DOMAIN` | one declaration (or use --composition) |
 | `--composition` `COMPOSITION` | a *.composition.yaml: check members and wiring (ADR-0026), then run the harness on every member |
-| `--levels` `LEVELS` | comma-separated: model, execution, mcp, impl (default model,execution,mcp; model,impl with --surface) |
+| `--levels` `LEVELS` | comma-separated: model, execution, mcp, shell, impl (default model,execution,mcp; model,impl with --surface) |
 | `--surface` `MODULE:FACTORY` | attach an implementation you have as the level `impl` (ADR-0060 §5) |
 | `--ci` | with --domain: harness, mutants and (with --tlc) TLC in one report (ADR-0060 §6) |
 | `--tlc` `JAR` | with --ci: model-check with this pinned tla2tools.jar |

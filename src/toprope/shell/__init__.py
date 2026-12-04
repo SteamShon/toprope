@@ -240,21 +240,33 @@ class Shell:
         return label + f"<input name='{esc(name)}' type={kind}{step} value='{esc(value)}'{req}>{hint}</label>"
 
     @staticmethod
-    def parse_params(specs: dict[str, Any], form: dict[str, list[str]]) -> tuple[dict[str, Any], str | None]:
-        """The params as the gate takes them, from the form; or what is wrong with one."""
+    def parse_params(specs: dict[str, Any], form: dict[str, list[str]]) -> dict[str, Any]:
+        """The params as the gate takes them, from the form. A declared param's value is typed
+        when it parses; anything else (an undeclared field, a value that does not parse) goes to
+        the gate as posted, so the gate's own refusal is what the person sees (ADR-0068 §4)."""
         out: dict[str, Any] = {}
-        for name, spec in specs.items():
-            raw = [v for v in form.get(name, []) if v != ""]
+        for name, raw in form.items():
+            if name.startswith("_"):
+                continue
+            spec = specs.get(name)
+            if spec is None:
+                out[name] = raw if len(raw) > 1 else raw[0]
+                continue
+            raw = [v for v in raw if v != ""]
             if spec.many and len(raw) == 1 and not (spec.enum or spec.ref):
                 raw = [x.strip() for x in raw[0].split(",") if x.strip()]
             if not raw:
+                if spec.many and form.get("_many_" + name):
+                    out[name] = []                           # an explicitly empty list
                 continue                                     # missing: the gate says if it is required
-            try:
-                vals = [Shell.typed(spec.type, v) for v in raw]
-            except (ValueError, KeyError):
-                return {}, f"{name}: {raw[0]!r} is not a {spec.type}"
+            vals = []
+            for v in raw:
+                try:
+                    vals.append(Shell.typed(spec.type, v))
+                except (ValueError, KeyError):
+                    vals.append(v)
             out[name] = vals if spec.many else vals[0]
-        return out, None
+        return out
 
     @staticmethod
     def typed(kind: str | None, v: str) -> Any:
@@ -267,15 +279,24 @@ class Shell:
         return v
 
     def outcome(self, o: Any) -> str:
+        """The gate's outcome in words, and as the gate returned it (what MCP returns)."""
+        from ..adapters.mcp import outcome_json
+        raw = ("<details><summary>What the gate returned</summary><pre id=outcome>"
+               f"{esc(json.dumps(outcome_json(o), indent=1, sort_keys=True, default=str))}</pre></details>")
         if o.status == "ok":
-            return "<p class=ok>Done.</p>"
+            return "<p class=ok data-status=ok>Done.</p>" + raw
         if o.status == "pending":
-            return f"<p class=pending>Recorded, waiting for more approvals.</p><p class=why>{esc(o.reason)}</p>"
-        return f"<p class=refused>Refused ({esc(o.code)}).</p><p class=why>{esc(o.reason)}</p>"
+            return (f"<p class=pending data-status=pending>Recorded, waiting for more approvals.</p>"
+                    f"<p class=why>{esc(o.reason)}</p>" + raw)
+        return (f"<p class=refused data-status='{esc(o.status)}'>Refused ({esc(o.code)}).</p>"
+                f"<p class=why>{esc(o.reason)}</p>" + raw)
 
-    def action_form(self, obj: str, oid: str, name: str, s: Session, values: dict[str, list[str]] | None = None) -> str:
+    def action_form(self, obj: str, oid: str | None, name: str, s: Session,
+                    values: dict[str, list[str]] | None = None) -> str:
+        """The form for one action: on `oid`, or, for an action that creates, with the new id."""
         a = self.d.actions[name]
-        fields = "".join(f"<p>{self.param_input(p, spec, ((values or {}).get(p) or [''])[0])}</p>"
+        fields = (f"<p><label>id of the new {esc(obj)} * <input name=_new_id required></label></p>"
+                  if oid is None else "") + "".join(f"<p>{self.param_input(p, spec, ((values or {}).get(p) or [''])[0])}</p>"
                          for p, spec in a.params.items())
         checks = "".join(f"<li>{esc(pre.reason)}</li>" for pre in a.preconditions)
         appr = ""
@@ -286,7 +307,8 @@ class Shell:
                 + (f"<p class=why>Checked when you submit:</p><ul>{checks}</ul>" if checks else "")
                 + f"<form method=post><input type=hidden name=form_token value='{esc(s.form_token)}'>"
                 f"<input type=hidden name=_key value='{esc(secrets.token_urlsafe(16))}'>{fields}"
-                f"<p><button>{esc(name)}</button> <a href='{self.href(obj, oid)}'>Back</a></p></form>")
+                f"<p><button>{esc(name)}</button> <a href='{self.href(obj, oid) if oid else '/o/' + quote(obj)}'>Back</a>"
+                "</p></form>")
 
     def operations(self, c: Caller) -> str:
         rows = []
@@ -413,7 +435,10 @@ class Shell:
             obj = request.path_params["obj"]
             if obj not in self.d.objects:
                 return self.page("Not found", f"<p>No object type {esc(obj)}.</p>", s, c)
-            return self.page(obj, self.listing(obj, request.query_params.get("state")), s, c)
+            new = [n for n, a in self.d.actions.items() if a.creates == obj]
+            make = ("<p>New: " + " ".join(f"<a href='/o/{quote(obj)}/new/{quote(n)}'>{esc(n)}</a>" for n in new)
+                    + "</p>") if new else ""
+            return self.page(obj, make + self.listing(obj, request.query_params.get("state")), s, c)
 
         async def detail(request: Request, s: Session, c: Caller) -> Response:
             obj, oid = request.path_params["obj"], request.path_params["oid"]
@@ -426,23 +451,29 @@ class Shell:
             return PlainTextResponse("The form did not come from this session: reload the page and submit again.", 403)
 
         async def act(request: Request, s: Session, c: Caller) -> Response:
-            obj, oid, name = request.path_params["obj"], request.path_params["oid"], request.path_params["action"]
-            found = self.ex.lookup(oid)
+            obj, name = request.path_params["obj"], request.path_params["action"]
+            oid = request.path_params.get("oid")
             a = self.d.actions.get(name)
-            if found is None or found[0] != obj or a is None or a.target != obj:
-                return self.page("Not found", f"<p>No {esc(name)} on {esc(obj)} {esc(oid)}.</p>", s, c)
+            creating = oid is None
+            if a is None or (a.creates if creating else a.target) != obj:
+                return self.page("Not found", f"<p>No {esc(name)} {'for' if creating else 'on'} {esc(obj)}"
+                                 f"{'' if creating else ' ' + esc(oid)}.</p>", s, c)
+            title = f"{name}" if creating else f"{name} on {oid}"
             if request.method == "GET":
-                return self.page(f"{name} on {oid}", self.action_form(obj, oid, name, s), s, c)
+                found = None if creating else self.ex.lookup(oid)
+                if not creating and (found is None or found[0] != obj):
+                    return self.page("Not found", f"<p>No {esc(name)} on {esc(obj)} {esc(oid)}.</p>", s, c)
+                return self.page(title, self.action_form(obj, oid, name, s), s, c)
             form = await self.checked_form(request, s)
             if form is None:
                 return forbidden()
-            params, bad = self.parse_params(a.params, form)
-            if bad:
-                return self.page(f"{name} on {oid}", f"<p class=refused>{esc(bad)}</p>"
-                                 + self.action_form(obj, oid, name, s, form), s, c)
-            o = self.ex.submit(s.credentials, name, oid, params, (form.get("_key") or [None])[0])
-            return self.page(f"{name} on {oid}", self.outcome(o)
-                             + f"<p><a href='{self.href(obj, oid)}'>Back to {esc(oid)}</a></p>", s, c)
+            if creating:
+                oid = (form.pop("_new_id", None) or [""])[0]
+            # A post goes to the gate as it is: an object that is not there, or a value that does
+            # not fit, is the gate's to refuse (ADR-0068 §4).
+            o = self.ex.submit(s.credentials, name, oid, self.parse_params(a.params, form), (form.get("_key") or [None])[0])
+            back = self.href(obj, oid) if self.ex.lookup(oid) else f"/o/{quote(obj)}"
+            return self.page(title, self.outcome(o) + f"<p><a href='{back}'>Back</a></p>", s, c)
 
         async def ops(request: Request, s: Session, c: Caller) -> Response:
             return self.page("Operations", self.operations(c), s, c)
@@ -461,9 +492,7 @@ class Shell:
             form = await self.checked_form(request, s)
             if form is None:
                 return forbidden()
-            params, bad = self.parse_params(spec.params, form)
-            if bad:
-                return self.page(name, f"<p class=refused>{esc(bad)}</p>", s, c)
+            params = self.parse_params(spec.params, form)
             rid = (form.get("_run") or [secrets.token_urlsafe(10)])[0]
             results = self.ex.run_operation(s.credentials, name, params, rid)
             self.runs[rid] = {"name": name, "params": params, "by": c.actor.id, "results": results}
@@ -491,6 +520,7 @@ class Shell:
             Route("/", signed_in(home)), Route("/o/{obj}", signed_in(listing)),
             Route("/o/{obj}/{oid}", signed_in(detail)),
             Route("/o/{obj}/{oid}/do/{action}", signed_in(act), methods=["GET", "POST"]),
+            Route("/o/{obj}/new/{action}", signed_in(act), methods=["GET", "POST"]),
             Route("/ops", signed_in(ops)), Route("/ops/{name}", signed_in(op), methods=["GET", "POST"]),
             Route("/runs/{rid}", signed_in(run)), Route("/runs/{rid}/resume", signed_in(resume), methods=["POST"]),
         ])

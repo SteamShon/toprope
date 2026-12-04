@@ -383,6 +383,9 @@ coordinate `error:<id>` (ADR-0063 §1); `toprope gaps` lists them.
 | Error | Fix |
 |---|---|
 | the MCP session did not start | run the MCP adapter alone (`toprope-mcp`) to see why it does not start |
+| the shell answered {…} without an outcome | open the same form in `toprope-shell` to see what it shows |
+| the shell did not sign in {…}: {…} | run `toprope-shell` with this declaration and sign in to see why |
+| the shell's page says {…}, the gate returned {…} | make `Shell.outcome` word the gate's outcome |
 
 ## `src/toprope/identity/__init__.py`
 
