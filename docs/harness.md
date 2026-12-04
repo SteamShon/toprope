@@ -6,6 +6,7 @@ Link: ① ② ③ ④. The generated harness of ADR-0010, at the model, Executio
 ```bash
 uv run toprope-harness --domain my.domain.yaml                      # all levels
 uv run toprope-harness --domain my.domain.yaml --levels model --examples 500 --json report.json
+uv run toprope-harness --domain my.domain.yaml --levels model,shell   # a person's form posts (docs/shell.md)
 ```
 
 It exits 1 on any finding. From Python: `toprope.harness.run_harness(domain)` returns a

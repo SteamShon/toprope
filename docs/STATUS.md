@@ -6,7 +6,7 @@ this page); plans live in [`roadmap.md`](roadmap.md) and the milestone and exper
 Every PR into `develop` or an `umbrella/*` branch fixes any line here it makes untrue, or says
 why not; each release trims it ([`AGENTS.md`](../AGENTS.md), "Progress").
 
-Updated: 2026-12-02 · Cleaned for release: `v0.3.1`
+Updated: 2026-12-04 · Cleaned for release: `v0.3.1`
 
 Legend: ✅ done · 🟡 in part · ⬜ not started
 
@@ -81,6 +81,58 @@ What is left of ADR-0049, with its targets as ADR-0053 restated them:
 | The paper-trading setup: spec, preregistration frozen, held-out items sealed, `toprope-import mcp` with keys, `*` in the check language, `toprope-proxy` for Alpaca | ✅ | #261–#275 |
 | The grader frozen with M2's instruments; its validity against the expert's labels | ⬜ | |
 | **M2's domain.** ADR-0067 (accepted): M2 runs on the domain package the researcher builds at work, kept outside this repository; the data-loading domain becomes a second domain. ② is judged by people in the company (a labelled Q&A evaluation); seeds are change requests on the overlay and the package's data; the UI is Toprope's, generated from the declaration. Next: the roadmap and the M2 design rewritten, ADR-0068 for the UI's first slice (accepted; built as an umbrella next), then the researcher's preregistration | ✅ | #324 |
+
+## The shell's first slice (umbrella `umbrella/shell`, ADR-0068, link: ③ ④)
+
+The UI M2 gets from a company's declaration: `toprope-shell`, plain HTML over the gate, on a
+developer's machine and on a shared company host.
+
+| Item | Status | PR |
+|---|---|---|
+| Server, sign-in (static, git, JWT; session cookie, per-session form token), home and lists | ✅ | #327 |
+| Detail: fields, links, referrers, history, actions allowed or refused with the reason | ✅ | #328 |
+| Action forms, pending approvals, operation runs | ✅ | #329 |
+| The `shell` harness level (parity with the model) | ✅ | #330 |
+| A base representation's views and forms; docs | ✅ | #331 |
+
+- **`toprope-shell` serves a declaration.**
+  - **On this machine** (`127.0.0.1`), a person signs in with a token or the git identity, into a
+    session cookie (`HttpOnly`, `SameSite=Strict`).
+  - **On a shared host** (`--host`), only `--identity jwt` is accepted, and the company's sign-in
+    proxy sends the bearer token on every request.
+  - **Who may use it:** agents cannot sign in; they use MCP.
+  - **Form posts** carry a per-session token. A sign-in posted from another origin is refused.
+  - **Pages** cannot be framed or cached, and run no script.
+  - **Views:** the overview (each object type, counted by state) and the lists (the declared
+    fields, filtered by state) are generated from the declaration.
+- **The detail page** shows an object's fields and links, the objects pointing at it, its history
+  (approvals included), and each action as allowed or refused. A refusal's code and reason are
+  the gate's own: `Interpreter.action_options` gives them, and `allowed_actions` is now the
+  actions it does not refuse.
+- **Actions and operations.**
+  - An allowed action links to its form: one field per param, by its declared type (a `ref`
+    lists that type's ids). The post goes through Execution with a fresh idempotency key and
+    shows the outcome: done, `pending` with what is still needed, or the gate's refusal.
+  - Approvals in progress show on the detail page per action and params, with who approved and
+    what is still needed, and on the home page as open work.
+  - An operation starts from `/ops` with its params; its run page shows each step and fan-out
+    item. A stopped run is open work and runs again with its id, which resumes it. The list of
+    runs is kept by the shell's process.
+  - An action that creates an object has its form on the list page (`/o/{type}/new/{action}`).
+  - A post goes to the gate as it is: the shell never refuses on its own, so an object that is
+    not there or a value that does not fit gets the gate's refusal.
+- **The `shell` harness level** (`--levels model,shell`) takes each case as a person's form post,
+  signed in with their own session, and compares the outcome with the model's. The outcome
+  page's words (done, pending, refused with code and reason) must match what the gate returned,
+  and the actions it offers must be the model's allowed actions. Agents and the system are not
+  shell callers, so their commands go to Execution. Every example and self domain gives no
+  difference (`tests/test_shell_harness.py`). It is not in the default levels, to keep the
+  usual run's time.
+- **A base representation** next to the declaration (or `--representation`) sets a list's
+  columns, sort and grouping, a detail's sections and which actions appear, and a form's field
+  order and a confirm box. A name the interface does not have stops the shell at start; a board,
+  a section's component, aliases and the interface range are reported as not used yet. The
+  wheel ships the representation schema. Docs: [`shell.md`](shell.md).
 
 ## M0b, M2 to M5
 

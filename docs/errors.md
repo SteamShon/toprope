@@ -383,6 +383,9 @@ coordinate `error:<id>` (ADR-0063 §1); `toprope gaps` lists them.
 | Error | Fix |
 |---|---|
 | the MCP session did not start | run the MCP adapter alone (`toprope-mcp`) to see why it does not start |
+| the shell answered {…} without an outcome | open the same form in `toprope-shell` to see what it shows |
+| the shell did not sign in {…}: {…} | run `toprope-shell` with this declaration and sign in to see why |
+| the shell's page says {…}, the gate returned {…} | make `Shell.outcome` word the gate's outcome |
 
 ## `src/toprope/identity/__init__.py`
 
@@ -652,6 +655,26 @@ coordinate `error:<id>` (ADR-0063 §1); `toprope gaps` lists them.
 | {…} | the action is allowed when {…} holds; change the object or the params first |
 | {…} | the result must keep {…} true; change the params or the object first |
 | {…} may not {…}. | ask a person with {…} to take it{…} |
+
+## `src/toprope/shell/cli.py`
+
+| Error | Fix |
+|---|---|
+| --host {…} serves the shell to other machines, with --identity {…} | on a shared host use --identity jwt behind the company's sign-in proxy; on your own machine leave --host at 127.0.0.1 |
+
+## `src/toprope/shell/representation.py`
+
+| Error | Fix |
+|---|---|
+| forms.{…}.fields names {…}, which is not a param of {…} | use one of {…} |
+| forms.{…}: no action {…} | use one of {…} |
+| is a host overlay; the shell's first slice reads a base representation only (ADR-0068 §3) | pass the base representation the overlay extends |
+| is not a mapping | write a representation file: `representation`, `version`, `targets`, `views`, `forms` |
+| targets the domain {…}, not {…} | set `targets.domain: {…}`, or pass the representation written for {…} |
+| views.{…}.detail.actions names {…}, which does not act on a {…} | use one of {…} |
+| views.{…}: no object type {…} | use one of {…} |
+| {…} names {…}, which {…} does not have | use one of {…} |
+| {…}: {…} | fix it to match schema/representation.v1.schema.json |
 
 ## `src/toprope/sources/__init__.py`
 
