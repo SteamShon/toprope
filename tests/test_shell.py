@@ -274,3 +274,16 @@ def test_a_stopped_run_is_open_work_and_resumes_with_its_id():
 
 def test_a_role_that_may_not_start_an_operation_is_told_so():
     assert "not your role" in signed_in("tok-lee").get("/ops").text
+
+
+def test_on_a_phone_name_value_tables_stack_and_long_words_wrap():
+    """Under 640px the detail's field and action tables stack into rows, other tables scroll
+    sideways inside themselves, and a long refusal wraps, so the page never scrolls sideways."""
+    c = signed_in()
+    page = c.get("/o/Store/S-1").text
+    assert page.count("<table class=kv>") >= 2          # the fields, and what you may do
+    css = page.split("<style>")[1].split("</style>")[0]
+    phone = css.split("@media (max-width:640px)")[1]
+    assert ".kv tr" in phone and "display:block" in phone
+    assert "table:not(.kv){display:block;overflow-x:auto}" in phone
+    assert "overflow-wrap:anywhere" in css
