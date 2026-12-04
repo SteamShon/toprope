@@ -110,6 +110,13 @@ class Planner:
     def params(self, a: Action) -> dict[str, Any]:
         return default_params(self.d, a, self.w.fixtures, self.interp.clock)
 
+    def fitted(self, a: Action, inst: Instance, role: str, base: dict[str, Any]) -> list[dict[str, Any]]:
+        """Params read off this target, for preconditions the default params cannot meet."""
+        from ..semantics.interpreter import ObjectView
+        from .fitparams import fitted_params
+        view = ObjectView(self.d, a.object_type, inst.data, self.lookup)
+        return fitted_params(a, lambda prm: self.interp._env(view, self.w.actors[role], prm), base)
+
     def rule_refusing(self, name: str, a: Action, role: str, inst: Instance | None,
                       agent: bool = False) -> str | None:
         """The outcome rule (ADR-0048) that refuses this actor here, if any: checked after the
@@ -345,7 +352,8 @@ class Planner:
 
     def _admit_cases(self, name: str, a: Action) -> list[Case]:
         """Where the default params fail a precondition, one case per role with params that pass
-        them all, so the action's effects are checked (ADR-0066 §1). A string param is tried with
+        them all, so the action's effects are checked (ADR-0066 §1). Params read off the target are
+        tried first (`fitparams.py`: a param compared with what the target holds). A string param is tried with
         the declaration's role names, the world's strings and the actors' ids, one param at a
         time; else one property of the target is set to such a value, where every invariant still
         holds. Finding none adds nothing."""
@@ -368,7 +376,14 @@ class Planner:
                     if done or not self.actor_ok(name, a, role, inst) or self.rule_refusing(name, a, role, inst) \
                             or self.first_failing(a, inst.data, role) is None:
                         continue
-                    for p, spec in strings:
+                    for fit in self.fitted(a, inst, role, base):    # params read off the target
+                        if self.first_failing(a, inst.data, role, fit) is None:
+                            tag = ",".join(f"{k}={v}" for k, v in fit.items() if base.get(k) != v)
+                            out.append(Case(f"admit:{obj}.{state}.{name}.{role}@{inst.data['id']}:{tag}", "param",
+                                            obj, state, name, role, inst, fit, cell))
+                            done = True
+                            break
+                    for p, spec in ([] if done else strings):
                         hit = next((v for v in self._candidates(spec) if v != base.get(p)
                                     and self.first_failing(a, inst.data, role, {**base, p: v}) is None), None)
                         if hit is not None:
