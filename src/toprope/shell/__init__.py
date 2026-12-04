@@ -215,7 +215,7 @@ class Shell:
         shown = {k for _, fs in sections for k in fs}
         if any(k not in shown for k in every):
             sections = [*sections, ("Other fields", [k for k in every if k not in shown])]
-        out = [f"<section><h2>{esc(title)}</h2><table><tbody>{''.join(row(k) for k in fs)}</tbody></table></section>"
+        out = [f"<section><h2>{esc(title)}</h2><table class=kv><tbody>{''.join(row(k) for k in fs)}</tbody></table></section>"
                for title, fs in sections]
         refs = []
         for n, l in self.d.links.items():
@@ -227,7 +227,7 @@ class Shell:
                 refs.append(f"<tr><th>{esc(l.from_)} by {esc(n)}</th><td>"
                             + ", ".join(f"<a href='{self.href(l.from_, r)}'>{esc(r)}</a>" for r in hits) + "</td></tr>")
         if refs:
-            out.append(f"<section><h2>Pointing here</h2><table><tbody>{''.join(refs)}</tbody></table></section>")
+            out.append(f"<section><h2>Pointing here</h2><table class=kv><tbody>{''.join(refs)}</tbody></table></section>")
         out.append(self.approvals_panel(oid))
         out.append(self.actions_table(oid, caller))
         out.append(self.history(oid))
@@ -393,7 +393,7 @@ class Shell:
                     f"<span class=refused>Refused ({esc(why[0])})</span><div class=why>{esc(why[1])}</div>")
             rows.append(f"<tr><th>{esc(name)}</th><td>{esc(a.description)}</td><td>{what}</td></tr>")
         return ("<section><h2>What you may do</h2>"
-                + (f"<table><tbody>{''.join(rows)}</tbody></table>" if rows else "<p class=empty>No action acts on it.</p>")
+                + (f"<table class=kv><tbody>{''.join(rows)}</tbody></table>" if rows else "<p class=empty>No action acts on it.</p>")
                 + "</section>")
 
     def history(self, oid: str) -> str:
@@ -577,6 +577,11 @@ th{font-weight:600;background:#f6f6f7} a{color:#1d4ed8} .on{font-weight:600} .in
 .refused{color:#b91c1c} .ok{color:#15803d} .pending{color:#a16207} label{display:inline-block;min-width:14rem} .why{color:#555;font-size:.92em} section{margin:1.2rem 0} .empty{color:#666} button{font:inherit}
 @media (prefers-color-scheme:dark){body{background:#151518;color:#e8e8ea}header{border-color:#333}
 th{background:#202024}th,td{border-color:#2c2c30}a{color:#8ab4ff}.who,.empty{color:#aaa}}
+td,th,pre{overflow-wrap:anywhere} pre{white-space:pre-wrap}
+@media (max-width:640px){main{padding:.75rem} label{display:block;min-width:0}
+table:not(.kv){display:block;overflow-x:auto} table:not(.kv) :is(td,th){overflow-wrap:normal} table:not(.kv) :is(td,th):not(:last-child){white-space:nowrap} table:not(.kv) td:last-child{min-width:14rem} .kv,.kv tbody,.kv tr,.kv th,.kv td{display:block}
+.kv tr{padding:.4rem 0;border-bottom:1px solid #e4e4e7} .kv th,.kv td{border:0;padding:.1rem 0;background:none}
+.kv td:empty{display:none} input,select,textarea{max-width:100%;box-sizing:border-box}}
 """
 
 
