@@ -132,8 +132,14 @@ def grow_world(d: Domain, clock: Callable[[], datetime] | None = None) -> SmallW
                 add(Instance(a.creates, new_id, out.state, (Move(role, name, default_params(d, a, fixtures, clock)),)))
                 break
 
-    while frontier and n < MAX_GROWTH_STEPS:
-        inst = frontier.pop(0)
+    # What each explored instance lets some role do, per (object, state). A second instance in a
+    # state already seen is explored too when it allows an action none before it did: a stage
+    # reached only through a refused example (a proposal too big to approve) is otherwise never
+    # left, and every cell past it goes untested while the harness passes.
+    opened: dict[tuple[str, str | None], set[str]] = {}
+
+    def attempts(inst: Instance):
+        nonlocal n
         for name, a in d.actions.items():
             if a.target != inst.obj:
                 continue
@@ -144,11 +150,24 @@ def grow_world(d: Domain, clock: Callable[[], datetime] | None = None) -> SmallW
                 m.seed(inst.obj, {**copy.deepcopy(inst.data), "id": clone})
                 out = m.execute(Command(actor, name, clone, params))
                 if out.ok and out.state is not None:
-                    data = {**out.state, "id": inst.data["id"]}
-                    nxt = Instance(inst.obj, inst.id, data, inst.path + (Move(role, name, params),))
-                    if (inst.obj, nxt.state_of(d)) not in seen:
-                        add(nxt)
-                    break   # one role reaching a state is enough
+                    yield name, role, params, out.state
+                    break   # one role taking an action is enough
+
+    while frontier and n < MAX_GROWTH_STEPS:
+        inst = frontier.pop(0)
+        key = (inst.obj, inst.state_of(d))
+        for name, role, params, state in list(attempts(inst)):
+            opened.setdefault(key, set()).add(name)
+            nxt = Instance(inst.obj, inst.id, {**state, "id": inst.data["id"]},
+                           inst.path + (Move(role, name, params),))
+            nkey = (inst.obj, nxt.state_of(d))
+            if nkey not in seen:
+                add(nxt)
+            elif n < MAX_GROWTH_STEPS:
+                more = {a for a, *_ in attempts(nxt)} - opened.get(nkey, set())
+                if more:
+                    opened.setdefault(nkey, set()).update(more)
+                    add(nxt, always=True)
 
     unreachable = {obj: [s for s in tr.matrix if (obj, s) not in seen] for obj, tr in d.transitions.items()}
     return SmallWorld(d, actors, fixtures, instances, {k: v for k, v in unreachable.items() if v})
