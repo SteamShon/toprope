@@ -432,7 +432,8 @@ def _edge_of(c: Case) -> str:
 
 
 def run_harness(d: Domain, **kw: Any) -> Report:
-    """`levels` may name an `attached` level (ADR-0060 §5) as well as model, execution and mcp."""
+    """`levels` may name an `attached` level (ADR-0060 §5) as well as model, execution, mcp and shell
+    (a person's form posts to `toprope-shell`, ADR-0068 §4)."""
     run_kw = {k: kw.pop(k) for k in ("explore_examples", "explore_depth", "races", "mechanical") if k in kw}
     if "attached" in kw and not kw["attached"]:
         kw.pop("attached")
