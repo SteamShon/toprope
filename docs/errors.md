@@ -662,6 +662,20 @@ coordinate `error:<id>` (ADR-0063 §1); `toprope gaps` lists them.
 |---|---|
 | --host {…} serves the shell to other machines, with --identity {…} | on a shared host use --identity jwt behind the company's sign-in proxy; on your own machine leave --host at 127.0.0.1 |
 
+## `src/toprope/shell/representation.py`
+
+| Error | Fix |
+|---|---|
+| forms.{…}.fields names {…}, which is not a param of {…} | use one of {…} |
+| forms.{…}: no action {…} | use one of {…} |
+| is a host overlay; the shell's first slice reads a base representation only (ADR-0068 §3) | pass the base representation the overlay extends |
+| is not a mapping | write a representation file: `representation`, `version`, `targets`, `views`, `forms` |
+| targets the domain {…}, not {…} | set `targets.domain: {…}`, or pass the representation written for {…} |
+| views.{…}.detail.actions names {…}, which does not act on a {…} | use one of {…} |
+| views.{…}: no object type {…} | use one of {…} |
+| {…} names {…}, which {…} does not have | use one of {…} |
+| {…}: {…} | fix it to match schema/representation.v1.schema.json |
+
 ## `src/toprope/sources/__init__.py`
 
 | Error | Fix |

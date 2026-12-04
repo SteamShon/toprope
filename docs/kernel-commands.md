@@ -506,3 +506,5 @@ A declaration over the gate as plain HTML, for people: ADR-0068.
 | `--port` `PORT` | (default `8766`) |
 | `--secure-cookie` | mark the session cookie Secure (served over TLS) |
 | `--no-seed` | do not load the declaration's example objects |
+| `--representation` `REPRESENTATION` | a base representation (default: the one next to the declaration, if any) |
+| `--no-representation` | serve the views the declaration gives alone |

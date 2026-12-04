@@ -39,3 +39,5 @@ jobs:
           "$bin/toprope-export" linkml greenhouse.domain.yaml > /dev/null
           "$bin/toprope-import" --list
           "$bin/toprope-harness" --help > /dev/null
+          # the shell checks a representation against the schema shipped in the wheel (ADR-0068 §3)
+          "$bin/python" -c "from toprope.shell.representation import _schema; assert _schema()['title']"
