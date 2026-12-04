@@ -6,7 +6,7 @@ this page); plans live in [`roadmap.md`](roadmap.md) and the milestone and exper
 Every PR into `develop` or an `umbrella/*` branch fixes any line here it makes untrue, or says
 why not; each release trims it ([`AGENTS.md`](../AGENTS.md), "Progress").
 
-Updated: 2026-12-02 · Cleaned for release: `v0.3.1`
+Updated: 2026-12-04 · Cleaned for release: `v0.3.1`
 
 Legend: ✅ done · 🟡 in part · ⬜ not started
 
@@ -90,8 +90,8 @@ developer's machine and on a shared company host.
 | Item | Status | PR |
 |---|---|---|
 | Server, sign-in (static, git, JWT; session cookie, per-session form token), home and lists | ✅ | #327 |
-| Detail: fields, links, referrers, history, actions allowed or refused with the reason | ✅ | this PR |
-| Action forms, pending approvals, operation runs | ⬜ | |
+| Detail: fields, links, referrers, history, actions allowed or refused with the reason | ✅ | #328 |
+| Action forms, pending approvals, operation runs | ✅ | this PR |
 | The `shell` harness level (parity with the model) | ⬜ | |
 | A base representation's views and forms; docs | ⬜ | |
 
@@ -109,6 +109,15 @@ developer's machine and on a shared company host.
   (approvals included), and each action as allowed or refused. A refusal's code and reason are
   the gate's own: `Interpreter.action_options` gives them, and `allowed_actions` is now the
   actions it does not refuse.
+- **Actions and operations.**
+  - An allowed action links to its form: one field per param, by its declared type (a `ref`
+    lists that type's ids). The post goes through Execution with a fresh idempotency key and
+    shows the outcome: done, `pending` with what is still needed, or the gate's refusal.
+  - Approvals in progress show on the detail page per action and params, with who approved and
+    what is still needed, and on the home page as open work.
+  - An operation starts from `/ops` with its params; its run page shows each step and fan-out
+    item. A stopped run is open work and runs again with its id, which resumes it. The list of
+    runs is kept by the shell's process.
 
 ## M0b, M2 to M5
 
