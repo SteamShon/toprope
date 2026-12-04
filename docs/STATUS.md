@@ -93,7 +93,7 @@ developer's machine and on a shared company host.
 | Detail: fields, links, referrers, history, actions allowed or refused with the reason | ✅ | #328 |
 | Action forms, pending approvals, operation runs | ✅ | #329 |
 | The `shell` harness level (parity with the model) | ✅ | #330 |
-| A base representation's views and forms; docs | ✅ | this PR |
+| A base representation's views and forms; docs | ✅ | #331 |
 
 - **`toprope-shell` serves a declaration.**
   - **On this machine** (`127.0.0.1`), a person signs in with a token or the git identity, into a
