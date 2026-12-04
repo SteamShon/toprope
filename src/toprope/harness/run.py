@@ -29,14 +29,14 @@ from .world import Instance, SmallWorld, grow_world
 DEFAULT_LEVELS = ("model", "execution", "mcp")
 # Kept apart from findings (ADR-0035): an invariant that is not inductive, a cell no generated
 # object could test.
-WARNING_KINDS = {"inductive", "no-sample"}
+WARNING_KINDS = {"inductive", "no-sample", "stuck"}
 NOW = datetime(2026, 1, 1, tzinfo=timezone.utc)
 RANK = {"verified": 0, "uncovered": 1, "failed": 2}
 
 
 @dataclass
 class Finding:
-    kind: str        # expectation | invariant | parity | replay | race | exploration | flow | inductive (a warning)
+    kind: str        # expectation | invariant | parity | replay | race | exploration | flow; warnings: inductive, no-sample, stuck
     level: str
     case: str
     detail: dict[str, Any] = field(default_factory=dict)
@@ -73,7 +73,8 @@ class Report:
                  f"flows: " + ", ".join(f"{lv} {n}" for lv, n in self.coverage["flows"]["passed"].items()) +
                  f" of {self.coverage['flows']['total']}",
                  f"race tests: {self.coverage['races']}",
-                 f"unreachable states (from the examples): {self.coverage['unreachable'] or 'none'}"]
+                 f"unreachable states (from the examples): {self.coverage['unreachable'] or 'none'}",
+                 f"stuck states (from the examples): {', '.join(self.coverage.get('stuck') or []) or 'none'}"]
         mech = self.coverage.get("mechanical")
         if mech:
             lines.append(f"mechanical (ADR-0035): {mech['cells']} cells on {mech['samples']} generated objects; "
@@ -371,7 +372,16 @@ class Harness:
             self.findings.append(Finding("exploration", "model", "explore", minimal))
 
         mech = self.mechanical(mechanical) if mechanical else None
+        from ..semantics.model import ReferenceModel
+        from .stuck import in_words, stuck
+        scratch = ReferenceModel(self.d, clock=self.clock, seed_world=False)
+        for obj, data in self.world.fixtures:
+            scratch.seed(obj, copy.deepcopy(data))
+        dead = stuck(self.d, self.world, self.interp, scratch.lookup)
+        self.warnings += [Finding("stuck", "model", f"stuck:{s['object']}.{s['state']}", {**s, "reason": in_words(s)})
+                          for s in dead]
         coverage = self._coverage(cases, results, flows, n_races)
+        coverage["stuck"] = [f"{s['object']}.{s['state']}" for s in dead]
         coverage["mechanical"] = mech.coverage() if mech else None
         from .story import case_stories, flow_story, inductive_story
         stories = [flow_story(self.d, minimal)] if minimal else []

@@ -39,6 +39,7 @@ uv run toprope-harness --composition self.composition.yaml --regen-check
 | **Bounded exploration** | Action sequences on the model level, bounded by depth and a fixed number of derandomized examples (Hypothesis `find`), never by wall-clock time. A violation is shrunk to a **minimal flow** in domain terms (who did what, from which state). A declaration with operations or cross invariants is explored jointly and breadth-first instead (ADR-0060 §3). |
 | **Flows** | The declaration's `scenarios`, run as written at every level. A step by `{external: kernel}` states a kernel service's result. |
 | **Coverage** | Decided cells covered per level, undecided cells, cells with no instance (gaps), precondition boundaries, boundary tests, invariants exercised, flows passed, race tests, unreachable states. |
+| **Stuck states** | A warning for each state of the small world that is not final (some cell of its row is not `deny` or `n/a`) where every person's every action is refused, as the gate words it. It is not judged where `system`, a kernel service or a handoff may still act on the type, or where the refusing check reads another object, which may move. A refusal by an `undecided` cell is named as a way out. A warning, since an object may be meant to stay there (an order past its refund window). |
 
 Each case runs on its own clone of a world instance (`<id>~h<n>`), so cases never
 interfere. Setup loads clones as fixtures and is not under test. Every action and read under

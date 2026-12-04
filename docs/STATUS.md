@@ -179,6 +179,8 @@ Not started. Plans: [`roadmap.md`](roadmap.md).
    - the small world grows with one person per role, so a state behind `count: 2` approvals is
      reported unreachable from the examples (the recall's `closed`);
    - identities from outside (a GitHub user to an actor).
+   - an object nobody can move (a state not final, where every person's action is refused) is now
+     a harness warning (`stuck`), judged on the small world only; TLC does not check it.
 4. ADR-0049's left items (above).
 5. Before outside contributions: the CLA's text, `cla` as a required check, and a one-line
    trademark policy (ADR-0065).
