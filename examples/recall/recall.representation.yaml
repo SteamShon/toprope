@@ -1,0 +1,15 @@
+# The recall example's base representation (ADR-0068 §3): what `toprope-shell` reads from it.
+representation: recall-ui
+version: 1
+targets: {domain: recall, interface: "1.x"}
+views:
+  Recall:
+    list: {columns: [state, lot], sort: lot}
+    detail:
+      sections:
+        - {title: Recall, fields: [state, lot, reason]}
+      actions: [start_recall, close_recall]
+  Store:
+    list: {columns: [stocked, state], group_by: state}
+forms:
+  start_recall: {fields: [reason], confirm: "Start this recall? Every store that stocked the lot will pull it."}

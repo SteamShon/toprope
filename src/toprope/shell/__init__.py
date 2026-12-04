@@ -33,6 +33,7 @@ from starlette.responses import (
 )
 from starlette.routing import Route
 
+from .representation import DetailView, Representation
 from ..exec import Execution
 from ..identity import Caller
 
@@ -52,10 +53,13 @@ class Session:
 class Shell:
     """The pages, the sign-in and the sessions of one declaration served over Execution."""
 
-    def __init__(self, ex: Execution, *, bearer: bool = False, secure_cookie: bool = False):
+    def __init__(self, ex: Execution, *, bearer: bool = False, secure_cookie: bool = False,
+                 representation: Representation | None = None):
         """`bearer`: credentials come as `Authorization: Bearer` on every request (a shared host
-        behind the company's sign-in proxy). Otherwise a person signs in once, into a session."""
+        behind the company's sign-in proxy). Otherwise a person signs in once, into a session.
+        `representation`: a base representation that refines the views and forms (ADR-0068 §3)."""
         self.ex, self.d = ex, ex.d
+        self.rep = representation or Representation("defaults")
         self.bearer, self.secure_cookie = bearer, secure_cookie
         self.sessions: dict[str, Session] = {}
         # Operation runs started here: run id -> (operation, params, who, results). Kept in this
@@ -139,22 +143,31 @@ class Shell:
         return ("<table><thead><tr><th>Object</th><th>Count</th><th>By state</th><th>What it is</th></tr></thead>"
                 f"<tbody>{''.join(rows)}</tbody></table>"
                 + (f"<h2>Open work</h2><ul>{''.join(work)}</ul>" if work else "")
-                + ("<p><a href='/ops'>Operations</a></p>" if self.d.operations else ""))
+                + ("<p><a href='/ops'>Operations</a></p>" if self.d.operations else "")
+                + ("<details><summary>Parts of the representation not used yet</summary><ul>"
+                   + "".join(f"<li>{esc(x)}</li>" for x in self.rep.not_used) + "</ul></details>" if self.rep.not_used else ""))
 
     def listing(self, obj: str, state: str | None) -> str:
         f = self.state_field(obj)
         props = [p for p in self.d.objects[obj].properties if p != f]
         links = [n for n, l in self.d.links.items() if l.from_ == obj]
+        view = self.rep.lists.get(obj)
         cols = ["id"] + ([f] if f else []) + props + links
+        if view and view.columns:
+            cols = ["id"] + [c for c in view.columns if c != "id"]
         objs = [(oid, self.ex.state(oid) or {}) for oid in self.ids(obj)]
-        if state and f:
-            objs = [(oid, st) for oid, st in objs if str(st.get(f)) == state]
         filt = ""
         if f:
-            states = sorted({str(st.get(f)) for _, st in ((o, self.ex.state(o) or {}) for o in self.ids(obj))})
+            states = sorted({str(st.get(f)) for _, st in objs})
             filt = ("<p class=filter>State: " + " ".join(
                 f"<a href='/o/{quote(obj)}?state={quote(x)}'{' class=on' if x == state else ''}>{esc(x)}</a>" for x in states)
                 + (f" <a href='/o/{quote(obj)}'>all</a>" if state else "") + "</p>")
+        if state and f:
+            objs = [(oid, st) for oid, st in objs if str(st.get(f)) == state]
+        if view and view.sort:
+            key = view.sort.lstrip("-")
+            objs.sort(key=lambda x: (x[1].get(key) is None, str(x[1].get(key) if key != "id" else x[0])),
+                      reverse=view.sort.startswith("-"))
         head = "".join(f"<th>{esc(c)}</th>" for c in cols)
         def td(oid: str, st: dict, c: str) -> str:
             if c == "id":
@@ -162,10 +175,19 @@ class Shell:
             if c in links:
                 return f"<td>{self.linked(self.d.links[c].to, st.get(c))}</td>"
             return f"<td>{esc(self.cell(st.get(c)))}</td>"
-        body = "".join("<tr>" + "".join(td(oid, st, c) for c in cols) + "</tr>" for oid, st in objs)
+        def table(rows: list[tuple[str, dict]]) -> str:
+            body = "".join("<tr>" + "".join(td(oid, st, c) for c in cols) + "</tr>" for oid, st in rows)
+            return f"<table><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table>"
+        if view and view.group_by and objs:
+            groups: dict[str, list[tuple[str, dict]]] = {}
+            for oid, st in objs:
+                groups.setdefault(self.cell(st.get(view.group_by)), []).append((oid, st))
+            tables = "".join(f"<h2>{esc(view.group_by)}: {esc(g or '(none)')}</h2>" + table(rows)
+                             for g, rows in groups.items())
+        else:
+            tables = table(objs)
         desc = self.d.objects[obj].description
-        return ((f"<p>{esc(desc)}</p>" if desc else "") + filt +
-                f"<table><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table>"
+        return ((f"<p>{esc(desc)}</p>" if desc else "") + filt + tables
                 + ("" if objs else "<p class=empty>None.</p>"))
 
     @staticmethod
@@ -180,12 +202,21 @@ class Shell:
     def detail(self, obj: str, oid: str, caller: Caller) -> str:
         st = self.ex.state(oid) or {}
         props = self.d.objects[obj].properties
-        rows = [f"<tr><th>{esc(k)}</th><td>{esc(self.cell(st.get(k)))}</td>"
-                f"<td class=why>{esc(p.type or 'one of ' + ', '.join(p.enum or []))}{', optional' if p.optional else ''}</td></tr>"
-                for k, p in props.items()]
-        rows += [f"<tr><th>{esc(n)}</th><td>{self.linked(l.to, st.get(n))}</td><td>link to {esc(l.to)}</td></tr>"
-                 for n, l in self.d.links.items() if l.from_ == obj]
-        out = [f"<section><h2>Fields</h2><table><tbody>{''.join(rows)}</tbody></table></section>"]
+        def row(k: str) -> str:
+            if k == "id":
+                return f"<tr><th>id</th><td>{esc(oid)}</td><td></td></tr>"
+            if k in props:
+                p = props[k]
+                return (f"<tr><th>{esc(k)}</th><td>{esc(self.cell(st.get(k)))}</td><td class=why>"
+                        f"{esc(p.type or 'one of ' + ', '.join(p.enum or []))}{', optional' if p.optional else ''}</td></tr>")
+            return f"<tr><th>{esc(k)}</th><td>{self.linked(self.d.links[k].to, st.get(k))}</td><td>link to {esc(self.d.links[k].to)}</td></tr>"
+        every = list(props) + [n for n, l in self.d.links.items() if l.from_ == obj]
+        sections = (self.rep.details.get(obj) or DetailView()).sections or [("Fields", every)]
+        shown = {k for _, fs in sections for k in fs}
+        if any(k not in shown for k in every):
+            sections = [*sections, ("Other fields", [k for k in every if k not in shown])]
+        out = [f"<section><h2>{esc(title)}</h2><table><tbody>{''.join(row(k) for k in fs)}</tbody></table></section>"
+               for title, fs in sections]
         refs = []
         for n, l in self.d.links.items():
             if l.to != obj:
@@ -295,9 +326,14 @@ class Shell:
                     values: dict[str, list[str]] | None = None) -> str:
         """The form for one action: on `oid`, or, for an action that creates, with the new id."""
         a = self.d.actions[name]
+        rf = self.rep.forms.get(name)
+        order = [p for p in (rf.fields if rf and rf.fields else []) if p in a.params]
+        order += [p for p in a.params if p not in order]
         fields = (f"<p><label>id of the new {esc(obj)} * <input name=_new_id required></label></p>"
-                  if oid is None else "") + "".join(f"<p>{self.param_input(p, spec, ((values or {}).get(p) or [''])[0])}</p>"
-                         for p, spec in a.params.items())
+                  if oid is None else "") + "".join(f"<p>{self.param_input(p, a.params[p], ((values or {}).get(p) or [''])[0])}</p>"
+                                                    for p in order)
+        if rf and rf.confirm:     # a check in the browser only: the gate decides, with or without it
+            fields += f"<p><label><input type=checkbox name=_confirm required> {esc(rf.confirm)}</label></p>"
         checks = "".join(f"<li>{esc(pre.reason)}</li>" for pre in a.preconditions)
         appr = ""
         if a.approvals is not None:
@@ -346,7 +382,12 @@ class Shell:
 
     def actions_table(self, oid: str, caller: Caller) -> str:
         rows = []
-        for name, why in self.ex.action_options(oid, caller).items():
+        options = self.ex.action_options(oid, caller)
+        found = self.ex.lookup(oid)
+        chosen = (self.rep.details.get(found[0]) or DetailView()).actions if found else None
+        if chosen is not None:                      # the representation picks which, and their order
+            options = {a: options[a] for a in chosen if a in options}
+        for name, why in options.items():
             a = self.d.actions[name]
             what = (f"<a class=ok href='{self.href(self.ex.lookup(oid)[0], oid)}/do/{quote(name)}'>You may</a>" if why is None else
                     f"<span class=refused>Refused ({esc(why[0])})</span><div class=why>{esc(why[1])}</div>")
@@ -539,8 +580,9 @@ th{background:#202024}th,td{border-color:#2c2c30}a{color:#8ab4ff}.who,.empty{col
 """
 
 
-def build_app(ex: Execution, *, bearer: bool = False, secure_cookie: bool = False) -> Starlette:
-    return Shell(ex, bearer=bearer, secure_cookie=secure_cookie).app()
+def build_app(ex: Execution, *, bearer: bool = False, secure_cookie: bool = False,
+              representation: Representation | None = None) -> Starlette:
+    return Shell(ex, bearer=bearer, secure_cookie=secure_cookie, representation=representation).app()
 
 
-__all__ = ["COOKIE", "Shell", "build_app"]
+__all__ = ["COOKIE", "Representation", "Shell", "build_app"]

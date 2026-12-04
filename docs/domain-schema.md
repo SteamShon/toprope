@@ -910,6 +910,9 @@ reused.
 
 Layers resolve in order: schema defaults → base (domain author) → host overlay.
 
+`toprope-shell` reads a base representation's `views` (list and detail) and `forms`, and
+reports the rest as not used yet ([`shell.md`](shell.md#a-base-representation), ADR-0068 §3).
+
 ```yaml
 # experiment.representation.yaml  (base, written by the domain author)
 representation: experiment-ui
@@ -922,7 +925,7 @@ views:
       sections:
         - {title: Design, fields: [hypothesis, primary_metric, guardrails, planned_days]}
         - {title: Result, fields: [readout]}
-      actions: [approve_experiment, launch_experiment]  # shown only when allowed now
+      actions: [approve_experiment, launch_experiment]  # which appear, in this order
     board:  {by: status}
 forms:
   approve_experiment: {fields: [note], confirm: "Approve this experiment for launch?"}

@@ -92,8 +92,8 @@ developer's machine and on a shared company host.
 | Server, sign-in (static, git, JWT; session cookie, per-session form token), home and lists | ✅ | #327 |
 | Detail: fields, links, referrers, history, actions allowed or refused with the reason | ✅ | #328 |
 | Action forms, pending approvals, operation runs | ✅ | #329 |
-| The `shell` harness level (parity with the model) | ✅ | this PR |
-| A base representation's views and forms; docs | ⬜ | |
+| The `shell` harness level (parity with the model) | ✅ | #330 |
+| A base representation's views and forms; docs | ✅ | this PR |
 
 - **`toprope-shell` serves a declaration.**
   - **On this machine** (`127.0.0.1`), a person signs in with a token or the git identity, into a
@@ -128,6 +128,11 @@ developer's machine and on a shared company host.
   shell callers, so their commands go to Execution. Every example and self domain gives no
   difference (`tests/test_shell_harness.py`). It is not in the default levels, to keep the
   usual run's time.
+- **A base representation** next to the declaration (or `--representation`) sets a list's
+  columns, sort and grouping, a detail's sections and which actions appear, and a form's field
+  order and a confirm box. A name the interface does not have stops the shell at start; a board,
+  a section's component, aliases and the interface range are reported as not used yet. The
+  wheel ships the representation schema. Docs: [`shell.md`](shell.md).
 
 ## M0b, M2 to M5
 
