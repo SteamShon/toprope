@@ -103,3 +103,19 @@ def test_a_cell_behind_an_equality_with_the_target_is_taken_so_its_break_is_caug
     out = run_mutants(Domain.model_validate(SEEN))
     assert out["total"] > 0
     assert out["survived"] == []
+
+
+def test_each_state_s_cell_behind_an_equality_is_taken():
+    # Two waiting states: the matched read is tried in each, not only in the first.
+    raw = yaml.safe_load(yaml.safe_dump(SEEN))
+    raw["objects"]["Item"]["properties"]["status"]["enum"] = ["open", "waiting", "held"]
+    raw["actions"]["hold"] = {"description": "Hold it.", "actor": ["owner"], "target": "Item", "event": "Held"}
+    # Only a value the default params do not give (1) can wait, so no default read matches.
+    raw["actions"]["wait"]["preconditions"] = [{"id": "big", "check": "target.v > 5", "reason": "Too small."}]
+    m = raw["transitions"]["Item"]["matrix"]
+    m["open"]["hold"] = {"deny": "Not waiting."}
+    m["waiting"]["hold"] = "held"
+    m["held"] = {"wait": {"deny": "Held."}, "observe": "held", "hold": {"deny": "Already held."}}
+    out = run_mutants(Domain.model_validate(raw))
+    assert out["total"] > 0
+    assert out["survived"] == []

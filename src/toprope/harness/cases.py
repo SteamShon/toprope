@@ -351,7 +351,7 @@ class Planner:
         return cell_expectation(self.d, obj, state, name, role, raw_cell(self.d, obj, state, name, role))
 
     def _admit_cases(self, name: str, a: Action) -> list[Case]:
-        """Where the default params fail a precondition, one case per role with params that pass
+        """Where the default params fail a precondition, one case per role and state with params that pass
         them all, so the action's effects are checked (ADR-0066 §1). Params read off the target are
         tried first (`fitparams.py`: a param compared with what the target holds). A string param is tried with
         the declaration's role names, the world's strings and the actors' ids, one param at a
@@ -367,10 +367,10 @@ class Planner:
         if not a.preconditions:
             return out
         for role in self.w.actors:
-            done = False
-            for state in self._states(obj):
+            for state in self._states(obj):    # once per cell: each state's cell is taken
+                done = False
                 cell = self._cell(obj, state, name, role)
-                if done or cell["status"] != "ok":
+                if cell["status"] != "ok":
                     continue
                 for inst in self.w.in_state(obj, state):
                     if done or not self.actor_ok(name, a, role, inst) or self.rule_refusing(name, a, role, inst) \
