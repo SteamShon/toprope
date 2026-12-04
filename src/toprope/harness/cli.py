@@ -111,8 +111,13 @@ def main(argv: list[str] | None = None) -> None:
                 print(f"error {i.code} at {i.where}: {i.message}", file=sys.stderr)
             raise SystemExit(1)
     if args.tla:
-        from ..tla import export, write
-        e = export(d)
+        from ..tla import Unsupported, export, write
+        try:
+            e = export(d)
+        except Unsupported as x:
+            print(fixed(f"error --tla: the model cannot hold {x}",
+                        "give the world's objects values TLC can hold (whole numbers for numbers)"), file=sys.stderr)
+            raise SystemExit(1) from None
         write(e, args.tla)
         print(f"wrote {args.tla}/{e.name}.tla: {len(e.steps)} step(s); left out: "
               + (", ".join(f"{k} ({v})" for k, v in sorted(e.left_out.items())) or "nothing"))
