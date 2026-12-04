@@ -289,6 +289,10 @@ scenarios:
          expect: {denied_by: has-guardrails}}
 ```
 
+A step's actor may be `{role: system}`: what the host does itself, such as recording a platform's
+current value or an outside call's result (`Execution.record`). It needs an action whose actor rule
+names `system`.
+
 `do` steps run as action calls at the Execution and MCP levels, and as form submissions at
 the UI level. `read` steps check what a declared view shows in that state, for that actor.
 

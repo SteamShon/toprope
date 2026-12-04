@@ -335,7 +335,13 @@ def validate_domain(d: Domain) -> list[Issue]:
             if st.do and st.do not in d.actions:
                 add(Issue("unknown-action", f"scenarios.{sc.id}.steps[{j}]", f"unknown action '{st.do}'"))
             role = st.actor.get("role")
-            if role and roles and role not in roles:
+            if role == "system":                 # the host's step: an action `system` may take
+                if not any((r.role if isinstance(r, ActorRule) else r) == "system"
+                           for a in d.actions.values() for r in a.actor):
+                    add(Issue("unknown-role", f"scenarios.{sc.id}.steps[{j}]", fixed(
+                        "a step taken by `system`, but no action names `system` in its actor rule",
+                        "add `system` to the actor of the action the host takes, or give the step a declared role")))
+            elif role and roles and role not in roles:
                 add(Issue("unknown-role", f"scenarios.{sc.id}.steps[{j}]", f"unknown role '{role}'"))
     for name, h in d.handoffs.items():
         where = f"handoffs.{name}"
