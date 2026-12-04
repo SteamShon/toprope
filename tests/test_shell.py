@@ -180,3 +180,97 @@ def test_a_refusal_shown_is_the_one_the_gate_gives():
                 continue
             o = ex.submit(token, name, oid, {}, f"{token}-{oid}-{name}")
             assert (o.code, o.reason) == why, name
+
+
+def action(c: TestClient, path: str, data: dict) -> str:
+    page = c.get(path)
+    assert page.status_code == 200, page.text
+    key = page.text.split("name=_key value='")[1].split("'")[0]
+    return c.post(path, data={"form_token": form_token(page.text), "_key": key, **data}).text
+
+
+def test_an_allowed_action_links_to_its_form_with_one_field_per_param():
+    c = signed_in()
+    page = c.get("/o/Recall/R-1").text
+    assert "href='/o/Recall/R-1/do/start_recall'" in page
+    form = c.get("/o/Recall/R-1/do/start_recall").text
+    assert "name='reason'" in form and "Needs approvals" in form and "name=_key" in form
+
+
+def test_a_first_approval_is_pending_and_shown_as_open_work():
+    ana = signed_in()
+    first = action(ana, "/o/Recall/R-1/do/start_recall", {"reason": "contaminated"})
+    assert "waiting for more approvals" in first and "legal" in first
+    detail = ana.get("/o/Recall/R-1").text
+    assert "Approvals in progress" in detail and "ana (quality)" in detail and "reason: contaminated" in detail
+    home = ana.get("/").text
+    assert "Open work" in home and "start_recall" in home
+
+
+def test_the_approval_that_completes_them_applies_the_action():
+    ex = Execution(load_domain(RECALL), MemoryEventStore(), StaticIdentity(PEOPLE))
+    ex.seed_world()
+    app = build_app(ex)
+    ana, lee = TestClient(app, base_url="http://127.0.0.1:8766"), TestClient(app, base_url="http://127.0.0.1:8766")
+    ana.post("/login", data={"token": "tok-ana"})
+    lee.post("/login", data={"token": "tok-lee"})
+    assert "waiting" in action(ana, "/o/Recall/R-1/do/start_recall", {"reason": "contaminated"})
+    assert "Done." in action(lee, "/o/Recall/R-1/do/start_recall", {"reason": "contaminated"})
+    assert ex.lookup("R-1")[1]["state"] == "started"
+    assert "Approvals in progress" not in ana.get("/o/Recall/R-1").text      # the change reset them
+
+
+def test_a_refused_action_shows_the_gates_code_and_reason():
+    c = signed_in("tok-lee")                                      # legal may not close a recall
+    form = c.get("/o/Recall/R-2/do/close_recall")
+    assert form.status_code == 200
+    key = form.text.split("name=_key value='")[1].split("'")[0]
+    out = c.post("/o/Recall/R-2/do/close_recall", data={"form_token": form_token(form.text), "_key": key}).text
+    assert "Refused (actor)" in out
+
+
+def test_an_action_post_without_the_form_token_changes_nothing():
+    ex = Execution(load_domain(RECALL), MemoryEventStore(), StaticIdentity(PEOPLE))
+    ex.seed_world()
+    c = TestClient(build_app(ex), base_url="http://127.0.0.1:8766")
+    c.post("/login", data={"token": "tok-ana"})
+    r = c.post("/o/Recall/R-1/do/start_recall", data={"form_token": "wrong", "reason": "x"})
+    assert r.status_code == 403 and ex._model.approvals("R-1") == []
+
+
+def test_an_action_of_another_type_is_not_found():
+    page = signed_in().get("/o/Store/S-1/do/start_recall").text
+    assert "No start_recall on Store S-1" in page
+
+
+def test_an_operation_runs_its_fan_out_and_shows_each_step():
+    ex = Execution(load_domain(RECALL), MemoryEventStore(), StaticIdentity(PEOPLE))
+    ex.seed_world()
+    c = TestClient(build_app(ex), base_url="http://127.0.0.1:8766")
+    c.post("/login", data={"token": "tok-ana"})
+    assert "href='/ops/pull_from_shelves'" in c.get("/ops").text
+    form = c.get("/ops/pull_from_shelves").text
+    assert "<option>R-2</option>" in form                          # a ref param lists that type's ids
+    run_id = form.split("name=_run value='")[1].split("'")[0]
+    page = c.post("/ops/pull_from_shelves", data={"form_token": form_token(form), "_run": run_id, "recall": "R-2"}).text
+    assert "S-2" in page and "S-3" in page and "<b>done</b>" in page
+    assert ex.lookup("S-2")[1]["state"] == "pulled" and ex.lookup("S-3")[1]["state"] == "pulled"
+    assert run_id in c.get("/ops").text
+
+
+def test_a_stopped_run_is_open_work_and_resumes_with_its_id():
+    ex = Execution(load_domain(RECALL), MemoryEventStore(), StaticIdentity(PEOPLE))
+    ex.seed_world()
+    c = TestClient(build_app(ex), base_url="http://127.0.0.1:8766")
+    c.post("/login", data={"token": "tok-ana"})
+    form = c.get("/ops/pull_from_shelves").text
+    run_id = form.split("name=_run value='")[1].split("'")[0]
+    page = c.post("/ops/pull_from_shelves", data={"form_token": form_token(form), "_run": run_id, "recall": "R-404"}).text
+    assert "stopped at step 1" in page and "Run it again" in page
+    assert run_id in c.get("/").text                               # open work on the home page
+    r = c.post(f"/runs/{run_id}/resume", data={"form_token": "wrong"})
+    assert r.status_code == 403
+
+
+def test_a_role_that_may_not_start_an_operation_is_told_so():
+    assert "not your role" in signed_in("tok-lee").get("/ops").text

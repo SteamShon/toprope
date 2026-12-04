@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import hashlib
 import html
+import json
 import secrets
 from dataclasses import dataclass, field
 from typing import Any
@@ -57,6 +58,9 @@ class Shell:
         self.ex, self.d = ex, ex.d
         self.bearer, self.secure_cookie = bearer, secure_cookie
         self.sessions: dict[str, Session] = {}
+        # Operation runs started here: run id -> (operation, params, who, results). Kept in this
+        # process: a run's steps are in the store, and running it again with its id resumes it.
+        self.runs: dict[str, dict[str, Any]] = {}
 
     # -- who is asking -----------------------------------------------------------------------------
     def session(self, request: Request) -> Session | None:
@@ -78,12 +82,12 @@ class Shell:
         c = self.ex.identity.resolve(s.credentials)       # read each time: a token may be withdrawn
         return c if c is not None and c.actor.kind == "person" else None
 
-    async def checked_form(self, request: Request, s: Session) -> dict[str, str] | None:
-        """The posted form, if it carries this session's form token; None otherwise."""
+    async def checked_form(self, request: Request, s: Session) -> dict[str, list[str]] | None:
+        """The posted form (each field's values), if it carries this session's form token."""
         form = await request.form()
         if not secrets.compare_digest(str(form.get("form_token", "")), s.form_token):
             return None
-        return {k: str(v) for k, v in form.items() if k != "form_token"}
+        return {k: [str(v) for v in form.getlist(k)] for k in form if k != "form_token"}
 
     # -- pages -----------------------------------------------------------------------------------
     def page(self, title: str, body: str, s: Session | None, caller: Caller | None) -> HTMLResponse:
@@ -122,8 +126,20 @@ class Shell:
             by_state = ", ".join(f"{esc(k)}: {v}" for k, v in sorted(counts.items())) if f else ""
             rows.append(f"<tr><td><a href='/o/{quote(obj)}'>{esc(obj)}</a></td><td>{len(ids)}</td>"
                         f"<td>{by_state}</td><td>{esc(spec.description or '')}</td></tr>")
+        work = []
+        for obj in self.d.objects:
+            if not any(a.approvals for a in self.d.actions.values() if a.target == obj):
+                continue
+            for oid in self.ids(obj):
+                for name, _, mine, missing in self.open_approvals(oid):
+                    work.append(f"<li><a href='{self.href(obj, oid)}'>{esc(obj)} {esc(oid)}</a>: {esc(name)}, "
+                                f"{len(mine)} approval(s); still needed: {esc(missing)}</li>")
+        work += [f"<li><a href='/runs/{quote(rid)}'>{esc(r['name'])} {esc(rid)}</a>: {esc(self.run_status(r))}</li>"
+                 for rid, r in self.runs.items() if self.run_status(r) != "done"]
         return ("<table><thead><tr><th>Object</th><th>Count</th><th>By state</th><th>What it is</th></tr></thead>"
-                f"<tbody>{''.join(rows)}</tbody></table>")
+                f"<tbody>{''.join(rows)}</tbody></table>"
+                + (f"<h2>Open work</h2><ul>{''.join(work)}</ul>" if work else "")
+                + ("<p><a href='/ops'>Operations</a></p>" if self.d.operations else ""))
 
     def listing(self, obj: str, state: str | None) -> str:
         f = self.state_field(obj)
@@ -181,15 +197,136 @@ class Shell:
                             + ", ".join(f"<a href='{self.href(l.from_, r)}'>{esc(r)}</a>" for r in hits) + "</td></tr>")
         if refs:
             out.append(f"<section><h2>Pointing here</h2><table><tbody>{''.join(refs)}</tbody></table></section>")
+        out.append(self.approvals_panel(oid))
         out.append(self.actions_table(oid, caller))
         out.append(self.history(oid))
         return "".join(out)
+
+    def open_approvals(self, oid: str) -> list[tuple[str, dict[str, Any], list[dict[str, Any]], str]]:
+        """Approvals collected on `oid` since it last changed, per action and params (they count
+        only for the same params): (action, params, the approvals, what is still needed)."""
+        from ..semantics.interpreter import Interpreter
+        groups: dict[str, tuple[str, dict[str, Any], list[dict[str, Any]]]] = {}
+        for e in self.ex._model.approvals(oid):
+            p = e.payload
+            key = json.dumps([p.get("action"), p.get("params")], sort_keys=True, default=str)
+            groups.setdefault(key, (p.get("action"), p.get("params") or {}, []))[2].append(p)
+        return [(name, params, mine, Interpreter._missing(self.d.actions[name].approvals, mine))
+                for name, params, mine in groups.values() if self.d.actions[name].approvals]
+
+    def approvals_panel(self, oid: str) -> str:
+        rows = [f"<tr><th>{esc(name)}</th><td>{esc('; '.join(f'{k}: {self.cell(v)}' for k, v in params.items()))}</td><td>" + ", ".join(
+                    f"{esc(p.get('person'))} ({esc(', '.join(p.get('counts') or []))})" for p in mine)
+                + f"</td><td>Still needed: {esc(missing)}</td></tr>" for name, params, mine, missing in self.open_approvals(oid)]
+        return ("<section><h2>Approvals in progress</h2><table><thead><tr><th>Action</th><th>With</th>"
+                "<th>Approved by</th><th></th></tr></thead><tbody>" + "".join(rows) + "</tbody></table>"
+                "<p class=why>Approvals count for the same params, once per person, and any change to this object "
+                "resets them.</p></section>") if rows else ""
+
+    def param_input(self, name: str, spec: Any, value: str = "") -> str:
+        """One form field for a declared param."""
+        req = "" if spec.optional else " required"
+        label = f"<label>{esc(name)}{'' if spec.optional else ' *'} "
+        if spec.enum or spec.ref or spec.type == "boolean":
+            opts = (spec.enum if spec.enum else self.ids(spec.ref) if spec.ref else ["true", "false"])
+            many = " multiple" if spec.many else ""
+            blank = "" if (spec.many or not spec.optional) else "<option value=''>(none)</option>"
+            return (label + f"<select name='{esc(name)}'{many}{req}>{blank}"
+                    + "".join(f"<option{' selected' if o == value else ''}>{esc(o)}</option>" for o in opts)
+                    + "</select></label>")
+        kind = {"integer": "number", "number": "number", "datetime": "datetime-local"}.get(spec.type or "", "text")
+        step = " step=1" if spec.type == "integer" else " step=any" if spec.type == "number" else ""
+        hint = " <span class=why>(several: separate with commas)</span>" if spec.many else ""
+        return label + f"<input name='{esc(name)}' type={kind}{step} value='{esc(value)}'{req}>{hint}</label>"
+
+    @staticmethod
+    def parse_params(specs: dict[str, Any], form: dict[str, list[str]]) -> tuple[dict[str, Any], str | None]:
+        """The params as the gate takes them, from the form; or what is wrong with one."""
+        out: dict[str, Any] = {}
+        for name, spec in specs.items():
+            raw = [v for v in form.get(name, []) if v != ""]
+            if spec.many and len(raw) == 1 and not (spec.enum or spec.ref):
+                raw = [x.strip() for x in raw[0].split(",") if x.strip()]
+            if not raw:
+                continue                                     # missing: the gate says if it is required
+            try:
+                vals = [Shell.typed(spec.type, v) for v in raw]
+            except (ValueError, KeyError):
+                return {}, f"{name}: {raw[0]!r} is not a {spec.type}"
+            out[name] = vals if spec.many else vals[0]
+        return out, None
+
+    @staticmethod
+    def typed(kind: str | None, v: str) -> Any:
+        if kind == "integer":
+            return int(v)
+        if kind == "number":
+            return float(v)
+        if kind == "boolean":
+            return {"true": True, "false": False}[v]
+        return v
+
+    def outcome(self, o: Any) -> str:
+        if o.status == "ok":
+            return "<p class=ok>Done.</p>"
+        if o.status == "pending":
+            return f"<p class=pending>Recorded, waiting for more approvals.</p><p class=why>{esc(o.reason)}</p>"
+        return f"<p class=refused>Refused ({esc(o.code)}).</p><p class=why>{esc(o.reason)}</p>"
+
+    def action_form(self, obj: str, oid: str, name: str, s: Session, values: dict[str, list[str]] | None = None) -> str:
+        a = self.d.actions[name]
+        fields = "".join(f"<p>{self.param_input(p, spec, ((values or {}).get(p) or [''])[0])}</p>"
+                         for p, spec in a.params.items())
+        checks = "".join(f"<li>{esc(pre.reason)}</li>" for pre in a.preconditions)
+        appr = ""
+        if a.approvals is not None:
+            appr = ("<p class=why>Needs approvals: " + esc(self.ex._model.interp._missing(a.approvals, []))
+                    + ". Each approval but the last is recorded and changes nothing.</p>")
+        return (f"<p>{esc(a.description)}</p>{appr}"
+                + (f"<p class=why>Checked when you submit:</p><ul>{checks}</ul>" if checks else "")
+                + f"<form method=post><input type=hidden name=form_token value='{esc(s.form_token)}'>"
+                f"<input type=hidden name=_key value='{esc(secrets.token_urlsafe(16))}'>{fields}"
+                f"<p><button>{esc(name)}</button> <a href='{self.href(obj, oid)}'>Back</a></p></form>")
+
+    def operations(self, c: Caller) -> str:
+        rows = []
+        for name, op in self.d.operations.items():
+            may = bool(set(c.actor.roles) & set(op.actor))
+            rows.append(f"<tr><th>{esc(name)}</th><td>{esc(op.description)}</td><td>{esc(', '.join(op.actor))}</td><td>"
+                        + (f"<a href='/ops/{quote(name)}'>Start</a>" if may else "<span class=why>not your role</span>")
+                        + "</td></tr>")
+        runs = [f"<tr><td><a href='/runs/{quote(rid)}'>{esc(rid)}</a></td><td>{esc(r['name'])}</td><td>{esc(r['by'])}</td>"
+                f"<td>{esc(self.run_status(r))}</td></tr>" for rid, r in reversed(list(self.runs.items()))]
+        return ("<table><thead><tr><th>Operation</th><th>What it does</th><th>Started by</th><th></th></tr></thead>"
+                f"<tbody>{''.join(rows)}</tbody></table>"
+                + ("<h2>Runs started here</h2><table><thead><tr><th>Run</th><th>Operation</th><th>By</th><th>Where it is</th>"
+                   f"</tr></thead><tbody>{''.join(runs)}</tbody></table>" if runs else ""))
+
+    def run_status(self, r: dict[str, Any]) -> str:
+        res = r["results"]
+        bad = next((x for x in res if x.get("status") != "ok"), None)
+        if bad is not None:
+            return f"stopped at step {bad.get('step', '?')}: {bad.get('status')} {bad.get('code') or ''}".strip()
+        return "done"
+
+    def run_page(self, rid: str, s: Session) -> str:
+        r = self.runs[rid]
+        rows = "".join(f"<tr><td>{esc(x.get('step'))}</td><td>{esc(x.get('action'))}</td><td>{esc(x.get('item') or x.get('target') or '')}</td>"
+                       f"<td>{esc(x.get('status'))} {esc(x.get('code') or '')}</td><td class=why>{esc(x.get('reason') or '')}</td></tr>"
+                       for x in r["results"])
+        again = ""
+        if self.run_status(r) != "done":
+            again = (f"<form method=post action='/runs/{quote(rid)}/resume'><input type=hidden name=form_token value='{esc(s.form_token)}'>"
+                     "<button>Run it again from where it stopped</button></form>")
+        return (f"<p>{esc(r['name'])}, started by {esc(r['by'])}, with {esc(r['params'])}. Where it is: "
+                f"<b>{esc(self.run_status(r))}</b></p><table><thead><tr><th>Step</th><th>Action</th><th>On</th><th>Outcome</th>"
+                f"<th>Why</th></tr></thead><tbody>{rows}</tbody></table>{again}")
 
     def actions_table(self, oid: str, caller: Caller) -> str:
         rows = []
         for name, why in self.ex.action_options(oid, caller).items():
             a = self.d.actions[name]
-            what = ("<span class=ok>You may</span>" if why is None else
+            what = (f"<a class=ok href='{self.href(self.ex.lookup(oid)[0], oid)}/do/{quote(name)}'>You may</a>" if why is None else
                     f"<span class=refused>Refused ({esc(why[0])})</span><div class=why>{esc(why[1])}</div>")
             rows.append(f"<tr><th>{esc(name)}</th><td>{esc(a.description)}</td><td>{what}</td></tr>")
         return ("<section><h2>What you may do</h2>"
@@ -285,11 +422,77 @@ class Shell:
                 return self.page("Not found", f"<p>No {esc(obj)} {esc(oid)}.</p>", s, c)
             return self.page(f"{obj} {oid}", self.detail(obj, oid, c), s, c)
 
+        def forbidden() -> Response:
+            return PlainTextResponse("The form did not come from this session: reload the page and submit again.", 403)
+
+        async def act(request: Request, s: Session, c: Caller) -> Response:
+            obj, oid, name = request.path_params["obj"], request.path_params["oid"], request.path_params["action"]
+            found = self.ex.lookup(oid)
+            a = self.d.actions.get(name)
+            if found is None or found[0] != obj or a is None or a.target != obj:
+                return self.page("Not found", f"<p>No {esc(name)} on {esc(obj)} {esc(oid)}.</p>", s, c)
+            if request.method == "GET":
+                return self.page(f"{name} on {oid}", self.action_form(obj, oid, name, s), s, c)
+            form = await self.checked_form(request, s)
+            if form is None:
+                return forbidden()
+            params, bad = self.parse_params(a.params, form)
+            if bad:
+                return self.page(f"{name} on {oid}", f"<p class=refused>{esc(bad)}</p>"
+                                 + self.action_form(obj, oid, name, s, form), s, c)
+            o = self.ex.submit(s.credentials, name, oid, params, (form.get("_key") or [None])[0])
+            return self.page(f"{name} on {oid}", self.outcome(o)
+                             + f"<p><a href='{self.href(obj, oid)}'>Back to {esc(oid)}</a></p>", s, c)
+
+        async def ops(request: Request, s: Session, c: Caller) -> Response:
+            return self.page("Operations", self.operations(c), s, c)
+
+        async def op(request: Request, s: Session, c: Caller) -> Response:
+            name = request.path_params["name"]
+            spec = self.d.operations.get(name)
+            if spec is None:
+                return self.page("Not found", f"<p>No operation {esc(name)}.</p>", s, c)
+            if request.method == "GET":
+                fields = "".join(f"<p>{self.param_input(p, ps)}</p>" for p, ps in spec.params.items())
+                return self.page(name, f"<p>{esc(spec.description)}</p><form method=post>"
+                                 f"<input type=hidden name=form_token value='{esc(s.form_token)}'>"
+                                 f"<input type=hidden name=_run value='{esc(secrets.token_urlsafe(10))}'>{fields}"
+                                 f"<p><button>Start {esc(name)}</button></p></form>", s, c)
+            form = await self.checked_form(request, s)
+            if form is None:
+                return forbidden()
+            params, bad = self.parse_params(spec.params, form)
+            if bad:
+                return self.page(name, f"<p class=refused>{esc(bad)}</p>", s, c)
+            rid = (form.get("_run") or [secrets.token_urlsafe(10)])[0]
+            results = self.ex.run_operation(s.credentials, name, params, rid)
+            self.runs[rid] = {"name": name, "params": params, "by": c.actor.id, "results": results}
+            return RedirectResponse(f"/runs/{quote(rid)}", 303)
+
+        async def run(request: Request, s: Session, c: Caller) -> Response:
+            rid = request.path_params["rid"]
+            if rid not in self.runs:
+                return self.page("Not found", f"<p>No run {esc(rid)} started here.</p>", s, c)
+            return self.page(f"Run {rid}", self.run_page(rid, s), s, c)
+
+        async def resume(request: Request, s: Session, c: Caller) -> Response:
+            rid = request.path_params["rid"]
+            if rid not in self.runs:
+                return self.page("Not found", f"<p>No run {esc(rid)} started here.</p>", s, c)
+            if await self.checked_form(request, s) is None:
+                return forbidden()
+            r = self.runs[rid]
+            r["results"] = self.ex.run_operation(s.credentials, r["name"], r["params"], rid)
+            return RedirectResponse(f"/runs/{quote(rid)}", 303)
+
         return Starlette(routes=[
             Route("/login", login_get, methods=["GET"]), Route("/login", login_post, methods=["POST"]),
             Route("/logout", logout, methods=["POST"]),
             Route("/", signed_in(home)), Route("/o/{obj}", signed_in(listing)),
             Route("/o/{obj}/{oid}", signed_in(detail)),
+            Route("/o/{obj}/{oid}/do/{action}", signed_in(act), methods=["GET", "POST"]),
+            Route("/ops", signed_in(ops)), Route("/ops/{name}", signed_in(op), methods=["GET", "POST"]),
+            Route("/runs/{rid}", signed_in(run)), Route("/runs/{rid}/resume", signed_in(resume), methods=["POST"]),
         ])
 
 
@@ -300,7 +503,7 @@ header nav{display:flex;gap:.8rem;flex:1;flex-wrap:wrap} .home{font-weight:600} 
 main{padding:1rem;max-width:72rem} table{border-collapse:collapse;width:100%;margin:.5rem 0}
 th,td{border-bottom:1px solid #e4e4e7;padding:.35rem .5rem;text-align:left;vertical-align:top}
 th{font-weight:600;background:#f6f6f7} a{color:#1d4ed8} .on{font-weight:600} .inline{display:inline}
-.refused{color:#b91c1c} .ok{color:#15803d} .why{color:#555;font-size:.92em} section{margin:1.2rem 0} .empty{color:#666} button{font:inherit}
+.refused{color:#b91c1c} .ok{color:#15803d} .pending{color:#a16207} label{display:inline-block;min-width:14rem} .why{color:#555;font-size:.92em} section{margin:1.2rem 0} .empty{color:#666} button{font:inherit}
 @media (prefers-color-scheme:dark){body{background:#151518;color:#e8e8ea}header{border-color:#333}
 th{background:#202024}th,td{border-color:#2c2c30}a{color:#8ab4ff}.who,.empty{color:#aaa}}
 """
