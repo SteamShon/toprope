@@ -147,7 +147,7 @@ tested here on this repository's examples.
 | 3 | The small world explores one grown instance per state; coverage fell to 88 of 176 cells and the harness still passed | ⬜ | |
 | 4 | The world grows with default params (`1`), so paths past a threshold need hand-written fixtures | ⬜ | |
 | 5 | No check that someone can end a stuck-able flow; `stuck` counts self-loops as exits | ⬜ | |
-| 6 | Declaration issues name no fix; a YAML-unquoted enum value reads `unknown root 'budget'` | ⬜ | |
+| 6 | Declaration issues name no fix; a YAML-unquoted enum value reads `unknown root 'budget'` — every issue code now has its fix, and that case says YAML dropped the quotes | ✅ | #338 |
 | 7 | A scenario step cannot be taken by `system` (observing, recording a result) | ⬜ | |
 | 8 | No param that meets `params.x == target.x`, so a cell behind such a precondition is never taken | ⬜ | |
 | 9 | One shared domain with each operator's own policies on top: a domain never extends another (ADR-0026), and `builds_on` only compares | ⬜ ADR first | |
