@@ -216,9 +216,13 @@ def _canon(obj: Any) -> str:
     return json.dumps(obj, sort_keys=True, separators=(",", ":"), default=str)
 
 
-def content_id(declaration: dict[str, Any], representations: dict[str, Any] | None = None) -> str:
+def content_id(declaration: dict[str, Any], representations: dict[str, Any] | None = None,
+               binding: dict[str, Any] | None = None) -> str:
     body = {k: v for k, v in declaration.items() if k != "version"}
-    return hashlib.sha256(_canon({"domain": body, "representations": representations or {}}).encode()).hexdigest()[:16]
+    whole = {"domain": body, "representations": representations or {}}
+    if binding:                                  # ADR-0072 §4: a binding-only change is a new commit
+        whole["binding"] = binding
+    return hashlib.sha256(_canon(whole).encode()).hexdigest()[:16]
 
 
 def _bump(version: str, kind: str) -> str:
@@ -452,12 +456,14 @@ class CommitStore:
     # -- writing ----------------------------------------------------------------------------------
     def commit(self, declaration: str | Path, representations: list[str | Path] | None = None,
                message: str = "", branch: str = DEFAULT_BRANCH, merge: str | None = None,
-               author: str = "") -> tuple[Commit, bool]:
+               author: str = "", binding: str | Path | None = None) -> tuple[Commit, bool]:
         """Snapshot a working copy onto a branch. Returns (commit, created). A new branch starts
         from `main`. Identical content to the branch head returns the head, created False.
         `merge` names a second parent: the commit whose conflicts this working copy resolves.
         Without it, a merge started by `merge_main` on this branch is used (like git's
-        MERGE_HEAD), and is cleared once the commit is written."""
+        MERGE_HEAD), and is cleared once the commit is written. `binding` is the company's binding
+        on this declaration (ADR-0071): kept with the commit, so the change check sees its changes
+        (ADR-0072 §4)."""
         if branch == MAIN:
             raise CommitError(fixed("`main` is protected", "commit to a work branch, such as `work`; approving merges it into main"))
         domain = Domain.model_validate(load_yaml(Path(declaration).read_text()) or {}).domain
@@ -471,7 +477,8 @@ class CommitStore:
             reps_paths = representations if representations is not None else \
                 self.representations_for(d.domain, Path(declaration).parent)   # a released UI is the pair (ADR-0008)
             reps = {Path(r).name: load_yaml(Path(r).read_text()) for r in reps_paths}
-            cid = content_id(raw, reps)
+            braw = self._binding_raw(binding, raw) if binding is not None else None
+            cid = content_id(raw, reps, braw)
             log = self.log(d.domain)
             # A new branch starts from `main`; before the first approval, from the domain's first
             # commit, so every branch shares a base (ADR-0033: main exists from the first commit).
@@ -488,7 +495,7 @@ class CommitStore:
                     self._move(dirp, branch, head.id)
                 return head, False
             parents = ([head.id] if head else []) + ([merge] if merge else [])
-            c = self._write(dirp, d, raw, reps, cid, parents, message, branch, author)
+            c = self._write(dirp, d, raw, reps, cid, parents, message, branch, author, braw)
             if pending:
                 self._set_pending(dirp, branch, None)
             return c, True
@@ -542,8 +549,30 @@ class CommitStore:
         return {"merge": main.id, "branch": branch, "up_to_date": False,
                 "conflicts": [{"path": c.path, "base": c.base, "ours": c.ours, "theirs": c.theirs} for c in m.conflicts]}
 
+    @staticmethod
+    def _binding_raw(path: str | Path, raw: dict[str, Any]) -> dict[str, Any]:
+        """A binding file, checked against the declaration it is committed with (ADR-0071 §1)."""
+        from ..decl import binding as bindings
+        b_raw = load_yaml(Path(path).read_text()) or {}
+        if not bindings.is_binding(b_raw):
+            raise CommitError(fixed(f"{path} is not a binding (no `binding:` key)",
+                                    "give the company's *.binding.yaml, or leave `binding` out"))
+        try:
+            bindings.check(bindings.parse(b_raw), raw)
+        except ValueError as e:
+            raise CommitError(str(e)) from None
+        return b_raw
+
+    def binding(self, domain: str, commit_id: str) -> Any:
+        """The binding committed with a commit (ADR-0072 §4), or None."""
+        from ..decl import binding as bindings
+        c = self.get(domain, commit_id)
+        p = self._dir(domain) / "objects" / c.content / "binding.yaml"
+        return bindings.parse(load_yaml(p.read_text())) if p.is_file() else None
+
     def _write(self, dirp: Path, d: Domain, raw: dict[str, Any], reps: dict[str, Any], cid: str,
-               parents: list[str], message: str, branch: str, author: str = "") -> Commit:
+               parents: list[str], message: str, branch: str, author: str = "",
+               binding: dict[str, Any] | None = None) -> Commit:
         """Store a commit and move `branch` to it. Called under the domain lock."""
         domain = d.domain
         seq = max((c.seq for c in self.log(domain)), default=0) + 1
@@ -561,6 +590,8 @@ class CommitStore:
                 (tmp / "representations").mkdir()
                 for name, rbody in reps.items():
                     (tmp / "representations" / name).write_text(yaml.safe_dump(rbody, sort_keys=False))
+            if binding:
+                (tmp / "binding.yaml").write_text(yaml.safe_dump(binding, sort_keys=False, allow_unicode=True))
             (dirp / "objects").mkdir(exist_ok=True)
             os.replace(tmp, obj)
         self._keep_legacy_refs(dirp)
