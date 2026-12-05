@@ -192,6 +192,18 @@ Not started. Plans: [`roadmap.md`](roadmap.md).
   shortcut any more); `confirm_all_proposed` confirms every proposed element at once. Reads
   are `toprope-commits` (branches, log, diff, checks, deployed).
 
+## Bindings and assembly (ADR-0071, umbrella `umbrella/bindings`, link: ④ ⑤)
+
+A company names who and where on a shared domain in a binding file, separate from its policy, and its
+composition pins the shared domain's major it was checked against.
+
+| # | Item | Status | PRs |
+|---|---|---|---|
+| 1 | A binding file (roles → teams, actions → systems, observed facts → sources), loaded on a domain or a policy; it names only, and refuses a key the layer below lacks | ⬜ | |
+| 2 | `runs_on`: actions and objects → running parts, many-to-many | ⬜ | |
+| 3 | A composition member pins `domain: <name>@<major>`; loading refuses a chain that ends elsewhere | ⬜ | |
+| 4 | A shared domain's new major: every layer naming the old one fails to load and is named | ⬜ | |
+
 ## Next
 
 1. Make `tla` and `cla` required checks (`v0.2.0` is released and tagged).
