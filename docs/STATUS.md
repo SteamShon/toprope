@@ -146,7 +146,7 @@ tested here on this repository's examples.
 | 2 | A host records what it read or what an outside call returned only through the private `_as_system` — now `Execution.record` | ✅ | #336 |
 | 3 | The small world explores one grown instance per state; coverage fell to 88 of 176 cells and the harness still passed — a grown instance that opens a new action is explored; a reachable state never reached is an `untested` warning in the headline | ✅ | #339 |
 | 4 | The world grows with default params (`1`), so paths past a threshold need hand-written fixtures — it also grows with params read off the target | ✅ | #341 |
-| 5 | No check that someone can end a stuck-able flow; `stuck` counts self-loops as exits | ⬜ | |
+| 5 | No check that someone can end a stuck-able flow; `stuck` counts self-loops as exits — self-loops are no way out, and a state that needs several roles none of which can end it is a `waits-on` warning | ✅ | #342 |
 | 6 | Declaration issues name no fix; a YAML-unquoted enum value reads `unknown root 'budget'` — every issue code now has its fix, and that case says YAML dropped the quotes | ✅ | #338 |
 | 7 | A scenario step cannot be taken by `system` (observing, recording a result) — now `actor: {role: system}` | ✅ | #337 |
 | 8 | No param that meets `params.x == target.x`, so a cell behind such a precondition is never taken — every equality is met at once | ✅ | #341 |

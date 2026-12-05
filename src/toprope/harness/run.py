@@ -29,14 +29,14 @@ from .world import Instance, SmallWorld, grow_world
 DEFAULT_LEVELS = ("model", "execution", "mcp")
 # Kept apart from findings (ADR-0035): an invariant that is not inductive, a cell no generated
 # object could test.
-WARNING_KINDS = {"inductive", "no-sample", "stuck", "untested"}
+WARNING_KINDS = {"inductive", "no-sample", "stuck", "untested", "waits-on"}
 NOW = datetime(2026, 1, 1, tzinfo=timezone.utc)
 RANK = {"verified": 0, "uncovered": 1, "failed": 2}
 
 
 @dataclass
 class Finding:
-    kind: str        # expectation | invariant | parity | replay | race | exploration | flow; warnings: inductive, no-sample, stuck, untested
+    kind: str        # expectation | invariant | parity | replay | race | exploration | flow; warnings: inductive, no-sample, stuck, untested, waits-on
     level: str
     case: str
     detail: dict[str, Any] = field(default_factory=dict)
@@ -79,7 +79,8 @@ class Report:
                  f" of {self.coverage['flows']['total']}",
                  f"race tests: {self.coverage['races']}",
                  f"unreachable states (from the examples): {self.coverage['unreachable'] or 'none'}",
-                 f"stuck states (from the examples): {', '.join(self.coverage.get('stuck') or []) or 'none'}"]
+                 f"stuck states (from the examples): {', '.join(self.coverage.get('stuck') or []) or 'none'}",
+                 f"waits on several roles, none can end it: {', '.join(self.coverage.get('waits_on') or []) or 'none'}"]
         mech = self.coverage.get("mechanical")
         if mech:
             lines.append(f"mechanical (ADR-0035): {mech['cells']} cells on {mech['samples']} generated objects; "
@@ -387,6 +388,21 @@ class Harness:
                           for s in dead]
         coverage = self._coverage(cases, results, flows, n_races)
         coverage["stuck"] = [f"{s['object']}.{s['state']}" for s in dead]
+        from .stuck import waits_in_words, waits_on
+        def fresh() -> ReferenceModel:
+            m = ReferenceModel(self.d, clock=self.clock, seed_world=False)
+            for obj, data in self.world.fixtures:
+                m.seed(obj, copy.deepcopy(data))
+            return m
+        for w in waits_on(self.d, self.world, fresh):
+            at = f"{w['object']}.{w['state']}"
+            if w["kind"] == "stuck" and at in coverage["stuck"]:
+                continue
+            self.warnings.append(Finding(w["kind"], "model", f"{w['kind']}:{at}", {**w, "reason": waits_in_words(w)}))
+            if w["kind"] == "stuck":
+                coverage["stuck"].append(at)
+        coverage["waits_on"] = [f"{w.detail['object']}.{w.detail['state']}: {' + '.join(w.detail['roles'])}"
+                                for w in self.warnings if w.kind == "waits-on"]
         untested = self._untested(coverage, cases)
         self.warnings += [Finding("untested", "model", f"untested:{st}", u) for st, u in untested.items()]
         coverage["untested"] = sorted(untested)
