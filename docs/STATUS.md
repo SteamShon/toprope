@@ -152,6 +152,20 @@ tested here on this repository's examples.
 | 8 | No param that meets `params.x == target.x`, so a cell behind such a precondition is never taken — every equality is met at once | ✅ | #341 |
 | 9 | One shared domain with each operator's own policies on top: a domain never extends another (ADR-0026), and `builds_on` only compares — a policy file (`for`, `from`) adds preconditions, invariants and rules only, stacks, and its refusals name it; a domain opens settings with a range and optional stages (`when`/`unless`), a policy sets or narrows them, and the harness runs every open bound | ✅ | #340, #344, #345 |
 
+## What the PoC rerun found (umbrella `umbrella/rerun-findings`, link: ② ③)
+
+The paid-media PoC was rerun on one shared domain with two operators' policies (outside this
+repository). Its expectations held except two seeded flaws the harness missed. These are the
+gaps it showed in Toprope. Each is tested here on this repository's examples.
+
+| # | Gap | Status | PRs |
+|---|---|---|---|
+| 1 | A refusal's fix shows a setting as its value (`true == false or …`) instead of `settings.<name>` | ⬜ | |
+| 2 | A policy's or a setting's error comes wrapped in pydantic's "1 validation error for …" | ⬜ | |
+| 3 | A cell its preconditions allow but an invariant always refuses passes the harness; the declaration contradicts itself | ⬜ | |
+| 4 | A freshness (`fresh_for`) can change without any check noticing: no case near its bound | ⬜ | |
+| 5 | A policy's preconditions get no boundary-value cases, so a mistyped number passes | ⬜ | |
+
 ## M0b, M2 to M5
 
 Not started. Plans: [`roadmap.md`](roadmap.md).
