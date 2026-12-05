@@ -30,22 +30,25 @@ def binding_changes(new: Any, old: Any) -> list[str]:
 
 
 def undecided(new: Any, old: Any, decisions: list[dict[str, Any]] | None) -> list[tuple[str, str, str]]:
-    """(severity, where, message) for a binding's changes. Warned when no decision names the new
-    binding; info when one does, with its id."""
+    """(severity, where, message) for each key a binding changed. A key is decided by a decision
+    naming the new binding (`<ref>`, every key it changed) or that key (`<ref>#<key>`); warned
+    otherwise, info naming the decision when decided."""
     if new is None or old is None:
         return []
-    changed = binding_changes(new, old)
-    if not changed:
-        return []
     ref = binding_ref(new)
-    by = [d for d in decisions or [] if any(c.get("kind") == "binding" and c.get("ref") == ref for c in d["changes"])]
-    if by:
-        ids = ", ".join(f"{d['id']} ({d['status']})" for d in by)
-        return [("info", f"binding.{k}", f"binding {new.binding} changes {k}, decided in {ids}") for k in changed]
-    return [("warning", f"binding.{k}",
-             f"binding {new.binding} changes {k} with no decision recorded; record one naming "
-             f"{{kind: binding, ref: {ref}}}, with the question and the facts it was made from (ADR-0072)")
-            for k in changed]
+    out = []
+    for k in binding_changes(new, old):
+        by = [d for d in decisions or [] if any(c.get("kind") == "binding" and c.get("ref") in (ref, f"{ref}#{k}")
+                                               for c in d["changes"])]
+        if by:
+            ids = ", ".join(f"{d['id']} ({d['status']})" for d in by)
+            out.append(("info", f"binding.{k}", f"binding {new.binding} changes {k}, decided in {ids}"))
+        else:
+            out.append(("warning", f"binding.{k}",
+                        f"binding {new.binding} changes {k} with no decision recorded; record one naming "
+                        f"{{kind: binding, ref: {ref}#{k}}} (this key) or {{kind: binding, ref: {ref}}} (every key "
+                        "this edit changed), with the question and the facts it was made from (ADR-0072)"))
+    return out
 
 
 __all__ = ["binding_changes", "binding_ref", "undecided"]
