@@ -118,3 +118,31 @@ def test_nothing_builds_on_a_binding(tmp_path):
     with pytest.raises(ValueError) as e:
         load_domain(tmp_path / "on-top.policy.yaml")
     assert "is a binding, which only names who and where" in str(e.value)
+
+
+RUNS_ON = """binding: b
+for: refunds@1
+from: refunds.domain.yaml
+runs_on:
+  refund_order: [payments-api/refund-job, ledger-stream/refund-sink]
+  read_age: [payments-api/refund-job]
+  Order: [orders-db]
+"""
+
+
+def test_runs_on_maps_actions_and_objects_to_running_parts_many_to_many(tmp_path):
+    from toprope.decl.binding import carried_by
+    b = binding_of(load_domain(_files(tmp_path, RUNS_ON)))
+    assert b.runs_on["refund_order"] == ["payments-api/refund-job", "ledger-stream/refund-sink"]
+    assert carried_by(b) == {"payments-api/refund-job": ["refund_order", "read_age"],
+                             "ledger-stream/refund-sink": ["refund_order"], "orders-db": ["Order"]}
+
+
+@pytest.mark.parametrize("line, says", [
+    ("  Refund: [x]\n", "`runs_on` names `Refund`, which is neither an action nor an object of refunds@1"),
+    ("  refund_order: []\n", "`runs_on.refund_order` lists no running part"),
+])
+def test_runs_on_refuses_a_unit_the_layer_below_lacks_or_an_empty_list(tmp_path, line, says):
+    with pytest.raises(ValueError) as e:
+        load_domain(_files(tmp_path, "binding: b\nfor: refunds@1\nfrom: refunds.domain.yaml\nruns_on:\n" + line))
+    assert says in str(e.value) and "Fix:" in str(e.value)

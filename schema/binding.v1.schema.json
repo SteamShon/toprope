@@ -63,6 +63,21 @@
         },
         "description": "the company's own names, opaque to Toprope"
       }
+    },
+    "runs_on": {
+      "type": "object",
+      "description": "an action or an object -> the running parts that carry it (many-to-many)",
+      "propertyNames": {
+        "type": "string",
+        "pattern": "^[A-Za-z_][A-Za-z0-9_-]*$"
+      },
+      "additionalProperties": {
+        "type": "array",
+        "minItems": 1,
+        "items": {
+          "type": "string"
+        }
+      }
     }
   },
   "required": [

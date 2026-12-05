@@ -35,6 +35,7 @@ class Binding(Strict):
     roles: dict[str, Names] = Field(default_factory=dict)        # across: who
     actions: dict[str, Names] = Field(default_factory=dict)      # across: where
     observed: dict[str, Names] = Field(default_factory=dict)     # across: from which source, `Object.property`
+    runs_on: dict[str, list[str]] = Field(default_factory=dict)  # down: an action or an object -> running parts (§2)
 
     @model_validator(mode="before")
     @classmethod
@@ -52,6 +53,16 @@ class Binding(Strict):
 _RULES = {"preconditions", "invariants", "rules", "settings", "objects", "transitions", "effects", "world",
           "scenarios", "policy", "domain", "links", "handoffs", "reservations", "timers", "reactions",
           "operations", "functions", "external", "approval", "builds_on"}
+
+
+def carried_by(b: Binding) -> dict[str, list[str]]:
+    """`runs_on` the other way: each running part, and the logical units it carries (ADR-0071 §2).
+    The mapping is many-to-many: a unit may run on several parts, and a part carry several units."""
+    out: dict[str, list[str]] = {}
+    for unit, parts in b.runs_on.items():
+        for part in parts:
+            out.setdefault(part, []).append(unit)
+    return out
 
 
 def is_binding(raw: Any) -> bool:
@@ -108,6 +119,16 @@ def check(b: Binding, raw: dict[str, Any]) -> None:
     observed = sorted(f"{o}.{p}" for o, spec in (raw.get("objects") or {}).items()
                       for p, prop in ((spec or {}).get("properties") or {}).items()
                       if isinstance(prop, dict) and prop.get("observed"))
+    objects = sorted(raw.get("objects") or {})
+    for unit, parts in b.runs_on.items():
+        if unit not in actions and unit not in objects:
+            raise ValueError(fixed(f"binding {b.binding}: `runs_on` names `{unit}`, which is neither an action nor an "
+                                   f"object of {name}",
+                                   f"bind an action ({', '.join(actions) or 'none'}) or an object "
+                                   f"({', '.join(objects) or 'none'}); a whole domain is not bound down yet"))
+        if not parts:
+            raise ValueError(fixed(f"binding {b.binding}: `runs_on.{unit}` lists no running part",
+                                   "list the parts that carry it, or leave the unit out"))
     for key in b.observed:
         if key not in observed:
             raise ValueError(fixed(f"binding {b.binding} names `{key}` as observed, but {name} declares no such "
@@ -115,4 +136,4 @@ def check(b: Binding, raw: dict[str, Any]) -> None:
                                    f"use `Object.property` of one it observes: {', '.join(observed) or '(none)'}"))
 
 
-__all__ = ["BINDING_DOC", "Binding", "below", "check", "coordinate", "is_binding", "parse"]
+__all__ = ["BINDING_DOC", "Binding", "below", "carried_by", "check", "coordinate", "is_binding", "parse"]
