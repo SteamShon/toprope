@@ -6,7 +6,7 @@ this page); plans live in [`roadmap.md`](roadmap.md) and the milestone and exper
 Every PR into `develop` or an `umbrella/*` branch fixes any line here it makes untrue, or says
 why not; each release trims it ([`AGENTS.md`](../AGENTS.md), "Progress").
 
-Updated: 2026-12-04 · Cleaned for release: `v0.3.1`
+Updated: 2026-12-05 · Cleaned for release: `v0.3.1`
 
 Legend: ✅ done · 🟡 in part · ⬜ not started
 
@@ -220,6 +220,9 @@ is still true (ADR-0066 touched none of them), so all are kept; `v0.3.1` touched
 
 ## Open questions
 
+- ADR-0070 (accepted): does the cost of knowing the current state (a question that takes a week
+  of meetings to answer) become a claim with its own verdict? Waits for about ten recorded cases,
+  kept outside this repository; the README leads with the restated problem only after that.
 - The README now calls brownfield the case Toprope designs for, but the first brownfield adapter
   is planned for M0b, after M1, and M2 does not require one. Make brownfield an actual priority
   (move the adapter earlier, or a brownfield M2)? That would need an ADR changing the roadmap
