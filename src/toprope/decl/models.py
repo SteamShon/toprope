@@ -54,6 +54,29 @@ class Provenance(Strict):
     status: Status | None = None
 
 
+class Fresh(Strict):
+    """How long an observed value may be trusted: one of `days`, `hours` or `minutes`."""
+    days: float | None = None
+    hours: float | None = None
+    minutes: float | None = None
+
+    @model_validator(mode="after")
+    def _one(self) -> Fresh:
+        if sum(x is not None for x in (self.days, self.hours, self.minutes)) != 1:
+            raise ValueError(fixed("`fresh_for` takes one of `days`, `hours` or `minutes`", "write e.g. `{hours: 1}`"))
+        return self
+
+    def seconds(self) -> float:
+        return (self.days or 0) * 86400 + (self.hours or 0) * 3600 + (self.minutes or 0) * 60
+
+
+class Observed(Strict):
+    """A value read from outside (ADR-0069 §3): the action that records it, and how long it holds.
+    A precondition or rule that reads it when it is older, or never recorded, refuses (`stale`)."""
+    by: str
+    fresh_for: Fresh
+
+
 class Property(Strict):
     type: Literal["string", "integer", "number", "boolean", "datetime"] | None = None
     enum: list[str] | None = None
@@ -61,6 +84,7 @@ class Property(Strict):
     min: float | None = None
     max: float | None = None
     read: list[str] | None = None          # roles that may read it (ADR-0042 §3): defined, M0b
+    observed: Observed | None = None       # read from outside; trusted only while fresh (ADR-0069 §3)
 
     @model_validator(mode="after")
     def _one_kind(self) -> Property:

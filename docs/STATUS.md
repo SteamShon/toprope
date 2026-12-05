@@ -142,7 +142,7 @@ tested here on this repository's examples.
 
 | # | Gap | Status | PRs |
 |---|---|---|---|
-| 1 | Observed facts (pacing, days since a change) come from host code; a declaration cannot say which read gives them, or as of when | 🟡 ADR-0069 accepted; build next | #340 |
+| 1 | Observed facts (pacing, days since a change) come from host code; a declaration cannot say which read gives them, or as of when — a property says `observed: {by, fresh_for}`; a rule that reads it old or never recorded refuses `stale` | ✅ | #340, #346 |
 | 2 | A host records what it read or what an outside call returned only through the private `_as_system` — now `Execution.record` | ✅ | #336 |
 | 3 | The small world explores one grown instance per state; coverage fell to 88 of 176 cells and the harness still passed — a grown instance that opens a new action is explored; a reachable state never reached is an `untested` warning in the headline | ✅ | #339 |
 | 4 | The world grows with default params (`1`), so paths past a threshold need hand-written fixtures — it also grows with params read off the target | ✅ | #341 |

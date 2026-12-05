@@ -180,6 +180,37 @@
                     "type": "string"
                   },
                   "description": "roles that may read it (ADR-0042); defined, M0b"
+                },
+                "observed": {
+                  "type": "object",
+                  "description": "read from outside; trusted only while fresh (ADR-0069 \u00a73)",
+                  "properties": {
+                    "by": {
+                      "type": "string"
+                    },
+                    "fresh_for": {
+                      "type": "object",
+                      "properties": {
+                        "days": {
+                          "type": "number"
+                        },
+                        "hours": {
+                          "type": "number"
+                        },
+                        "minutes": {
+                          "type": "number"
+                        }
+                      },
+                      "minProperties": 1,
+                      "maxProperties": 1,
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": [
+                    "by",
+                    "fresh_for"
+                  ],
+                  "additionalProperties": false
                 }
               },
               "required": [],

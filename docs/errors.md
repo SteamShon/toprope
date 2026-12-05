@@ -267,6 +267,7 @@ coordinate `error:<id>` (ADR-0063 §1); `toprope gaps` lists them.
 | `builds_on: {…}` is not <domain>@<version> | write it as `ads@3`, or `{domain: ads, version: 3, from: <file>}` |
 | `distinct: false` is not supported: one person approves an action once (ADR-0066 §2) | remove `distinct`, or set it to true |
 | `enforced_by` is only valid on `scope: cross` invariants | remove `enforced_by`, or make the invariant `scope: cross` |
+| `fresh_for` takes one of `days`, `hours` or `minutes` | write e.g. `{hours: 1}` |
 | `from_each` names each role once | remove the repeated role |
 | `with` and `reply` belong to a `call` effect | add `call:`, or remove `with` and `reply` |
 | `within` is one of {days: N}, {hours: N} or {minutes: N}, more than 0 | give exactly one of them |
@@ -687,6 +688,7 @@ coordinate `error:<id>` (ADR-0063 §1); `toprope gaps` lists them.
 | {…} | {…} applies when the {…} is {…} for {…}: ask a person with that role to take it |
 | {…} | {…} applies when the {…} is {…}; move the {…} there first, or take an action that `allowed` (CLI) or `allowed_actions` (MCP) lists for it |
 | {…} may not {…}. | ask a person with {…} to take it{…} |
+| {…}.{…} {…}, and a rule reads it | record it again with `{…}`, then retry |
 
 ## `src/toprope/shell/cli.py`
 
