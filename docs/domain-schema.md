@@ -443,6 +443,33 @@ objects:
   per observed property an action's preconditions read, with that property never recorded.
   It does not yet move a virtual clock past `fresh_for`; TLC does not model freshness.
 
+## A company's binding on a domain (ADR-0071)
+
+A binding names who and where for one company, on a domain or on a policy. It is a separate file
+from the policy: a policy says what is allowed and is owned by whoever owns the rules; a binding
+changes with reorganizations and migrations, which are not rule changes.
+
+```yaml
+binding: shop-a-ops
+for: shop-a@1                  # the layer it fills: a domain, or a policy on it
+from: shop-a.policy.yaml
+roles:                         # who
+  support: {team: cs-tier-2}
+actions:                       # where
+  refund_order: {system: payments-api}
+observed:                      # from which source, as `Object.property`
+  Order.days_since_purchase: {source: orders-db}
+```
+
+- Every key names something the layer below declares: a role, an action, an observed property.
+  Loading refuses any other, and names the ones it could be.
+- Every value is the company's own name, opaque to Toprope.
+- A binding adds no precondition, invariant, rule, setting or state; loading refuses them and
+  points to a policy.
+- A binding is the top layer: a policy or another binding cannot build on it.
+- `load_domain` on a binding returns the layer it binds; `binding_of(d)` gives its names.
+- Bindings hold company names. They live in the company's repository, never in this one.
+
 ## Handoffs
 
 A typed request from this domain into another domain's **published interface** (ADR-0022).

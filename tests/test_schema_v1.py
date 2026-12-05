@@ -14,6 +14,7 @@ DOMAIN = Draft202012Validator(json.loads((ROOT / "schema/domain.v1.schema.json")
 REPR = Draft202012Validator(json.loads((ROOT / "schema/representation.v1.schema.json").read_text()))
 COMP = Draft202012Validator(json.loads((ROOT / "schema/composition.v1.schema.json").read_text()))
 POLICY = Draft202012Validator(json.loads((ROOT / "schema/policy.v1.schema.json").read_text()))
+BINDING = Draft202012Validator(json.loads((ROOT / "schema/binding.v1.schema.json").read_text()))
 BLOCKS = [load_yaml(b) for b in re.findall(r"```yaml\n(.*?)```", (ROOT / "docs/domain-schema.md").read_text(), re.S)]
 
 
@@ -40,6 +41,8 @@ def test_doc_example_validates(i):
         assert errors(REPR, block) == []
     elif "composition" in block:
         assert errors(COMP, block) == []
+    elif "binding" in block:
+        assert errors(BINDING, block) == []
     elif "policy" in block:
         assert errors(POLICY, block) == []
     elif "domain" in block:
