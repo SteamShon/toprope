@@ -51,3 +51,23 @@ def test_a_decision_naming_the_new_binding_says_so_instead(tmp_path):
     assert rows == [("info", "binding.runs_on.refund_order",
                      "binding b changes runs_on.refund_order, decided in d1 (confirmed)")]
 
+
+
+def test_a_decision_may_name_one_key_and_the_others_still_need_theirs(tmp_path):
+    """The stage-3 PoC rerun: the ref was the whole binding's hash, so one decision covered every key
+    one edit changed. Now `<ref>#<key>` names one key; the bare ref still covers them all."""
+    old = load_domain(_files(tmp_path, RUNS_ON))
+    two = (RUNS_ON.replace("[payments-api/refund-job, ledger-stream/refund-sink]", "[refunds-svc/worker]")
+           .replace("  Order: [orders-db]", "  Order: [orders-db-v2]"))
+    new = load_domain(_files(tmp_path, two))
+    ref = binding_ref(binding_of(new))
+    st = CommitStore(tmp_path / "commits")
+    st.decide("refunds", question="Where does refund_order run now?",
+              facts=[{"coordinate": "map:part/ledger-stream", "source": "ops:retired.md#L1", "as_of": "2026-12-05T09:00:00+00:00"}],
+              changes=[{"kind": "binding", "ref": f"{ref}#runs_on.refund_order"}], **ANA)
+    rows = {r[1]: r[0] for r in _capability(change_check(new, old, examples=5, decisions=st.decisions("refunds")))
+            if r[1].startswith("binding.")}
+    assert rows == {"binding.runs_on.refund_order": "info", "binding.runs_on.Order": "warning"}
+    warned = [r for r in _capability(change_check(new, old, examples=5, decisions=st.decisions("refunds")))
+              if r[1] == "binding.runs_on.Order"][0][2]
+    assert f"{ref}#runs_on.Order" in warned

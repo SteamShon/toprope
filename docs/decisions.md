@@ -56,8 +56,9 @@ is read from, and which running parts carry a unit (`runs_on`). Changing one is 
 change check, given two declarations loaded through bindings, lists each key the binding changed
 (`runs_on.refund_order`, `roles.support`) under its `capability` check:
 
-- a **warning** when no decision names the new binding: record one whose `changes` hold
-  `{kind: binding, ref: <binding>@<content>}`, the ref the warning prints;
+- a **warning** when no decision names the new binding or that key: record one whose `changes`
+  hold `{kind: binding, ref: <binding>@<content>#<key>}` for that key, or `<binding>@<content>`
+  for every key the edit changed; the warning prints both;
 - **info** naming the decision (and whether it is confirmed) when one does.
 
 The ref is the binding's name and a hash of its roles, actions, observed sources and `runs_on`, so a
