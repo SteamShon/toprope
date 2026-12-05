@@ -248,8 +248,8 @@ gate checks, gated agents no longer stopped on facts they could not see, and non
 | # | Item | Status | PRs |
 |---|---|---|---|
 | 1 | A precondition's refusal says what the target holds now for each `target` path its check reads (`now target.account.max_daily_budget is 500`), in `submit` and in `action_options` | ✅ | #372 |
-| 2 | A precondition's refusal names another action, taken by other actors, that moves the object to the same state (`or have someone with the role lead take \`approve\``), instead of only "change the params" | ✅ | this PR |
-| 3 | The domain schema says that a refusal shows every value its check reads to whoever is refused, and that nothing can be hidden until `read` (M0b) | ✅ | this PR |
+| 2 | A precondition's refusal names another action, taken by other actors, that moves the object to the same state (`or have someone with the role lead take \`approve\``), instead of only "change the params" | ✅ | #373 |
+| 3 | The domain schema says that a refusal shows every value its check reads to whoever is refused, and that nothing can be hidden until `read` (M0b) | ✅ | #373 |
 
 ## Next
 
