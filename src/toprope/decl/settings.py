@@ -107,18 +107,22 @@ def narrow(specs: dict[str, SettingSpec], layers: list[tuple[str, dict[str, Any]
     return out
 
 
-def _inline(x: Any, values: dict[str, Any], key: str | None = None) -> Any:
+def _inline(x: Any, values: dict[str, Any], key: str | None = None,
+            declared: dict[str, str] | None = None) -> Any:
     if isinstance(x, dict):
-        return {k: (v if k in PROSE else _inline(v, values, k)) for k, v in x.items()}
+        return {k: (v if k in PROSE else _inline(v, values, k, declared)) for k, v in x.items()}
     if isinstance(x, list):
-        return [_inline(v, values, key) for v in x]
+        return [_inline(v, values, key, declared) for v in x]
     if isinstance(x, str) and "settings." in x:
         def sub(m: re.Match[str]) -> str:
             if m.group(1) not in values:
                 raise _bad(f"`{x}` reads `settings.{m.group(1)}`, which the domain does not declare",
                            f"declare it under `settings:`, or use one of: {', '.join(sorted(values)) or '(none)'}")
             return _literal(values[m.group(1)])
-        return REF.sub(sub, x)
+        out = REF.sub(sub, x)
+        if declared is not None:
+            declared[out] = x
+        return out
     return x
 
 
@@ -140,14 +144,21 @@ def _cells(raw: dict[str, Any], st: dict[str, Setting]) -> None:
 
 def apply_settings(raw: dict[str, Any], layers: list[tuple[str, dict[str, Any]]],
                    assign: dict[str, Any] | None = None) -> dict[str, Any]:
-    """`raw` with its settings narrowed by `layers`, then `assign` (the harness's corners), inlined."""
+    """`raw` with its settings narrowed by `layers`, then `assign` (the harness's corners), inlined.
+    Under `_declared_checks` it keeps each changed expression as it was written, so a refusal can
+    quote the rule as declared (`settings.window_days`) and say the value here."""
     specs = {k: _spec(k, v) for k, v in (raw.get("settings") or {}).items()}
     st = narrow(specs, layers + ([("harness", assign)] if assign else []))
     out = copy.deepcopy({k: v for k, v in raw.items() if k != "settings"})
-    out = _inline(out, {k: s.value for k, s in st.items()})
+    declared: dict[str, str] = {}
+    out = _inline(out, {k: s.value for k, s in st.items()}, declared=declared)
     _cells(out, st)
     out["settings"] = {k: s.model_dump() for k, s in st.items()}
+    out[DECLARED] = declared
     return out
+
+
+DECLARED = "_declared_checks"   # each expression with its values put in -> as written (for refusals)
 
 
 def corners(st: dict[str, Setting]) -> list[dict[str, Any]]:

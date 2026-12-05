@@ -209,6 +209,39 @@ class Planner:
             data = {**inst.data, OBSERVED_AT: seen}
             out.append(Case(cid, "stale", obj, st, name, role, Instance(inst.obj, inst.id, data, inst.path),
                             self.params(a), {"status": "denied", "code": "stale"}))
+            out += self._aged_cases(name, a, prop, found)
+        return out
+
+    def _aged_cases(self, name: str, a: Action, prop: str, found: tuple[str, str, Instance]) -> list[Case]:
+        """The same property read a minute before and a minute after it stops holding (gap 4 of
+        umbrella `rerun-findings`): a host or level that counts the age another way (in whole hours,
+        from another clock) is caught at the bound. Just after: refused `stale`. Just before: the
+        outcome the cell gives, on an instance where every check passes, if there is one."""
+        from datetime import timedelta
+
+        from ..semantics.interpreter import OBSERVED_AT
+        obj, now = a.object_type, self.interp.clock()
+        holds = self.d.objects[obj].properties[prop].observed.fresh_for.seconds()
+
+        def aged(inst: Instance, seconds: float) -> Instance:
+            stamps = {**(inst.data.get(OBSERVED_AT) or {}), prop: (now - timedelta(seconds=seconds)).isoformat()}
+            return Instance(inst.obj, inst.id, {**inst.data, OBSERVED_AT: stamps}, inst.path)
+
+        st, role, inst = found
+        out = [Case(f"stale:{name}.{prop}:just-after", "stale", obj, st, name, role, aged(inst, holds + 60),
+                    self.params(a), {"status": "denied", "code": "stale"})]
+        for st in self._states(obj):
+            for role in self.w.actors:
+                cell = self._cell(obj, st, name, role)
+                if cell["status"] != "ok":
+                    continue
+                for inst in self.w.in_state(obj, st):
+                    if not self.actor_ok(name, a, role, inst) or self.rule_refusing(name, a, role, inst):
+                        continue
+                    for params in [self.params(a), *self.fitted(a, inst, role, self.params(a))]:
+                        if self.first_failing(a, inst.data, role, params) is None:
+                            return out + [Case(f"stale:{name}.{prop}:just-before", "stale", obj, st, name, role,
+                                               aged(inst, holds - 60), params, cell)]
         return out
 
     # -- reservations (ADR-0062 §2) ----------------------------------------------------------------

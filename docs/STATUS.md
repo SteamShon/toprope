@@ -152,6 +152,24 @@ tested here on this repository's examples.
 | 8 | No param that meets `params.x == target.x`, so a cell behind such a precondition is never taken — every equality is met at once | ✅ | #341 |
 | 9 | One shared domain with each operator's own policies on top: a domain never extends another (ADR-0026), and `builds_on` only compares — a policy file (`for`, `from`) adds preconditions, invariants and rules only, stacks, and its refusals name it; a domain opens settings with a range and optional stages (`when`/`unless`), a policy sets or narrows them, and the harness runs every open bound | ✅ | #340, #344, #345 |
 
+## What the PoC rerun found (umbrella `umbrella/rerun-findings`, link: ② ③)
+
+The paid-media PoC was rerun on one shared domain with two operators' policies (outside this
+repository). Its expectations held except two seeded flaws the harness missed. These are the
+gaps it showed in Toprope. Each is tested here on this repository's examples.
+
+| # | Gap | Status | PRs |
+|---|---|---|---|
+| 1 | A refusal's fix shows a setting as its value (`true == false or …`) instead of `settings.<name>` — it quotes the rule as written and says each setting's value here | ✅ | #350 |
+| 2 | A policy's or a setting's error comes wrapped in pydantic's "1 validation error for …" — now its message once, with its fix; a policy's shape error is one line per field | ✅ | #351 |
+| 3 | A cell its preconditions allow but an invariant always refuses passes the harness; the declaration contradicts itself — now a `contradiction` finding, with the path that reaches it | ✅ | #352 |
+| 4 | A freshness (`fresh_for`) can change without any check noticing: no case near its bound — the harness reads it a minute either side of the bound, and the change check warns when it grows | ✅ | #353 |
+| 5 | A policy's preconditions get no boundary-value cases, so a mistyped number passes — the change check evaluates a changed check and the old one at each one's limit, and warns with a value the new one lets through | ✅ | #354 |
+
+Rerun on these fixes, every seeded flaw is caught by the harness or by the change check. A changed
+precondition that reads no param (an automatic step doubled) is still invisible to the change check;
+the harness's `contradiction` finding catches that one.
+
 ## M0b, M2 to M5
 
 Not started. Plans: [`roadmap.md`](roadmap.md).

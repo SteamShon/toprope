@@ -116,3 +116,30 @@ def test_the_harness_runs_the_domain_at_each_open_bound(tmp_path):
     r = run_harness(load_domain(_files(tmp_path, "settings: {window_days: 7}\n", domain=DOMAIN + scenario)),
                     levels=("model",), races=False)
     assert not [f for f in r.findings if "window_days" in f.case]
+
+
+def test_a_refusal_quotes_the_rule_as_declared_and_says_the_settings_value(tmp_path):
+    # Before, the fix quoted the check after the value was put in: `... <= 7`, or for a boolean
+    # setting `true == false or ...`. Now it quotes `settings.window_days` and says its value here.
+    out = _submit(_files(tmp_path, "settings: {window_days: 5}\n"), "refund_order", "O-10")
+    assert out.code == "within-window"
+    assert "`target.days_since_purchase <= settings.window_days` holds (here settings.window_days is 5)" in out.reason
+
+
+def test_a_check_rule_also_quotes_the_setting_as_declared(tmp_path):
+    rule = "rules:\n  late-refund:\n    on: Order.refunded\n    requires: {check: target.days_since_purchase <= settings.window_days}\n    reason: Refunds are allowed only within the window.\n"
+    out = _submit(_files(tmp_path, domain=DOMAIN.replace("    preconditions:\n      - id: within-window\n        check: target.days_since_purchase <= settings.window_days\n        reason: Refunds are allowed only within the window.\n", "") + rule),
+                  "refund_order", "O-10")
+    assert out.code == "late-refund", out
+    assert "`target.days_since_purchase <= settings.window_days` holds (here settings.window_days is 7)" in out.reason
+
+
+def test_a_policy_or_setting_error_is_its_message_once_without_pydantics_wrapper(tmp_path):
+    # Before, these came wrapped: "1 validation error for Domain\n  Value error, … [type=value_error,
+    # input_value=…]\n    For further information visit https://errors.pydantic.dev/…".
+    for policy in ("settings: {window_days: 60}\n", "roles: [finance]\n", "preconditions: {refund_order: [{id: x}]}\n"):
+        with pytest.raises(ValueError) as e:
+            load_domain(_files(tmp_path, policy))
+        text = str(e.value)
+        assert "validation error" not in text and "errors.pydantic.dev" not in text and "input_value" not in text, text
+        assert "Fix:" in text, text
