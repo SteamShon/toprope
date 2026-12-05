@@ -120,12 +120,13 @@ def _layer(reason: str, fix: str, layer: tuple[str, str] | None) -> tuple[str, s
 
 
 def rule_unmet(reason: str, requires: Any, kind: str = "person", route: str | None = None,
-               layer: tuple[str, str] | None = None) -> str:
+               layer: tuple[str, str] | None = None, d: Domain | None = None) -> str:
     """An outcome rule (ADR-0048) the actor does not meet, in the domain's words."""
     if requires == "human":
         fix = f"ask a person to take it{_via(route, kind)}"
     elif getattr(requires, "check", None) is not None:          # a `check` rule (ADR-0048 §1)
-        fix = f"the action is allowed when `{requires.check}` holds; change the object or the params first"
+        fix = (f"the action is allowed when `{_declared(d, requires.check)}` holds{_here(d, requires.check)}; "
+               "change the object or the params first")
     else:
         fix = f"ask a person with {_roles(list(getattr(requires, 'roles', ()) or ()))} to take it{_via(route, kind)}"
     return fixed(*_layer(reason, fix, layer), verbatim=True)
@@ -138,19 +139,39 @@ def _check(d: Domain | None, check: str) -> str:
     load), and this guard hides every check of a domain that declares `read` at all."""
     if d is not None and any(p.read is not None for o in d.objects.values() for p in o.properties.values()):
         return "its declared check"
-    return f"`{check}`"
+    return f"`{_declared(d, check)}`"
+
+
+def _declared(d: Domain | None, check: str) -> str:
+    """The check as the declaration wrote it, before settings were put in (ADR-0069 §2)."""
+    return (getattr(d, "_declared", None) or {}).get(check, check) if d is not None else check
+
+
+def _here(d: Domain | None, check: str) -> str:
+    """The value of each setting the check reads, for this operator."""
+    from ..decl.settings import REF
+    written = _declared(d, check)
+    if written == check or d is None:
+        return ""
+    names = list(dict.fromkeys(REF.findall(written)))
+    vals = ", ".join(f"settings.{n} is {_value(d.settings[n].value)}" for n in names if n in d.settings)
+    return f" (here {vals})" if vals else ""
+
+
+def _value(v: Any) -> str:
+    return ("true" if v else "false") if isinstance(v, bool) else str(v)
 
 
 def precondition(reason: str, check: str, d: Domain | None = None, layer: tuple[str, str] | None = None) -> str:
     """A precondition that does not hold, in the domain's words."""
-    return fixed(*_layer(reason, f"the action is allowed when {_check(d, check)} holds; change the object or the "
-                                 "params first", layer), verbatim=True)
+    return fixed(*_layer(reason, f"the action is allowed when {_check(d, check)} holds{_here(d, check)}; change "
+                                 "the object or the params first", layer), verbatim=True)
 
 
 def invariant(reason: str, check: str, d: Domain | None = None, layer: tuple[str, str] | None = None) -> str:
     """An invariant the result would break, in the domain's words."""
-    return fixed(*_layer(reason, f"the result must keep {_check(d, check)} true; change the params or the object "
-                                 "first", layer), verbatim=True)
+    return fixed(*_layer(reason, f"the result must keep {_check(d, check)} true{_here(d, check)}; change the "
+                                 "params or the object first", layer), verbatim=True)
 
 
 def stale(obj: str, prop: str, by: str, age: float | None) -> str:

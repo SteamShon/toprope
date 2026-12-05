@@ -318,7 +318,7 @@ class Interpreter:
         for rid, rule in covering(d, cmd.action, frm):
             if not meets(rule, cmd.actor.kind, cmd.actor.roles, principal.roles if principal else None, rule_check):
                 return deny(rid, refusals.rule_unmet(rule.reason, rule.requires, cmd.actor.kind, self.person_route,
-                                                     _layer_of(rule, rid)))
+                                                     _layer_of(rule, rid), d))
 
         for pre in action.preconditions:                                                    # step 6
             try:
@@ -659,7 +659,7 @@ class Interpreter:
             if unmet is not None:
                 rid, r = unmet
                 out[name] = (rid, refusals.rule_unmet(r.reason, r.requires, actor.kind, self.person_route,
-                                                      _layer_of(r, rid)))
+                                                      _layer_of(r, rid), self.d))
                 continue
             out[name] = None
             stale = self._stale(obj_type, state, self._reads(a, covering(self.d, name, frm if tr else None)),

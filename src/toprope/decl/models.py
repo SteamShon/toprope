@@ -557,6 +557,7 @@ class Domain(Strict):
     settings: dict[str, Setting] = Field(default_factory=dict)   # resolved at load (ADR-0069 §2)
 
     _unresolved: Any = PrivateAttr(default=None)    # (raw, policy settings) before settings were applied
+    _declared: dict[str, str] = PrivateAttr(default_factory=dict)   # an expression as resolved -> as written
 
     @model_validator(mode="wrap")
     @classmethod
@@ -565,11 +566,14 @@ class Domain(Strict):
         a commit, a draft. A policy's values come under `_policy_settings` (decl/policy.py)."""
         if not isinstance(v, dict) or not _unapplied(v):
             return handler(v)
-        from .settings import apply_settings
+        from .settings import DECLARED, apply_settings
         raw = {k: x for k, x in v.items() if k != "_policy_settings"}
         layers = list(v.get("_policy_settings") or [])
-        d = handler(apply_settings(raw, layers))
+        applied = apply_settings(raw, layers)
+        declared = applied.pop(DECLARED)
+        d = handler(applied)
         d._unresolved = (raw, layers)
+        d._declared = declared
         return d
 
     @model_validator(mode="after")
@@ -595,8 +599,11 @@ def _unapplied(v: dict[str, Any]) -> bool:
 
 def with_settings(d: Domain, assign: dict[str, Any]) -> Domain:
     """`d` with some settings at other values in their open range (the harness's corners)."""
-    from .settings import apply_settings
+    from .settings import DECLARED, apply_settings
     raw, layers = d._unresolved
-    out = Domain.model_validate(apply_settings(raw, layers, assign))
+    applied = apply_settings(raw, layers, assign)
+    declared = applied.pop(DECLARED)
+    out = Domain.model_validate(applied)
     out._unresolved = d._unresolved
+    out._declared = declared
     return out
