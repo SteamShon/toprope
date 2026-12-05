@@ -28,7 +28,8 @@ def test_a_refund_after_day_7_is_refused_with_the_declared_reason(capsys, tmp_pa
     assert out["status"] == "denied"
     assert out["code"] == "within-window"
     assert out["reason"] == ("Refunds are allowed within 7 days of purchase. Fix: the action is allowed when "
-                             "`target.days_since_purchase <= 7` holds; change the object or the params first")
+                             "`target.days_since_purchase <= 7` holds; now target.days_since_purchase is 8; change the "
+                             "object or the params first")
 
 
 def test_a_refund_within_the_window_runs(capsys, tmp_path):

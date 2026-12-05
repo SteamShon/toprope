@@ -248,7 +248,7 @@ def test_a_declared_reason_stays_the_domains_words_and_gains_a_generic_fix():
     out = gate_refusals()
     pre = next(p for p in d.actions["approve_experiment"].preconditions if p.id == out["precondition"].code)
     assert out["precondition"].reason == \
-        f"{pre.reason} Fix: the action is allowed when `{pre.check}` holds; change the object or the params first"
+        f"{pre.reason} Fix: the action is allowed when `{pre.check}` holds; now target.guardrails is []; change the object or the params first"
     deny = d.transitions["Experiment"].matrix["draft"]["launch_experiment"].deny
     assert out["matrix"].reason == (f"{deny} Fix: launch_experiment applies when the Experiment is approved; move the "
                                     "Experiment there first, or take an action that `allowed` (CLI) or "
