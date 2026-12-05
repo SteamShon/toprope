@@ -245,7 +245,7 @@ gated flow let none. One thing in Toprope's own refusals got in their way.
 
 | # | Item | Status | PRs |
 |---|---|---|---|
-| 1 | A precondition's refusal says what the target holds now for each `target` path its check reads (`now target.account.max_daily_budget is 500`), in `submit` and in `action_options` | ✅ | this PR |
+| 1 | A precondition's refusal says what the target holds now for each `target` path its check reads (`now target.account.max_daily_budget is 500`), in `submit` and in `action_options` | ✅ | #372 |
 
 ## Next
 
