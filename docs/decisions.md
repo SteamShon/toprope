@@ -15,6 +15,10 @@ the commit store, next to the rule commits, with one rule for all of them: only 
 | `recorded` | `when-made`, or `after` when it is captured later from where it was left |
 
 Toprope adds `id` (`d1`, `d2`, … per domain), `by` and `by_kind` (who recorded it), `status` and `at`.
+It also adds `warnings`: each fact coordinate the domain's current declaration (`main`, else the work
+head) does not name, as `Object.property`, an object or an action. A coordinate with a scheme
+(`map:team/growth`) is the organization's map's and is not checked here; a domain with no commits
+has nothing to check against. A warning does not refuse the record.
 
 ## Who records, who confirms
 
@@ -61,10 +65,13 @@ decision names the exact binding it chose. From Python:
 `change_check(new, old, decisions=store.decisions(domain))`; `toprope.check.bindings` has
 `binding_changes` and `binding_ref`.
 
+On the commit path, commit the declaration with its binding (`CommitStore.commit(decl,
+binding=...)`; through the kernel's `commit`, name it as `binding:` in `toprope.workspace.yaml`,
+next to `domain:`). The binding is kept with the commit and
+checked against the declaration; a binding-only change is a commit of its own; `check_commit`
+reports its changes against the domain's decision records.
+
 ## Not yet
 
 - A kernel service for agents to draft records (the self domains would declare it first).
-- The commit store keeps declarations with their bindings resolved, so `check_commit` sees no
-  binding; a binding change is checked where the files are loaded.
-- A read that cannot answer writing `missing-source` on its own: today an agent or a person records
-  it with `toprope-gaps missing` ([gaps.md](gaps.md)).
+- `checkout` writes a commit's declaration back, not its binding: restore the binding file from git.

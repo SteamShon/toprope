@@ -245,6 +245,11 @@ def check_commit(commits: Any, domain: str, commit_id: str, base: str | None = "
     report = change_check(commits.domain(domain, c.id), old, events=events, nl=nl, examples=examples,
                           cache=cache, full=full, roles_of=roles_of, tlc=tlc)
     report.diff["from"], report.diff["to"] = base, c.id
+    if base and "capability" in report.checks and report.checks["capability"].ran:   # ADR-0072 §4
+        from .bindings import undecided
+        for severity, where, message in undecided(commits.binding(domain, c.id), commits.binding(domain, base),
+                                                  commits.decisions(domain)):
+            report.checks["capability"].add(severity, where, message)
     rows = [(name, res.ok if res.ran else None, res.summary()) for name, res in report.checks.items()]
     rows.append(("change-check", report.ok, report.summary()))
     from .risk import assess, summary as risk_summary

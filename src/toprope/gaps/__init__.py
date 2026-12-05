@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import Any
 
 KINDS = ("not-built", "left-out", "gap-error", "around-gate", "extends-domain", "local-patch", "missing-source")
-SOURCE_KINDS = ("code", "lineage", "chat", "platform-api", "document", "person")
+SOURCE_KINDS = ("code", "lineage", "chat", "platform-api", "document", "person", "unknown")   # unknown: not known yet
 ENV = "TOPROPE_GAPS"
 LOG = Path(".toprope") / "gaps.jsonl"
 

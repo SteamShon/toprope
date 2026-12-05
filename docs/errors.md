@@ -190,9 +190,11 @@ coordinate `error:<id>` (ADR-0063 §1); `toprope gaps` lists them.
 |---|---|
 | No object {…}. | check the id; `history` and the domain's tools take ids |
 | No object {…}. | check the id, or create the object |
+| No object {…}. | check the id; `history` and the domain's tools take ids |
 | Unknown or missing credentials. | give a token or git identity the identity file lists |
 | action {…}: param name(s) {…} are reserved tool arguments | rename those params in the declaration |
 | not a valid declaration: {…} | send a whole *.domain.yaml as text |
+| unknown source kind {…} | use one of {…} |
 | {…} has no states. | act on it with the actions `describe_domain` lists |
 
 ## `src/toprope/adapters/mcp/cli.py`
@@ -253,6 +255,7 @@ coordinate `error:<id>` (ADR-0063 §1); `toprope gaps` lists them.
 | the working copy has changes not committed to {…} | commit the working copy with `commit_draft`, then merge |
 | {…} has changes no commit holds | commit them with `commit_draft`, or drop them with `git checkout -- <file>`, then check out again |
 | {…} is already in main at {…}, which supersedes it | approve the newer commit on the branch instead |
+| {…} is not a binding (no `binding:` key) | give the company's *.binding.yaml, or leave `binding` out |
 | {…} names no author, so its approver cannot be told apart: this domain's approver must not be the commit's author (ADR-0046) | change the draft and commit it with `commit_draft`, which records its author; then have someone else approve it |
 | {…} still holds {…} proposed element(s): {…} | confirm the proposed elements (`confirm_all_proposed`, a person only), commit, check and approve again |
 | {…} wrote {…}: this domain's approver must not be the commit's author (ADR-0046) | have an approver other than the author approve it |

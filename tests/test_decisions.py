@@ -88,3 +88,21 @@ def test_the_cli_lists_decisions(store, capsys):
     decide(st, c)
     commits_cli(["--commits", str(st.root), "decisions", "example", c])
     assert [d["id"] for d in json.loads(capsys.readouterr().out)] == ["d1"]
+
+
+def test_a_fact_coordinate_the_domain_does_not_name_is_warned(store):
+    """The stage-3 PoC rerun: a decision cited `Campaign.applied_lag_minutes`, which its domain does
+    not declare, and it was taken without a word. A coordinate in the organization's map (with a
+    scheme, `map:`) is not the domain's to check."""
+    st, c = store
+    facts = [FACT,                                                        # Experiment.traffic: not declared
+             {"coordinate": "Experiment.status", "source": "warehouse", "as_of": FACT["as_of"]},
+             {"coordinate": "Budget.cap", "source": "warehouse", "as_of": FACT["as_of"]},
+             {"coordinate": "map:team/growth", "source": "org-map", "as_of": FACT["as_of"]}]
+    d = decide(st, c, facts=facts)
+    assert [w.split(" ")[0] for w in d["warnings"]] == ["Experiment.traffic", "Budget.cap"]
+    assert all("Fix:" in w for w in d["warnings"])
+    assert st.decisions("example")[0]["warnings"] == d["warnings"]
+    bare = st.decide("ad-ops", question="q", facts=[FACT], changes=[{"kind": "fact", "ref": "map:x"}],
+                     decided_by="ana", by="ana", by_kind="person")
+    assert bare["warnings"] == []                                         # no commits: nothing to check against
