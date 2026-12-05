@@ -459,11 +459,18 @@ actions:                       # where
   refund_order: {system: payments-api}
 observed:                      # from which source, as `Object.property`
   Order.days_since_purchase: {source: orders-db}
+runs_on:                       # down: which running parts carry an action or an object
+  refund_order: [payments-api/refund-job, ledger-stream/refund-sink]
+  Order: [orders-db]
 ```
 
 - Every key names something the layer below declares: a role, an action, an observed property.
   Loading refuses any other, and names the ones it could be.
 - Every value is the company's own name, opaque to Toprope.
+- `runs_on` maps an action or an object to the running parts that carry it, many-to-many: a
+  unit may run on several parts and a part may carry several units (`carried_by(b)` gives the
+  other direction). Toprope checks only that the unit exists; the parts' names come from the
+  company's own map. A whole domain is not bound down yet.
 - A binding adds no precondition, invariant, rule, setting or state; loading refuses them and
   points to a policy.
 - A binding is the top layer: a policy or another binding cannot build on it.

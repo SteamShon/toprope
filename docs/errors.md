@@ -268,6 +268,8 @@ coordinate `error:<id>` (ADR-0063 §1); `toprope gaps` lists them.
 | binding {…} names a role `{…}`, which {…} does not declare | use one of its roles: {…} |
 | binding {…} names an action `{…}`, which {…} does not declare | use one of its actions: {…} |
 | binding {…}: `from: {…}` is another binding | point `from` at the domain or the policy both bind; a company keeps one binding per layer |
+| binding {…}: `runs_on.{…}` lists no running part | list the parts that carry it, or leave the unit out |
+| binding {…}: `runs_on` names `{…}`, which is neither an action nor an object of {…} | bind an action ({…}) or an object ({…}); a whole domain is not bound down yet |
 | binding {…}: cannot read `from: {…}` ({…}) | point `from` at the domain or policy file it binds, relative to the binding |
 
 ## `src/toprope/decl/models.py`
