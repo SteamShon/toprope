@@ -75,6 +75,30 @@ class Execution:
                       caller.on_behalf_of, caller.grant, thread_id, run_id)
         return self._after(self._model.execute(cmd))
 
+    # -- the host records what it saw or what happened outside -----------------------------------
+    def record(self, action: str, target: str, params: dict[str, Any] | None = None, *,
+               idempotency_key: str) -> Outcome:
+        """Record, as `system`, a fact the host read (a platform's current value) or the result of
+        a call made outside (applied, failed, unknown). Only an action whose actor rule names
+        `system` can be recorded, and the same key records it once. Everything else goes through
+        the same gate as `submit`: preconditions, the transition matrix and invariants."""
+        from ..semantics.model import SYSTEM
+        spec = self.d.actions.get(action)
+        if spec is None:
+            return Outcome("rejected", "unknown-action", no_action(action))
+        if not idempotency_key:
+            return Outcome("rejected", "invalid-command", fixed(
+                "A record needs an idempotency key.",
+                "key it by what was seen or returned, so the same fact is recorded once"))
+        bad = self._model.interp.invalid_params(spec, dict(params or {}))
+        if bad:
+            return Outcome("rejected", "invalid-command", bad)
+        if not any(getattr(r, "role", r) == SYSTEM.roles[0] for r in spec.actor):
+            return Outcome("denied", "not-system", fixed(
+                f"{action} is not one the host may record: its actor rule does not name `system`.",
+                f"add `system` to {action}'s `actor` in the declaration, or record another action"))
+        return self._as_system(action, target, idempotency_key, params=params)
+
     # -- the system acts: timers and reactions (ADR-0059) ---------------------------------------
     REACTION_DEPTH = 3
 
