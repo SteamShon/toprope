@@ -103,3 +103,48 @@ def test_the_harness_starts_from_fresh_reads_and_tries_a_stale_one():
     assert stale.expect == {"status": "denied", "code": "stale"}
     r = run_harness(d, levels=("model", "execution"), races=False)
     assert r.ok, r.summary()
+
+
+def _harness(raw=RAW):
+    from toprope.harness import run_harness
+    return run_harness(Domain.model_validate(raw), levels=("model",), explore_examples=0, mechanical=0, races=False)
+
+
+def test_the_harness_reads_a_fact_a_minute_either_side_of_how_long_it_holds():
+    r = _harness()
+    assert r.ok, r.summary()
+    from toprope.harness.cases import Planner
+    from toprope.harness.world import grow_world
+    from datetime import datetime as dt
+    w = grow_world(Domain.model_validate(RAW))
+    ids = {c.id: c for c in Planner(w, lambda: dt(2026, 1, 1, tzinfo=timezone.utc)).cases()}
+    assert ids["stale:raise_budget.pacing_pct:just-after"].expect == {"status": "denied", "code": "stale"}
+    assert ids["stale:raise_budget.pacing_pct:just-before"].expect["status"] == "ok"
+
+
+def test_a_level_that_counts_a_facts_age_on_another_clock_is_caught_at_the_bound(monkeypatch):
+    # Before, only a never-recorded fact was tried: a level whose clock ran behind, or that counted
+    # whole hours, trusted a read past `fresh_for` and the harness passed.
+    from toprope.semantics.interpreter import Interpreter
+    stale = Interpreter._stale
+    monkeypatch.setattr(Interpreter, "_stale",
+                        lambda self, obj, cur, checks, at: stale(self, obj, cur, checks, at - timedelta(minutes=2)))
+    r = _harness()
+    assert "stale:raise_budget.pacing_pct:just-after" in {f.case for f in r.findings}, r.summary()
+
+
+def test_the_capability_diff_warns_when_a_fact_is_trusted_longer_or_no_longer_observed():
+    # The rerun's seeded flaw G3 (24 hours become 48) changed no check's result.
+    import copy
+
+    from toprope.check.capability import capability_diff
+    old = Domain.model_validate(RAW)
+    longer = copy.deepcopy(RAW)
+    longer["objects"]["Campaign"]["properties"]["pacing_pct"]["observed"]["fresh_for"] = {"hours": 2}
+    found = capability_diff(Domain.model_validate(longer), old)
+    assert ("warning", "objects.Campaign.properties.pacing_pct",
+            "Campaign.pacing_pct is now trusted for 2 hours after it is read, was 1 hours") in found
+    gone = copy.deepcopy(RAW)
+    del gone["objects"]["Campaign"]["properties"]["pacing_pct"]["observed"]
+    assert any(s == "warning" and "no longer observed" in m for s, _, m in capability_diff(Domain.model_validate(gone), old))
+    assert [x for x in capability_diff(old, Domain.model_validate(longer)) if x[0] == "warning"] == []
