@@ -13,10 +13,21 @@ from .yamlio import load_yaml
 def load_domain(path: str | Path) -> Domain:
     """Load and parse a `*.domain.yaml`, or a policy file (ADR-0069): then the domain its `for`
     chain ends at, with each policy's additions. Raises pydantic.ValidationError on shape errors,
-    and ValueError, naming the fix, where a policy does not fit the layer below it."""
-    from .policy import resolve
+    and ValueError, naming the fix once, where a policy or a setting does not fit the layer below it."""
+    from pydantic import ValidationError
+
+    from .policy import plain, resolve
     p = Path(path)
-    return Domain.model_validate(resolve(load_yaml(p.read_text()), p.parent))
+    raw = resolve(load_yaml(p.read_text()), p.parent)
+    try:
+        return Domain.model_validate(raw)
+    except ValidationError as e:
+        # a setting or a policy that does not fit (ADR-0069) is one message, with its fix; a shape
+        # error stays a ValidationError for the callers that report each field
+        if raw.get("_policy_settings") is not None or raw.get("settings"):
+            if all((x.get("ctx") or {}).get("error") is not None and not x.get("loc") for x in e.errors()):
+                raise ValueError(plain(e, doc="write it as docs/domain-schema.md shows")) from None
+        raise
 
 
 __all__ = ["Domain", "Element", "ReviewDiff", "check_handoffs", "review_contents", "review_diff", "review_elements", "Issue", "InterfaceDiff", "diff_interface", "interface",

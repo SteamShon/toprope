@@ -132,3 +132,14 @@ def test_a_check_rule_also_quotes_the_setting_as_declared(tmp_path):
                   "refund_order", "O-10")
     assert out.code == "late-refund", out
     assert "`target.days_since_purchase <= settings.window_days` holds (here settings.window_days is 7)" in out.reason
+
+
+def test_a_policy_or_setting_error_is_its_message_once_without_pydantics_wrapper(tmp_path):
+    # Before, these came wrapped: "1 validation error for Domain\n  Value error, … [type=value_error,
+    # input_value=…]\n    For further information visit https://errors.pydantic.dev/…".
+    for policy in ("settings: {window_days: 60}\n", "roles: [finance]\n", "preconditions: {refund_order: [{id: x}]}\n"):
+        with pytest.raises(ValueError) as e:
+            load_domain(_files(tmp_path, policy))
+        text = str(e.value)
+        assert "validation error" not in text and "errors.pydantic.dev" not in text and "input_value" not in text, text
+        assert "Fix:" in text, text

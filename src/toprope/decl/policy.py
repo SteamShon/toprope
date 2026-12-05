@@ -59,6 +59,26 @@ _DOMAIN_ONLY = {"domain", "objects", "actions", "transitions", "roles", "links",
                 "approval", "glossary", "builds_on", "owner", "purpose"}
 
 
+POLICY_DOC = "write it as docs/domain-schema.md, \"An operator's policy on a domain\", shows"
+
+
+def plain(e: ValidationError, what: str = "", doc: str = POLICY_DOC) -> str:
+    """A validation error as Toprope's own message, once: a message a validator raised (which
+    already names its fix) as it is, and a shape error as `<where>: <what is wrong>` with the fix
+    `doc`. Never pydantic's wrapper ("1 validation error for …", its input and its link)."""
+    ours, shape = [], []
+    for err in e.errors():
+        cause = (err.get("ctx") or {}).get("error")
+        if err.get("type") == "value_error" and cause is not None and "Fix:" in str(cause):
+            ours.append(str(cause))
+        else:
+            where = ".".join(str(x) for x in err.get("loc") or ()) or "(top)"
+            shape.append(f"{where}: {err.get('msg')}")
+    def named(m: str) -> str:
+        return m if not what or m.startswith(what) else f"{what}: {m}"
+    return " ".join([named(m) for m in ours] + ([named(fixed("; ".join(shape), doc))] if shape else []))
+
+
 def is_policy(raw: Any) -> bool:
     return isinstance(raw, dict) and "policy" in raw
 
@@ -127,7 +147,7 @@ def resolve(raw: dict[str, Any], where: Path) -> dict[str, Any]:
         try:
             p = Policy.model_validate(raw)
         except ValidationError as e:
-            raise ValueError(f"policy {raw.get('policy')}: {e}") from None
+            raise ValueError(plain(e, f"policy {raw.get('policy')}", POLICY_DOC)) from None
         chain.append(p)
         nxt = (where / p.from_).resolve()
         if nxt in seen or len(chain) > MAX_LAYERS:
