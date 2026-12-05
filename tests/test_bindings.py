@@ -162,6 +162,7 @@ def test_a_new_major_of_the_shared_domain_names_every_layer_checked_against_the_
     with pytest.raises(ValueError) as e:
         load_domain(path)
     assert "binding shop-a-ops (ops.binding.yaml), policy shop-a (shop-a.policy.yaml)" in str(e.value)
+    assert "(the layers above it keep theirs)" in str(e.value)
 
 
 def test_a_change_that_keeps_the_major_loads_under_the_old_pin(tmp_path):

@@ -163,7 +163,8 @@ def moved_major(raw: dict[str, Any], where: Path, top: str) -> None:
                 raise ValueError(fixed(
                     f"{name} is now {name}@{have}, but these layers were checked against {name}@{major}: {shown}",
                     f"check each against {name}@{have} (run the harness on the top one), then change `for` in "
-                    f"{layers[-1][2]} to {name}@{have}; a pinned composition moves its `domain` too"))
+                    f"{layers[-1][2]} to {name}@{have} (the layers above it keep theirs); a pinned composition "
+                    "moves its `domain` too"))
             return
         raw, where, file, seen = below, nxt.parent, frm, seen + 1
 
