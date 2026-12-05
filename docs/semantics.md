@@ -108,6 +108,11 @@ Recording:
 - Timers (ADR-0015) are commands issued by the `system` actor at their due time, through
   the same order of evaluation.
 - In the harness, the clock is virtual. Tests advance it explicitly.
+- A host that wraps a service records what it read (a platform's current value) and what an
+  outside call returned (applied, failed, unknown) with `Execution.record(action, target,
+  params, idempotency_key=…)`. It is a `system` command through the same order of evaluation,
+  refused (`not-system`) for an action whose actor rule does not name `system`; the key, which
+  names what was seen or returned, records it once.
 
 ## 5. Events
 - Each event has: `type`, `aggregate`, `id`, `version`, `at`, `actor`, `on_behalf_of`,
