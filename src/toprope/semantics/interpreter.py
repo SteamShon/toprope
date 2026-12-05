@@ -135,6 +135,18 @@ class Interpreter:
             self._parsed[src] = parse(src)
         return self._parsed[src]
 
+    def _target_values(self, check: str, env: Env) -> list[tuple[str, Any]]:
+        """The value of each `target` path the check reads, in the order written; a path that does
+        not evaluate (a missing link) is left out."""
+        out: list[tuple[str, Any]] = []
+        for p in sorted((p for p in paths_read(self._expr(check)) if p.root == "target" and p.attrs),
+                        key=lambda p: check.find(p.dotted())):
+            try:
+                out.append((p.dotted(), evaluate(p, env)))
+            except EvalError:
+                continue
+        return out
+
     def _env(self, target: Any, actor: Actor | None, params: dict[str, Any], new: Any = None,
              principal: Actor | None = None) -> Env:
         """`actor.principal` is whom the actor answers for (ADR-0041, Resolved 4): an agent's
@@ -327,7 +339,8 @@ class Interpreter:
                 return deny(pre.id, fixed(f"{pre.reason} (could not evaluate: {e})",
                                           "give the params the check reads, or fix the check in the declaration"))
             if not passed:
-                return deny(pre.id, refusals.precondition(pre.reason, pre.check, d, _layer_of(pre, pre.id)))
+                now = self._target_values(pre.check, self._env(view, cmd.actor, cmd.params, principal=self._principal(cmd)))
+                return deny(pre.id, refusals.precondition(pre.reason, pre.check, d, _layer_of(pre, pre.id), now))
 
         new = copy.deepcopy(current)                                                        # step 9
         changes: dict[str, Any] = {}
@@ -670,12 +683,14 @@ class Interpreter:
             for pre in a.preconditions:
                 if any(p.root == "params" for p in paths_read(self._expr(pre.check))):
                     continue
+                env = self._env(view, actor, {}, principal=on_behalf_of)
                 try:
-                    passed = evaluate(self._expr(pre.check), self._env(view, actor, {}, principal=on_behalf_of)) is True
+                    passed = evaluate(self._expr(pre.check), env) is True
                 except EvalError:
                     passed = False
                 if not passed:
-                    out[name] = (pre.id, refusals.precondition(pre.reason, pre.check, self.d, _layer_of(pre, pre.id)))
+                    out[name] = (pre.id, refusals.precondition(pre.reason, pre.check, self.d, _layer_of(pre, pre.id),
+                                                               self._target_values(pre.check, env)))
                     break
         return out
 

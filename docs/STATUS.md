@@ -237,6 +237,16 @@ The last two items the stage-3 PoC rerun left.
 | 1 | A decision may name one key of a binding (`<binding>@<hash>#runs_on.x`); a change to other keys still needs its own | ✅ | #370 |
 | 2 | A coordinate has one form, `Object.property` (or a name) in the domain or `<scheme>:<path>` in the organization's map; `missing-source` and decisions refuse anything else | ✅ | #371 |
 
+## What agents in front of the gate found (paid-media PoC item 3, link: ③)
+
+LLM agents (subagents) took change requests through the PoC's tool, with and without the gate.
+Without the rules in their prompt, the original flow let 4 of 5 rule-breaking changes through; the
+gated flow let none. One thing in Toprope's own refusals got in their way.
+
+| # | Item | Status | PRs |
+|---|---|---|---|
+| 1 | A precondition's refusal says what the target holds now for each `target` path its check reads (`now target.account.max_daily_budget is 500`), in `submit` and in `action_options` | ✅ | #372 |
+
 ## Next
 
 1. Make `tla` and `cla` required checks (`v0.2.0` is released and tagged).

@@ -162,10 +162,19 @@ def _value(v: Any) -> str:
     return ("true" if v else "false") if isinstance(v, bool) else str(v)
 
 
-def precondition(reason: str, check: str, d: Domain | None = None, layer: tuple[str, str] | None = None) -> str:
+def _now(d: Domain | None, values: Sequence[tuple[str, Any]]) -> str:
+    """What the target holds now, for each target path the failed check read, so the caller can
+    fix its params without guessing (item 3 round 2). Hidden on the same terms as the check itself."""
+    if not values or (d is not None and _check(d, "") == "its declared check"):
+        return ""
+    return "; now " + ", ".join(f"{p} is {_value(v)}" for p, v in values)
+
+
+def precondition(reason: str, check: str, d: Domain | None = None, layer: tuple[str, str] | None = None,
+                 now: Sequence[tuple[str, Any]] = ()) -> str:
     """A precondition that does not hold, in the domain's words."""
-    return fixed(*_layer(reason, f"the action is allowed when {_check(d, check)} holds{_here(d, check)}; change "
-                                 "the object or the params first", layer), verbatim=True)
+    return fixed(*_layer(reason, f"the action is allowed when {_check(d, check)} holds{_here(d, check)}"
+                                 f"{_now(d, now)}; change the object or the params first", layer), verbatim=True)
 
 
 def invariant(reason: str, check: str, d: Domain | None = None, layer: tuple[str, str] | None = None) -> str:
