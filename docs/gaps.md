@@ -30,7 +30,7 @@ exported.
 | `around-gate` | the proxy records drift (the server changed an object's stage around the gate), or a person decides an unknown outcome for a tool with no `read_back` | `proxy:drift`, `proxy:unknown-without-read-back` |
 | `local-patch` | Toprope runs with changes of the repository's own: an installed file whose hash differs from the wheel's `RECORD`; a local checkout changed since its last tag (not when you work in that checkout); an install from a git URL (`toprope-gaps` checks, once per change) | `module:<path>`, `source:vcs` |
 
-| `missing-source` | a question the base could not answer because no source holds the fact (ADR-0072 §3); written by the MCP tool `read_fact` when it cannot answer, or by `toprope-gaps missing COORD --source-kind KIND --question TEXT` | the fact's own coordinate, e.g. `Campaign.daily_cap`, with `source_kind` (`code`, `lineage`, `chat`, `platform-api`, `document`, `person`, or `unknown`) and the question's words |
+| `missing-source` | a question the base could not answer because no source holds the fact (ADR-0072 §3); written by the MCP tool `read_fact` when it cannot answer, or by `toprope-gaps missing COORD --source-kind KIND --question TEXT` | the fact's own coordinate in one form, `Object.property` or a name (e.g. `Campaign.daily_cap`), or `<scheme>:<path>` for the organization's map; free text is refused; with `source_kind` (`code`, `lineage`, `chat`, `platform-api`, `document`, `person`, or `unknown`) and the question's words |
 
 A `missing-source` signal is the company's own record, not the framework's: its layer is `sources`,
 the report counts it by coordinate and source kind ("asked N time(s)") and lists the questions,

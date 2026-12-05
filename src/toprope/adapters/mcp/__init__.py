@@ -210,7 +210,11 @@ def build_server(ex: Execution, credentials: Credentials, *, harness: dict[str, 
         if found is None:
             raise ToolError(fixed(f"No object {object_id}.", "check the id; `history` and the domain's tools take ids"))
         obj, st = found
-        coord = f"{obj}.{property}"
+        from ...coordinates import check as coordinate
+        try:
+            coord = coordinate(f"{obj}.{property}")
+        except ValueError as e:
+            raise ToolError(str(e)) from None
         spec = d.objects[obj].properties.get(property)
         b = binding_of(d)
         source = ((b.observed.get(coord) or {}).get("source") if b is not None else None)

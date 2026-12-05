@@ -8,7 +8,7 @@ the commit store, next to the rule commits, with one rule for all of them: only 
 | Field | Holds |
 |---|---|
 | `question` | what was asked, in the asker's words |
-| `facts` | each fact used: `coordinate`, `source`, and `as_of` (an ISO time). The record links to the fact; it does not copy it |
+| `facts` | each fact used: `coordinate` (`Object.property` or a name in the domain, or `<scheme>:<path>` in the organization's map; anything else is refused), `source`, and `as_of` (an ISO time). The record links to the fact; it does not copy it |
 | `decided_by` | the person who decided |
 | `changes` | what it changed, each `{kind, ref}`: `commit` (a commit in this domain's store), `binding` (a binding change, ADR-0071), `fact` (a fact in the organization's map, by its id) |
 | `evidence` | pointers, as ADR-0041 types them (`interview`, `source`, `check`, `event`, `approval-run`), plus `discussion` (a chat thread, a pull request) |
@@ -56,8 +56,9 @@ is read from, and which running parts carry a unit (`runs_on`). Changing one is 
 change check, given two declarations loaded through bindings, lists each key the binding changed
 (`runs_on.refund_order`, `roles.support`) under its `capability` check:
 
-- a **warning** when no decision names the new binding: record one whose `changes` hold
-  `{kind: binding, ref: <binding>@<content>}`, the ref the warning prints;
+- a **warning** when no decision names the new binding or that key: record one whose `changes`
+  hold `{kind: binding, ref: <binding>@<content>#<key>}` for that key, or `<binding>@<content>`
+  for every key the edit changed; the warning prints both;
 - **info** naming the decision (and whether it is confirmed) when one does.
 
 The ref is the binding's name and a hash of its roles, actions, observed sources and `runs_on`, so a
