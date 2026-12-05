@@ -304,6 +304,7 @@ coordinate `error:<id>` (ADR-0063 §1); `toprope gaps` lists them.
 
 | Error | Fix |
 |---|---|
+| A record needs an idempotency key. | key it by what was seen or returned, so the same fact is recorded once |
 | An idempotency key is required. | give each command a key of its own, and the same key when you send it again |
 | Late reply: {…} was {…} when the kernel was called; {…} moved it to {…} since. The reply is recorded, not applied. | take the action that calls the kernel again from {…}, if it still applies |
 | No operation named {…}. | use one the declaration's `operations` lists |
@@ -312,6 +313,7 @@ coordinate `error:<id>` (ADR-0063 §1); `toprope gaps` lists them.
 | no handoff transport or kernel services configured | give the execution a transport or kernel services before dispatching |
 | step {…} of {…}: {…} | fix the step's `from` and `for_each`, or the params |
 | step {…} of {…}: {…} | fix the step's expressions, or the params |
+| {…} is not one the host may record: its actor rule does not name `system`. | add `system` to {…}'s `actor` in the declaration, or record another action |
 | {…} is started by {…}. | ask someone with one of those roles |
 | {…} needs the param {…}. | send the operation again with a value for {…} |
 
@@ -377,6 +379,12 @@ coordinate `error:<id>` (ADR-0063 §1); `toprope gaps` lists them.
 | Error | Fix |
 |---|---|
 | Refused by a mutant. | nothing to fix here: the harness must report this seeded break |
+
+## `src/toprope/harness/run.py`
+
+| Error | Fix |
+|---|---|
+| {…} can reach {…} through declared moves, but no example leads there, so its {…} cell(s) were not tested | add an example in {…} to world.fixtures, or one from which a role can take it there |
 
 ## `src/toprope/harness/surfaces.py`
 

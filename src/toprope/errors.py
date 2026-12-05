@@ -13,7 +13,9 @@ The scan is static. What it cannot see: a message held in a variable (`raise E(m
 …`), a message built by a call it does not read (`"; ".join(errors)`), an exception type it does not
 list, and the text of an error passed on from a module outside the scan (`f"identity file: {e}"`,
 where `e` came from YAML or the OS); at run time, a passed-on message may hold its own fix, which
-`fixed` merges into one. Those are named here so they are not mistaken for covered. `docs/errors.md` is the catalog, generated
+`fixed` merges into one. Those are named here so they are not mistaken for covered. A declaration
+check's issue is returned, not raised: each issue code's fix is in `decl/fixes.py`, and
+`tests/test_issue_fixes.py` fails on a code without one. `docs/errors.md` is the catalog, generated
 from the same scan (`python -m toprope.errors --out docs/errors.md`).
 """
 from __future__ import annotations
