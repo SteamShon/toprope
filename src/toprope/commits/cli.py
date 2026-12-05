@@ -8,6 +8,7 @@ declared action of the Authoring or Delivery domain, taken with `toprope-run` (A
   toprope-commits diff DOMAIN [FROM] TO             what changed directly between two commits
   toprope-commits checks DOMAIN COMMIT              the newest record of each check on a commit
   toprope-commits evidence DOMAIN COMMIT            the evidence a commit cites, with its strength
+  toprope-commits decisions DOMAIN [COMMIT]         the decisions recorded, with their questions and facts
   toprope-commits deployed --env DIR                what an environment runs, its recent history,
                                                     and the arguments to serve it with toprope-server
 """
@@ -44,6 +45,9 @@ def build_parser() -> argparse.ArgumentParser:
     ev = sub.add_parser("evidence", help="the evidence a commit cites, with its strength (ADR-0041)")
     ev.add_argument("domain", help=DOMAIN)
     ev.add_argument("commit", help="a commit id, e.g. 4-b0c8834e25d9bbc7")
+    dc = sub.add_parser("decisions", help="the decisions recorded, with their questions and facts (ADR-0072)")
+    dc.add_argument("domain", help=DOMAIN)
+    dc.add_argument("commit", nargs="?", default=None, help="only those that changed this commit")
     dp = sub.add_parser("deployed", help="what a deploy environment runs")
     dp.add_argument("--env", required=True, help="the environment directory, e.g. .toprope/env")
     return ap
@@ -59,6 +63,8 @@ def run(args: argparse.Namespace) -> Any:
             serve = None
         return {"current": env.current(), "history": env.history()[-10:], "server_args": serve}
     st = CommitStore(args.commits)
+    if args.cmd == "decisions":          # a decision on a binding or a fact has no commit of its own
+        return st.decisions(args.domain, args.commit)
     if not st.log(args.domain):
         raise CommitError(fixed(f"no commits for domain {args.domain!r} in {args.commits}",
                                 "check --domain and --commits, or commit the draft first (`commit_draft`)"))
