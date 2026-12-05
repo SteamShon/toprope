@@ -146,3 +146,30 @@ def test_runs_on_refuses_a_unit_the_layer_below_lacks_or_an_empty_list(tmp_path,
     with pytest.raises(ValueError) as e:
         load_domain(_files(tmp_path, "binding: b\nfor: refunds@1\nfrom: refunds.domain.yaml\nruns_on:\n" + line))
     assert says in str(e.value) and "Fix:" in str(e.value)
+
+
+def test_a_new_major_of_the_shared_domain_names_every_layer_checked_against_the_old_one(tmp_path):
+    # ADR-0071 §4. Before, only the lowest layer's mismatch was said ("policy shop-a is for
+    # refunds@1, but refunds.domain.yaml is refunds@2"), and the binding above it went unnamed.
+    path = _files(tmp_path, for_="shop-a@1", from_="shop-a.policy.yaml")
+    (tmp_path / "refunds.domain.yaml").write_text(DOMAIN.replace("version: 1", "version: 2", 1))
+    for top in (path, tmp_path / "shop-a.policy.yaml"):
+        with pytest.raises(ValueError) as e:
+            load_domain(top)
+        text = str(e.value)
+        assert "refunds is now refunds@2, but these layers were checked against refunds@1" in text, text
+        assert "policy shop-a (shop-a.policy.yaml)" in text and "change `for` in shop-a.policy.yaml" in text
+    with pytest.raises(ValueError) as e:
+        load_domain(path)
+    assert "binding shop-a-ops (ops.binding.yaml), policy shop-a (shop-a.policy.yaml)" in str(e.value)
+    assert "(the layers above it keep theirs)" in str(e.value)
+
+
+def test_a_change_that_keeps_the_major_loads_under_the_old_pin(tmp_path):
+    path = _files(tmp_path, for_="shop-a@1", from_="shop-a.policy.yaml")
+    (tmp_path / "refunds.domain.yaml").write_text(DOMAIN.replace(
+        "  refund_order:\n", "  note_order:\n    description: Add a note.\n    actor: [support]\n    target: Order\n"
+        "  refund_order:\n", 1).replace("{read_age: paid, refund_order: refunded}",
+                                          "{read_age: paid, note_order: paid, refund_order: refunded}")
+        .replace("{read_age: refunded, refund_order:", "{read_age: refunded, note_order: refunded, refund_order:"))
+    assert "note_order" in load_domain(path).actions

@@ -476,6 +476,13 @@ runs_on:                       # down: which running parts carry an action or an
 - A binding is the top layer: a policy or another binding cannot build on it.
 - `load_domain` on a binding returns the layer it binds; `binding_of(d)` gives its names.
 - Bindings hold company names. They live in the company's repository, never in this one.
+- **A shared domain's new major (ADR-0071 §4).** When the domain at the bottom of a chain moves to a
+  new `version`, every policy and binding above it was checked against the old one. Loading
+  refuses and names each layer, with the file whose `for` to change once they are checked; a
+  pinned composition moves its `domain` too. A change that keeps the `version` (a new optional
+  stage off by default, a setting with a default, a new action) loads under the old pin and the
+  harness checks it again. Count a change as a new major when a scenario or an invariant check of
+  a layer above would no longer pass unchanged.
 
 ## Handoffs
 

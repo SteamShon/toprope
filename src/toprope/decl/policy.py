@@ -138,6 +138,37 @@ def apply_policy(base: dict[str, Any], p: Policy) -> dict[str, Any]:
     return out
 
 
+def moved_major(raw: dict[str, Any], where: Path, top: str) -> None:
+    """A shared domain's new major (ADR-0071 §4): when the domain at the bottom of a chain is no
+    longer the major its lowest layer names, every layer above was checked against the old one.
+    Refuse, naming each, before any of them is applied. `top` names the file `raw` came from."""
+    layers: list[tuple[str, str, str]] = []            # (kind, name, file)
+    file, seen = top, 0
+    while isinstance(raw, dict) and ("policy" in raw or "binding" in raw) and seen <= MAX_LAYERS:
+        kind = "policy" if "policy" in raw else "binding"
+        layers.append((kind, str(raw.get(kind)), file))
+        frm, names = raw.get("from"), str(raw.get("for") or "")
+        if not isinstance(frm, str):
+            return
+        nxt = (where / frm).resolve()
+        try:
+            below = load_yaml(nxt.read_text())
+        except (OSError, ValueError):
+            return                                      # the layer's own load names this
+        if isinstance(below, dict) and "domain" in below and "policy" not in below:
+            name, _, major = names.partition("@")
+            have = int(below.get("version") or 1)
+            if name == below.get("domain") and major.isdigit() and int(major) < have:   # a higher one: the layer says so
+                shown = ", ".join(f"{k} {n} ({f})" for k, n, f in layers)
+                raise ValueError(fixed(
+                    f"{name} is now {name}@{have}, but these layers were checked against {name}@{major}: {shown}",
+                    f"check each against {name}@{have} (run the harness on the top one), then change `for` in "
+                    f"{layers[-1][2]} to {name}@{have} (the layers above it keep theirs); a pinned composition "
+                    "moves its `domain` too"))
+            return
+        raw, where, file, seen = below, nxt.parent, frm, seen + 1
+
+
 def resolve(raw: dict[str, Any], where: Path) -> dict[str, Any]:
     """The raw declaration a file stands for: a domain as it is, or a policy applied, layer by
     layer, on the domain its `for` chain ends at. `where` is the file's directory."""
