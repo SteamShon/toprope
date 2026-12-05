@@ -111,15 +111,24 @@ def matrix_denied(d: Domain, obj: str, state: Any, action: str, reason: str,
                  verbatim=True)
 
 
-def rule_unmet(reason: str, requires: Any, kind: str = "person", route: str | None = None) -> str:
+def _layer(reason: str, fix: str, layer: tuple[str, str] | None) -> tuple[str, str]:
+    """A rule a policy added names its layer, and whom to ask to change it (ADR-0069)."""
+    if layer is None:
+        return reason, fix
+    policy, rid = layer
+    return f"{reason} [policy:{policy}/{rid}]", f"{fix}; the rule is policy {policy}'s, so its owner can change it"
+
+
+def rule_unmet(reason: str, requires: Any, kind: str = "person", route: str | None = None,
+               layer: tuple[str, str] | None = None) -> str:
     """An outcome rule (ADR-0048) the actor does not meet, in the domain's words."""
     if requires == "human":
-        return fixed(reason, f"ask a person to take it{_via(route, kind)}", verbatim=True)
-    if getattr(requires, "check", None) is not None:          # a `check` rule (ADR-0048 §1)
-        return fixed(reason, f"the action is allowed when `{requires.check}` holds; change the object or "
-                             "the params first", verbatim=True)
-    roles = list(getattr(requires, "roles", ()) or ())
-    return fixed(reason, f"ask a person with {_roles(roles)} to take it{_via(route, kind)}", verbatim=True)
+        fix = f"ask a person to take it{_via(route, kind)}"
+    elif getattr(requires, "check", None) is not None:          # a `check` rule (ADR-0048 §1)
+        fix = f"the action is allowed when `{requires.check}` holds; change the object or the params first"
+    else:
+        fix = f"ask a person with {_roles(list(getattr(requires, 'roles', ()) or ()))} to take it{_via(route, kind)}"
+    return fixed(*_layer(reason, fix, layer), verbatim=True)
 
 
 def _check(d: Domain | None, check: str) -> str:
@@ -132,13 +141,27 @@ def _check(d: Domain | None, check: str) -> str:
     return f"`{check}`"
 
 
-def precondition(reason: str, check: str, d: Domain | None = None) -> str:
+def precondition(reason: str, check: str, d: Domain | None = None, layer: tuple[str, str] | None = None) -> str:
     """A precondition that does not hold, in the domain's words."""
-    return fixed(reason, f"the action is allowed when {_check(d, check)} holds; change the object or the params "
-                         "first", verbatim=True)
+    return fixed(*_layer(reason, f"the action is allowed when {_check(d, check)} holds; change the object or the "
+                                 "params first", layer), verbatim=True)
 
 
-def invariant(reason: str, check: str, d: Domain | None = None) -> str:
+def invariant(reason: str, check: str, d: Domain | None = None, layer: tuple[str, str] | None = None) -> str:
     """An invariant the result would break, in the domain's words."""
-    return fixed(reason, f"the result must keep {_check(d, check)} true; change the params or the object first",
-                 verbatim=True)
+    return fixed(*_layer(reason, f"the result must keep {_check(d, check)} true; change the params or the object "
+                                 "first", layer), verbatim=True)
+
+
+def stale(obj: str, prop: str, by: str, age: float | None) -> str:
+    """A rule reads an observed value that is too old to trust, or was never recorded (ADR-0069 §3)."""
+    when = "has never been recorded" if age is None else f"was recorded {_age(age)} ago, longer than it holds"
+    return fixed(f"{obj}.{prop} {when}, and a rule reads it", f"record it again with `{by}`, then retry")
+
+
+def _age(seconds: float) -> str:
+    if seconds >= 86400:
+        return f"{seconds / 86400:.1f} days"
+    if seconds >= 3600:
+        return f"{seconds / 3600:.1f} hours"
+    return f"{seconds / 60:.0f} minutes"

@@ -110,6 +110,13 @@ class Planner:
     def params(self, a: Action) -> dict[str, Any]:
         return default_params(self.d, a, self.w.fixtures, self.interp.clock)
 
+    def fitted(self, a: Action, inst: Instance, role: str, base: dict[str, Any]) -> list[dict[str, Any]]:
+        """Params read off this target, for preconditions the default params cannot meet."""
+        from ..semantics.interpreter import ObjectView
+        from .fitparams import fitted_params
+        view = ObjectView(self.d, a.object_type, inst.data, self.lookup)
+        return fitted_params(a, lambda prm: self.interp._env(view, self.w.actors[role], prm), base)
+
     def rule_refusing(self, name: str, a: Action, role: str, inst: Instance | None,
                       agent: bool = False) -> str | None:
         """The outcome rule (ADR-0048) that refuses this actor here, if any: checked after the
@@ -177,7 +184,32 @@ class Planner:
                 out += self._admit_cases(name, a)
                 out += self._precondition_cases(name, a)
                 out += self._boundary_cases(name, a)
+                out += self._stale_cases(name, a)
         return self._with_approvals(self._with_reservations(out))
+
+    def _stale_cases(self, name: str, a: Action) -> list[Case]:
+        """For each observed property the action's checks read (ADR-0069 §3), the first instance
+        the action would take, with that property never recorded: refused `stale`."""
+        from ..semantics.interpreter import OBSERVED_AT
+        obj = a.object_type
+        props = self.d.objects[obj].properties
+        checks = [pre.check for pre in a.preconditions]
+        read = {x.attrs[0] for c in checks for x in paths_read(parse(c)) if x.root == "target" and x.attrs}
+        out = []
+        for prop in sorted(p for p in read if props.get(p) is not None and props[p].observed is not None):
+            cid = f"stale:{name}.{prop}"
+            found = next(((st, role, inst) for st in self._states(obj) for role in self.w.actors
+                          if self._cell(obj, st, name, role)["status"] == "ok"
+                          for inst in self.w.in_state(obj, st) if self.actor_ok(name, a, role, inst)), None)
+            if found is None:
+                out.append(Case(cid, "stale", obj, None, name, "", None, gap="no-instance"))
+                continue
+            st, role, inst = found
+            seen = {k: v for k, v in (inst.data.get(OBSERVED_AT) or {}).items() if k != prop}
+            data = {**inst.data, OBSERVED_AT: seen}
+            out.append(Case(cid, "stale", obj, st, name, role, Instance(inst.obj, inst.id, data, inst.path),
+                            self.params(a), {"status": "denied", "code": "stale"}))
+        return out
 
     # -- reservations (ADR-0062 §2) ----------------------------------------------------------------
     def _with_reservations(self, cases: list[Case]) -> list[Case]:
@@ -344,8 +376,9 @@ class Planner:
         return cell_expectation(self.d, obj, state, name, role, raw_cell(self.d, obj, state, name, role))
 
     def _admit_cases(self, name: str, a: Action) -> list[Case]:
-        """Where the default params fail a precondition, one case per role with params that pass
-        them all, so the action's effects are checked (ADR-0066 §1). A string param is tried with
+        """Where the default params fail a precondition, one case per role and state with params that pass
+        them all, so the action's effects are checked (ADR-0066 §1). Params read off the target are
+        tried first (`fitparams.py`: a param compared with what the target holds). A string param is tried with
         the declaration's role names, the world's strings and the actors' ids, one param at a
         time; else one property of the target is set to such a value, where every invariant still
         holds. Finding none adds nothing."""
@@ -359,16 +392,23 @@ class Planner:
         if not a.preconditions:
             return out
         for role in self.w.actors:
-            done = False
-            for state in self._states(obj):
+            for state in self._states(obj):    # once per cell: each state's cell is taken
+                done = False
                 cell = self._cell(obj, state, name, role)
-                if done or cell["status"] != "ok":
+                if cell["status"] != "ok":
                     continue
                 for inst in self.w.in_state(obj, state):
                     if done or not self.actor_ok(name, a, role, inst) or self.rule_refusing(name, a, role, inst) \
                             or self.first_failing(a, inst.data, role) is None:
                         continue
-                    for p, spec in strings:
+                    for fit in self.fitted(a, inst, role, base):    # params read off the target
+                        if self.first_failing(a, inst.data, role, fit) is None:
+                            tag = ",".join(f"{k}={v}" for k, v in fit.items() if base.get(k) != v)
+                            out.append(Case(f"admit:{obj}.{state}.{name}.{role}@{inst.data['id']}:{tag}", "param",
+                                            obj, state, name, role, inst, fit, cell))
+                            done = True
+                            break
+                    for p, spec in ([] if done else strings):
                         hit = next((v for v in self._candidates(spec) if v != base.get(p)
                                     and self.first_failing(a, inst.data, role, {**base, p: v}) is None), None)
                         if hit is not None:

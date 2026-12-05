@@ -11,7 +11,8 @@
             "system",
             "record",
             "interview",
-            "use"
+            "use",
+            "policy"
           ]
         },
         "ref": {
@@ -179,6 +180,37 @@
                     "type": "string"
                   },
                   "description": "roles that may read it (ADR-0042); defined, M0b"
+                },
+                "observed": {
+                  "type": "object",
+                  "description": "read from outside; trusted only while fresh (ADR-0069 \u00a73)",
+                  "properties": {
+                    "by": {
+                      "type": "string"
+                    },
+                    "fresh_for": {
+                      "type": "object",
+                      "properties": {
+                        "days": {
+                          "type": "number"
+                        },
+                        "hours": {
+                          "type": "number"
+                        },
+                        "minutes": {
+                          "type": "number"
+                        }
+                      },
+                      "minProperties": 1,
+                      "maxProperties": 1,
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": [
+                    "by",
+                    "fresh_for"
+                  ],
+                  "additionalProperties": false
                 }
               },
               "required": [],
@@ -614,12 +646,26 @@
                           "confirmed",
                           "unknown"
                         ]
+                      },
+                      "when": {
+                        "type": "string",
+                        "description": "a boolean setting that turns this cell on (ADR-0069 \u00a72a)"
+                      },
+                      "unless": {
+                        "type": "string",
+                        "description": "a boolean setting that turns this cell off (ADR-0069 \u00a72a)"
                       }
                     },
                     "required": [
                       "to"
                     ],
-                    "additionalProperties": false
+                    "additionalProperties": false,
+                    "not": {
+                      "required": [
+                        "when",
+                        "unless"
+                      ]
+                    }
                   },
                   {
                     "type": "object",
@@ -1492,6 +1538,45 @@
         "required": [
           "id",
           "steps"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "settings": {
+      "type": "object",
+      "description": "knobs the domain opens to operators' policies (ADR-0069 \u00a72)",
+      "propertyNames": {
+        "type": "string",
+        "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "enum": [
+              "integer",
+              "number",
+              "boolean"
+            ]
+          },
+          "min": {
+            "type": "number"
+          },
+          "max": {
+            "type": "number"
+          },
+          "default": {
+            "type": [
+              "number",
+              "boolean"
+            ]
+          },
+          "says": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "type"
         ],
         "additionalProperties": false
       }

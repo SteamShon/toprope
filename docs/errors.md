@@ -267,6 +267,7 @@ coordinate `error:<id>` (ADR-0063 §1); `toprope gaps` lists them.
 | `builds_on: {…}` is not <domain>@<version> | write it as `ads@3`, or `{domain: ads, version: 3, from: <file>}` |
 | `distinct: false` is not supported: one person approves an action once (ADR-0066 §2) | remove `distinct`, or set it to true |
 | `enforced_by` is only valid on `scope: cross` invariants | remove `enforced_by`, or make the invariant `scope: cross` |
+| `fresh_for` takes one of `days`, `hours` or `minutes` | write e.g. `{hours: 1}` |
 | `from_each` names each role once | remove the repeated role |
 | `with` and `reply` belong to a `call` effect | add `call:`, or remove `with` and `reply` |
 | `within` is one of {days: N}, {hours: N} or {minutes: N}, more than 0 | give exactly one of them |
@@ -282,6 +283,35 @@ coordinate `error:<id>` (ADR-0063 §1); `toprope gaps` lists them.
 | an action has exactly one of `target` or `creates` | give the action `target` (it acts on an object) or `creates` (it makes one) |
 | an effect is exactly one of `set`, `create` or `call` | split the effect so each has one of `set`, `create` or `call` |
 | approvals are recorded on the object they are for, so a create action cannot have them (ADR-0066 §2) | create the object first, then give `approvals` to an action with a `target` |
+
+## `src/toprope/decl/policy.py`
+
+| Error | Fix |
+|---|---|
+| a policy cannot declare {…}: a policy only narrows the domain it builds on (ADR-0069) | add preconditions, invariants or rules here, or change the domain itself (its owner decides; record the need with `toprope-gaps`) |
+| policy {…} adds preconditions to `{…}`, which {…} does not declare | use one of {…}'s actions: {…} |
+| policy {…} is for {…}, but {…} is {…}@{…} | point `from` at {…}'s file, or change `for` to {…}@{…} after checking the policy against that version |
+| policy {…}: `{…}` already has a precondition `{…}` | give the policy's precondition another id |
+| policy {…}: a rule `{…}` is already declared below it | give the policy's rule another id |
+| policy {…}: an invariant `{…}` is already declared below it | give the policy's invariant another id |
+| policy {…}: cannot read `from: {…}` ({…}) | point `from` at the file of the layer it builds on, relative to the policy |
+| policy {…}: its `from` chain loops or is longer than {…} | point each policy's `from` at the layer below it, ending at a domain |
+
+## `src/toprope/decl/settings.py`
+
+| Error | Fix |
+|---|---|
+| `{…}` reads `settings.{…}`, which the domain does not declare | declare it under `settings:`, or use one of: {…} |
+| policy {…} asks `{…}` for {…}..{…}, outside {…}..{…} set by {…} | a policy only narrows a setting: choose inside that range, or change the layer that set it |
+| policy {…} sets `{…}` to {…}, but {…} fixed it to {…} | leave `{…}` to {…}, or change it there |
+| policy {…} sets `{…}`, which the domain does not open | use one of its settings: {…}, or ask the domain's owner to open it (`toprope-gaps`) |
+| policy {…}: setting `{…}` is true or false, not {…} | write true or false |
+| policy {…}: setting `{…}` takes a number or `{min, max}`, not {…} | write a value in {…}..{…} |
+| setting `{…}` is boolean and has a range | drop `min` and `max` |
+| setting `{…}` needs `min` <= `max` | declare the range an operator may choose from, e.g. `{type: integer, min: 0, max: 50, default: 0}` |
+| setting `{…}`: default {…} is not true or false | write `default: false` |
+| setting `{…}`: default {…} is outside {…}..{…} | give a default inside the range |
+| {…}.{…}.{…}: `when`/`unless` names `{…}`, which is not a boolean setting | name a setting declared `{type: boolean}` |
 
 ## `src/toprope/deploy/__init__.py`
 
@@ -304,6 +334,7 @@ coordinate `error:<id>` (ADR-0063 §1); `toprope gaps` lists them.
 
 | Error | Fix |
 |---|---|
+| A record needs an idempotency key. | key it by what was seen or returned, so the same fact is recorded once |
 | An idempotency key is required. | give each command a key of its own, and the same key when you send it again |
 | Late reply: {…} was {…} when the kernel was called; {…} moved it to {…} since. The reply is recorded, not applied. | take the action that calls the kernel again from {…}, if it still applies |
 | No operation named {…}. | use one the declaration's `operations` lists |
@@ -312,6 +343,7 @@ coordinate `error:<id>` (ADR-0063 §1); `toprope gaps` lists them.
 | no handoff transport or kernel services configured | give the execution a transport or kernel services before dispatching |
 | step {…} of {…}: {…} | fix the step's `from` and `for_each`, or the params |
 | step {…} of {…}: {…} | fix the step's expressions, or the params |
+| {…} is not one the host may record: its actor rule does not name `system`. | add `system` to {…}'s `actor` in the declaration, or record another action |
 | {…} is started by {…}. | ask someone with one of those roles |
 | {…} needs the param {…}. | send the operation again with a value for {…} |
 
@@ -377,6 +409,12 @@ coordinate `error:<id>` (ADR-0063 §1); `toprope gaps` lists them.
 | Error | Fix |
 |---|---|
 | Refused by a mutant. | nothing to fix here: the harness must report this seeded break |
+
+## `src/toprope/harness/run.py`
+
+| Error | Fix |
+|---|---|
+| {…} can reach {…} through declared moves, but no example leads there, so its {…} cell(s) were not tested | add an example in {…} to world.fixtures, or one from which a role can take it there |
 
 ## `src/toprope/harness/surfaces.py`
 
@@ -649,12 +687,8 @@ coordinate `error:<id>` (ADR-0063 §1); `toprope gaps` lists them.
 | Undecided. | the declaration has not decided `{…}` when the {…} is {…}: decide that cell of {…}'s transition matrix in the declaration (a person confirms it) |
 | {…} | {…} applies when the {…} is {…} for {…}: ask a person with that role to take it |
 | {…} | {…} applies when the {…} is {…}; move the {…} there first, or take an action that `allowed` (CLI) or `allowed_actions` (MCP) lists for it |
-| {…} | ask a person to take it{…} |
-| {…} | the action is allowed when `{…}` holds; change the object or the params first |
-| {…} | ask a person with {…} to take it{…} |
-| {…} | the action is allowed when {…} holds; change the object or the params first |
-| {…} | the result must keep {…} true; change the params or the object first |
 | {…} may not {…}. | ask a person with {…} to take it{…} |
+| {…}.{…} {…}, and a rule reads it | record it again with `{…}`, then retry |
 
 ## `src/toprope/shell/cli.py`
 

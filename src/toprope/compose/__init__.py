@@ -25,7 +25,7 @@ from typing import Annotated, Any
 
 from pydantic import Field, ValidationError
 
-from ..decl import Domain, Issue, check_handoffs, load_yaml, validate_domain
+from ..decl import Domain, Issue, check_handoffs, load_domain, load_yaml, validate_domain
 from ..decl.models import Ident, Strict
 from ..errors import fixed
 
@@ -81,7 +81,7 @@ def load_composition(path: str | Path, commits: Any = None) -> Composition:
         running = commits.running(name) if commits is not None else None
         try:
             domains[name] = (commits.domain(name, running.id) if running is not None
-                             else Domain.model_validate(load_yaml((p.parent / m.declaration).read_text())))
+                             else load_domain(p.parent / m.declaration))
         except (OSError, ValidationError) as e:
             raise ValueError(f"member {name}: {m.declaration}: {e}") from None
     return Composition(spec, domains, p.parent)

@@ -85,6 +85,7 @@ def _pascal(name: str) -> str:
     return "".join(p[:1].upper() + p[1:] for p in name.split("_"))
 
 
+OBSERVED_AT = "_observed"   # when each observed property was last recorded (ADR-0069 §3)
 RESERVED_ID_PREFIXES = ("handoff:", "effect:", "drift:", "reservation:")   # the outbox's resolution streams (ADR-0024, ADR-0028); drift and reservations (ADR-0062)
 UNKNOWN_ACTOR = fixed("Unknown actor.",
                       "call with credentials the identity file lists (`whoami` shows who you are)")
@@ -311,9 +312,13 @@ class Interpreter:
                 return evaluate(self._expr(src), self._env(view, cmd.actor, cmd.params, principal=principal)) is True
             except EvalError:
                 return False
+        stale = self._stale(obj, current, self._reads(action, covering(d, cmd.action, frm)), at)  # ADR-0069 §3
+        if stale is not None:
+            return deny("stale", stale)
         for rid, rule in covering(d, cmd.action, frm):
             if not meets(rule, cmd.actor.kind, cmd.actor.roles, principal.roles if principal else None, rule_check):
-                return deny(rid, refusals.rule_unmet(rule.reason, rule.requires, cmd.actor.kind, self.person_route))
+                return deny(rid, refusals.rule_unmet(rule.reason, rule.requires, cmd.actor.kind, self.person_route,
+                                                     _layer_of(rule, rid)))
 
         for pre in action.preconditions:                                                    # step 6
             try:
@@ -322,7 +327,7 @@ class Interpreter:
                 return deny(pre.id, fixed(f"{pre.reason} (could not evaluate: {e})",
                                           "give the params the check reads, or fix the check in the declaration"))
             if not passed:
-                return deny(pre.id, refusals.precondition(pre.reason, pre.check, d))
+                return deny(pre.id, refusals.precondition(pre.reason, pre.check, d, _layer_of(pre, pre.id)))
 
         new = copy.deepcopy(current)                                                        # step 9
         changes: dict[str, Any] = {}
@@ -360,10 +365,14 @@ class Interpreter:
                     value = value.isoformat()
                 new[attr] = changes[attr] = value
 
+        seen = self._observing(cmd.action, obj, action, current, at)                        # ADR-0069 §3
+        if seen is not None:
+            new[OBSERVED_AT] = changes[OBSERVED_AT] = seen
         for inv in self.violated_invariants(obj, new, lookup, cmd.actor, cmd.params):        # step 10
             ev = Event("InvariantGuardTriggered", stream, obj, kind="attempt",
                        payload={"action": cmd.action, "invariant": inv.id, "reason": inv.reason}, **meta)
-            return Decision(Outcome("rejected", "invariant-guard", refusals.invariant(inv.reason, inv.check, d), state),
+            return Decision(Outcome("rejected", "invariant-guard", refusals.invariant(inv.reason, inv.check, d,
+                                                                                _layer_of(inv, inv.id)), state),
                             (), (ev,))
 
         approved_by: list[dict[str, Any]] = []
@@ -556,6 +565,45 @@ class Interpreter:
                                  f"give the id of a {spec.ref}, as text")
         return None
 
+    def _reads(self, action: Any, rules: Any) -> list[str]:
+        """The checks of an action's preconditions and of the `check` rules that cover it."""
+        out = [pre.check for pre in action.preconditions]
+        out += [r.requires.check for _, r in rules if getattr(r.requires, "check", None) is not None]
+        return out
+
+    def _stale(self, obj: str, current: dict[str, Any], checks: list[str], at: datetime) -> str | None:
+        """The refusal when a check reads an observed property recorded too long ago, or never
+        (ADR-0069 §3), else None."""
+        props = self.d.objects[obj].properties
+        observed = {k: p.observed for k, p in props.items() if p.observed is not None}
+        if not observed:
+            return None
+        read: set[str] = set()
+        for c in checks:
+            try:
+                read |= {x.attrs[0] for x in paths_read(self._expr(c)) if x.root == "target" and x.attrs}
+            except Exception:                                   # an unparsable check is refused by its own step
+                continue
+        stamps = current.get(OBSERVED_AT) or {}
+        for name in sorted(read & set(observed)):
+            o = observed[name]
+            ts = stamps.get(name)
+            if ts is None:
+                return refusals.stale(obj, name, o.by, None)
+            age = (at - datetime.fromisoformat(ts)).total_seconds()
+            if age > o.fresh_for.seconds():
+                return refusals.stale(obj, name, o.by, age)
+        return None
+
+    def _observing(self, name: str, obj: str, action: Any, current: dict[str, Any], at: datetime) -> dict[str, str] | None:
+        """When this action is the one that records observed properties, their new read times."""
+        props = self.d.objects[obj].properties
+        sets = {k.split(".", 1)[1] for e in action.effects for k in (e.set or {}) if k.startswith("target.")}
+        mine = [k for k, p in props.items() if p.observed is not None and p.observed.by == name and k in sets]
+        if not mine:
+            return None
+        return {**(current.get(OBSERVED_AT) or {}), **{k: at.isoformat() for k in mine}}
+
     def allowed_actions(self, obj_type: str, state: dict[str, Any], actor: Actor, lookup: Lookup,
                         on_behalf_of: Actor | None = None, grant: Grant | None = None) -> list[str]:
         """Actions this actor could take now: steps 4-6, where preconditions that read
@@ -610,9 +658,15 @@ class Interpreter:
                                        rule_check)), None)
             if unmet is not None:
                 rid, r = unmet
-                out[name] = (rid, refusals.rule_unmet(r.reason, r.requires, actor.kind, self.person_route))
+                out[name] = (rid, refusals.rule_unmet(r.reason, r.requires, actor.kind, self.person_route,
+                                                      _layer_of(r, rid)))
                 continue
             out[name] = None
+            stale = self._stale(obj_type, state, self._reads(a, covering(self.d, name, frm if tr else None)),
+                                self.clock())
+            if stale is not None:
+                out[name] = ("stale", stale)
+                continue
             for pre in a.preconditions:
                 if any(p.root == "params" for p in paths_read(self._expr(pre.check))):
                     continue
@@ -621,6 +675,12 @@ class Interpreter:
                 except EvalError:
                     passed = False
                 if not passed:
-                    out[name] = (pre.id, refusals.precondition(pre.reason, pre.check, self.d))
+                    out[name] = (pre.id, refusals.precondition(pre.reason, pre.check, self.d, _layer_of(pre, pre.id)))
                     break
         return out
+
+
+def _layer_of(el: Any, rid: str) -> tuple[str, str] | None:
+    """(policy, id) for an element a policy added (ADR-0069), else None."""
+    src = getattr(el, "source", None)
+    return (src.ref, rid) if src is not None and src.kind == "policy" and src.ref else None

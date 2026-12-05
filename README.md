@@ -261,6 +261,7 @@ between people get faster ([`docs/charter.md`](docs/charter.md#3-the-claim-chain
 | ③ works as built | H-Factory | M2 (dogfood use) | untested |
 | ④ shared language | H-Shared | M3 | untested |
 | ⑤ evolves | H-Evolve | M4 | untested |
+| ⑤ evolves | H-Layer (ADR-0069) | a domain shared by operators who are not its builder; the paid-media PoC rerun is a pilot only | untested |
 | ⑥ org productivity | H-Handoff (partial) | M1 (self handoff, partial), M5 | untested |
 
 Status values: `untested` · `supported` · `weakened` · `refuted`. The `Status` column

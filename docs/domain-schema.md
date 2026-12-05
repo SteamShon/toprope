@@ -289,6 +289,10 @@ scenarios:
          expect: {denied_by: has-guardrails}}
 ```
 
+A step's actor may be `{role: system}`: what the host does itself, such as recording a platform's
+current value or an outside call's result (`Execution.record`). It needs an action whose actor rule
+names `system`.
+
 `do` steps run as action calls at the Execution and MCP levels, and as form submissions at
 the UI level. `read` steps check what a declared view shows in that state, for that actor.
 
@@ -327,6 +331,117 @@ builds_on: {domain: ads, version: 3, from: ../atlas/ads.domain.yaml}   # or just
 property, a state, an action on it, an invariant over it) is an `extends-domain` gap signal: it may
 belong in the domain. What it declares on its own objects is local and raises nothing. It never
 changes behavior: the declaration runs as written, with or without `builds_on`.
+
+## An operator's policy on a domain (ADR-0069)
+
+A policy file holds one operator's own rules on a shared domain, so the domain file stays the same
+for every operator. It names the layer it builds on, and adds only what narrows:
+
+```yaml
+policy: northwind-agency
+version: 1
+for: ad-ops@2                  # the layer below: a domain (`domain@version`) or a policy (`policy@version`)
+from: ad-ops.domain.yaml       # that layer's file, relative to this one
+preconditions:                 # added after the action's own
+  propose_budget_change:
+    - id: let-it-settle
+      check: params.daily_budget <= target.daily_budget or target.days_since_change >= 7
+      reason: A raise waits a full weekly cycle after the last change.
+invariants: []                 # the operator's own, on the domain's objects
+rules: {}                      # outcome rules (ADR-0048): who must approve what
+```
+
+- Pass the policy file wherever a declaration goes (`--domain`, a composition member). Loading
+  follows `for` down to the domain and gives one declaration; every surface (gate, MCP, shell,
+  harness, TLC) sees the combination.
+- A policy may not declare objects, properties, actions, transitions, roles, or any other part of
+  the domain, and may not reuse an id the layers below declare. Narrowing only removes moves, so
+  every invariant the domain's checks proved still holds under any policy. Whether flows still end
+  is checked on the combination.
+- Policies stack: a client's policy can build on an agency's, by the same rules.
+- A refusal from a policy's element names it: `... [policy:northwind-agency/let-it-settle]`, and
+  its fix says the policy's owner can change it.
+
+### Settings: what a domain lets an operator choose (ADR-0069 §2, §2a)
+
+A domain opens a knob with a range and a default; its expressions read `settings.<name>`. A matrix
+cell may name a boolean setting with `when` (the cell is on when it is true) or `unless`; when the
+cell is off it refuses, so a stage the domain declares is optional per operator:
+
+```yaml
+settings:
+  window_days:  {type: integer, min: 1, max: 30, default: 7, says: Days after purchase a refund is allowed.}
+  review_first: {type: boolean, default: false, says: A second person reviews each refund.}
+objects:
+  Order:
+    description: A paid order.
+    properties:
+      status: {enum: [paid, in_review, refunded]}
+      days_since_purchase: {type: integer}
+actions:
+  refund_order:
+    description: Refund a paid order.
+    actor: [support]
+    target: Order
+    preconditions:
+      - {id: within-window, check: target.days_since_purchase <= settings.window_days, reason: Too late.}
+    event: OrderRefunded
+  send_to_review:
+    description: Send a refund to review.
+    actor: [support]
+    target: Order
+    event: SentToReview
+transitions:
+  Order:
+    field: status
+    matrix:
+      paid:      {refund_order: {to: refunded, unless: review_first}, send_to_review: {to: in_review, when: review_first}}
+      in_review: {refund_order: refunded, send_to_review: {deny: Already in review.}}
+      refunded:  {refund_order: {deny: Already refunded.}, send_to_review: {deny: Already refunded.}}
+```
+
+A policy sets a value, or narrows the range, and never widens it; a policy on a policy narrows
+again, and ranges that do not meet fail to load, naming both layers:
+
+```yaml
+policy: careful-shop
+for: refunds@1
+from: refunds.domain.yaml
+settings:
+  window_days: {min: 1, max: 10}     # or a value: `window_days: 3`
+  review_first: true
+```
+
+- Loading puts each setting's value into the expressions and resolves the `when`/`unless` cells, so
+  every surface runs the result unchanged. The declaration's `settings` then shows each value, the
+  range still open, and who set it.
+- The harness also runs the declaration at the bounds of every range still open (each setting's
+  `min` and `max`, both values of a boolean; at most 16 combinations). A finding there begins
+  `[settings name=value, ...]`. On a domain alone that means every value an operator may choose;
+  under a policy that fixes a value, only that value.
+
+### Observed facts: values read from outside, trusted while fresh (ADR-0069 §3)
+
+A property the host reads from another system (pacing, days since a change) says which action
+records it and how long the value may be trusted:
+
+```yaml
+objects:
+  Campaign:
+    description: A campaign whose pacing the host reads from the platform.
+    properties:
+      pacing_pct: {type: integer, observed: {by: read_pacing, fresh_for: {hours: 1}}}
+```
+
+- `by` is an action on the same object whose effects set the property; the host takes it with
+  `Execution.record` (a `system` action) when it reads the value. The gate stamps when it was read.
+- A precondition or a `check` rule that reads the property when its value is older than `fresh_for`,
+  or was never recorded, refuses with code `stale` and the fix "record it again with `<by>`".
+- Which query or API call gives the value stays the host's. The declaration says that it is read,
+  by what, and for how long it holds.
+- The harness starts every example as read just now, and adds one `stale:<action>.<property>` case
+  per observed property an action's preconditions read, with that property never recorded.
+  It does not yet move a virtual clock past `fresh_for`; TLC does not model freshness.
 
 ## Handoffs
 

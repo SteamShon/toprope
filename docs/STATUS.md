@@ -134,6 +134,24 @@ developer's machine and on a shared company host.
   a section's component, aliases and the interface range are reported as not used yet. The
   wheel ships the representation schema. Docs: [`shell.md`](shell.md).
 
+## Gaps from the paid-media PoC (umbrella `umbrella/poc-gaps`, link: ② ③)
+
+A PoC put a Toprope gate in front of an open-source paid-media agent's write path, outside this
+repository and with no company content. These are the gaps it showed in Toprope itself. Each is
+tested here on this repository's examples.
+
+| # | Gap | Status | PRs |
+|---|---|---|---|
+| 1 | Observed facts (pacing, days since a change) come from host code; a declaration cannot say which read gives them, or as of when — a property says `observed: {by, fresh_for}`; a rule that reads it old or never recorded refuses `stale` | ✅ | #340, #346 |
+| 2 | A host records what it read or what an outside call returned only through the private `_as_system` — now `Execution.record` | ✅ | #336 |
+| 3 | The small world explores one grown instance per state; coverage fell to 88 of 176 cells and the harness still passed — a grown instance that opens a new action is explored; a reachable state never reached is an `untested` warning in the headline | ✅ | #339 |
+| 4 | The world grows with default params (`1`), so paths past a threshold need hand-written fixtures — it also grows with params read off the target | ✅ | #341 |
+| 5 | No check that someone can end a stuck-able flow; `stuck` counts self-loops as exits — self-loops are no way out, and a state that needs several roles none of which can end it is a `waits-on` warning | ✅ | #342 |
+| 6 | Declaration issues name no fix; a YAML-unquoted enum value reads `unknown root 'budget'` — every issue code now has its fix, and that case says YAML dropped the quotes | ✅ | #338 |
+| 7 | A scenario step cannot be taken by `system` (observing, recording a result) — now `actor: {role: system}` | ✅ | #337 |
+| 8 | No param that meets `params.x == target.x`, so a cell behind such a precondition is never taken — every equality is met at once | ✅ | #341 |
+| 9 | One shared domain with each operator's own policies on top: a domain never extends another (ADR-0026), and `builds_on` only compares — a policy file (`for`, `from`) adds preconditions, invariants and rules only, stacks, and its refusals name it; a domain opens settings with a range and optional stages (`when`/`unless`), a policy sets or narrows them, and the harness runs every open bound | ✅ | #340, #344, #345 |
+
 ## M0b, M2 to M5
 
 Not started. Plans: [`roadmap.md`](roadmap.md).
@@ -177,7 +195,8 @@ Not started. Plans: [`roadmap.md`](roadmap.md).
      the model is not cut to one invariant's cone of influence (done by hand, outside the
      repository, on 2026-12-02: each slice finished in seconds);
    - the small world grows with one person per role, so a state behind `count: 2` approvals is
-     reported unreachable from the examples (the recall's `closed`);
+     reported unreachable from the examples (the recall's `closed`), now an `untested` warning
+     that names its 6 cells;
    - identities from outside (a GitHub user to an actor).
    - an object nobody can move (a state not final, where every person's action is refused) is now
      a harness warning (`stuck`), judged on the small world only; TLC does not check it.
@@ -223,6 +242,8 @@ is still true (ADR-0066 touched none of them), so all are kept; `v0.3.1` touched
 
 ## Open questions
 
+- ADR-0069 (accepted, #340): which way carries most differences in flow shape, a domain's
+  optional stages or a company's assembly? Decided later from the cases the PoC rerun classifies.
 - ADR-0070 (accepted): does the cost of knowing the current state (a question that takes a week
   of meetings to answer) become a claim with its own verdict? Waits for about ten recorded cases,
   kept outside this repository; the README leads with the restated problem only after that.

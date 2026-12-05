@@ -29,14 +29,14 @@ from .world import Instance, SmallWorld, grow_world
 DEFAULT_LEVELS = ("model", "execution", "mcp")
 # Kept apart from findings (ADR-0035): an invariant that is not inductive, a cell no generated
 # object could test.
-WARNING_KINDS = {"inductive", "no-sample", "stuck"}
+WARNING_KINDS = {"inductive", "no-sample", "stuck", "untested", "waits-on"}
 NOW = datetime(2026, 1, 1, tzinfo=timezone.utc)
 RANK = {"verified": 0, "uncovered": 1, "failed": 2}
 
 
 @dataclass
 class Finding:
-    kind: str        # expectation | invariant | parity | replay | race | exploration | flow; warnings: inductive, no-sample, stuck
+    kind: str        # expectation | invariant | parity | replay | race | exploration | flow; warnings: inductive, no-sample, stuck, untested, waits-on
     level: str
     case: str
     detail: dict[str, Any] = field(default_factory=dict)
@@ -65,7 +65,12 @@ class Report:
 
     def summary(self) -> str:
         c = self.coverage["cells"]
-        lines = [f"harness: {'PASS' if self.ok else 'FAIL'} ({', '.join(self.levels)})",
+        untested = sum(w.detail.get("cells", 0) for w in self.warnings if w.kind == "untested")
+        head = f"harness: {'PASS' if self.ok else 'FAIL'} ({', '.join(self.levels)})"
+        if untested:
+            head += (f", but {untested} of {c['decided']} decided cells untested: "
+                     f"{', '.join(self.coverage.get('untested') or [])} reachable, never reached")
+        lines = [head,
                  f"cells: {c['decided']} decided, covered " +
                  ", ".join(f"{lv} {n}" for lv, n in c["covered"].items()) +
                  f"; {len(c['undecided'])} undecided; {len(c['gaps'])} without an instance",
@@ -74,7 +79,8 @@ class Report:
                  f" of {self.coverage['flows']['total']}",
                  f"race tests: {self.coverage['races']}",
                  f"unreachable states (from the examples): {self.coverage['unreachable'] or 'none'}",
-                 f"stuck states (from the examples): {', '.join(self.coverage.get('stuck') or []) or 'none'}"]
+                 f"stuck states (from the examples): {', '.join(self.coverage.get('stuck') or []) or 'none'}",
+                 f"waits on several roles, none can end it: {', '.join(self.coverage.get('waits_on') or []) or 'none'}"]
         mech = self.coverage.get("mechanical")
         if mech:
             lines.append(f"mechanical (ADR-0035): {mech['cells']} cells on {mech['samples']} generated objects; "
@@ -382,6 +388,24 @@ class Harness:
                           for s in dead]
         coverage = self._coverage(cases, results, flows, n_races)
         coverage["stuck"] = [f"{s['object']}.{s['state']}" for s in dead]
+        from .stuck import waits_in_words, waits_on
+        def fresh() -> ReferenceModel:
+            m = ReferenceModel(self.d, clock=self.clock, seed_world=False)
+            for obj, data in self.world.fixtures:
+                m.seed(obj, copy.deepcopy(data))
+            return m
+        for w in waits_on(self.d, self.world, fresh):
+            at = f"{w['object']}.{w['state']}"
+            if w["kind"] == "stuck" and at in coverage["stuck"]:
+                continue
+            self.warnings.append(Finding(w["kind"], "model", f"{w['kind']}:{at}", {**w, "reason": waits_in_words(w)}))
+            if w["kind"] == "stuck":
+                coverage["stuck"].append(at)
+        coverage["waits_on"] = [f"{w.detail['object']}.{w.detail['state']}: {' + '.join(w.detail['roles'])}"
+                                for w in self.warnings if w.kind == "waits-on"]
+        untested = self._untested(coverage, cases)
+        self.warnings += [Finding("untested", "model", f"untested:{st}", u) for st, u in untested.items()]
+        coverage["untested"] = sorted(untested)
         coverage["mechanical"] = mech.coverage() if mech else None
         from .story import case_stories, flow_story, inductive_story
         stories = [flow_story(self.d, minimal)] if minimal else []
@@ -413,6 +437,24 @@ class Harness:
             if prev is None or RANK[v] > RANK[prev]:
                 out[e] = v
         return dict(sorted(out.items()))
+
+    def _untested(self, coverage: dict[str, Any], cases) -> dict[str, dict[str, Any]]:
+        """States the declared moves reach from creation, where the small world has no instance:
+        every decided cell there went untested. A pass says nothing about them."""
+        from ..errors import fixed
+        never = self.unreachable_from_creation()
+        out: dict[str, dict[str, Any]] = {}
+        for obj, states in (coverage["unreachable"] or {}).items():
+            for st in states:
+                if st in (never.get(obj) or []):
+                    continue
+                cells = [c for c in cases if c.kind == "cell" and c.obj == obj and c.state == st and c.gap
+                         and raw_cell(self.d, c.obj, c.state, c.action, c.role) != "undecided"]
+                out[f"{obj}.{st}"] = {"object": obj, "state": st, "cells": len(cells), "reason": fixed(
+                    f"{obj} can reach {st} through declared moves, but no example leads there, so its "
+                    f"{len(cells)} cell(s) were not tested",
+                    f"add an example in {st} to world.fixtures, or one from which a role can take it there")}
+        return out
 
     def _coverage(self, cases, results, flows, n_races) -> dict[str, Any]:
         cells = [c for c in cases if c.kind == "cell"]
@@ -447,7 +489,27 @@ def run_harness(d: Domain, **kw: Any) -> Report:
     run_kw = {k: kw.pop(k) for k in ("explore_examples", "explore_depth", "races", "mechanical") if k in kw}
     if "attached" in kw and not kw["attached"]:
         kw.pop("attached")
-    return Harness(d, **kw).run(**run_kw)
+    report = Harness(d, **kw).run(**run_kw)
+    return _at_corners(d, report, kw, run_kw)
+
+
+def _at_corners(d: Domain, report: Report, kw: dict[str, Any], run_kw: dict[str, Any]) -> Report:
+    """Run again with each setting still open at its bounds (ADR-0069 §2), so what the checks prove
+    holds for every value an operator may set. A finding there names the values it needs."""
+    from ..decl.models import with_settings
+    from ..decl.settings import corners
+    if not d.settings or d._unresolved is None:
+        return report
+    checked = []
+    for assign in corners(d.settings):
+        at = ", ".join(f"{k}={v}" for k, v in sorted(assign.items()))
+        r = Harness(with_settings(d, assign), **kw).run(**run_kw)
+        checked.append(at)
+        for f in r.findings:
+            report.findings.append(Finding(f.kind, f.level, f"[settings {at}] {f.case}",
+                                           {**f.detail, "settings": assign}))
+    report.coverage["settings"] = {"running": {k: s.value for k, s in d.settings.items()}, "corners": checked}
+    return report
 
 
 __all__ = ["Finding", "Harness", "Instance", "Report", "run_harness"]
