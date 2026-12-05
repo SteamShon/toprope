@@ -160,7 +160,7 @@ gaps it showed in Toprope. Each is tested here on this repository's examples.
 
 | # | Gap | Status | PRs |
 |---|---|---|---|
-| 1 | A refusal's fix shows a setting as its value (`true == false or …`) instead of `settings.<name>` | ⬜ | |
+| 1 | A refusal's fix shows a setting as its value (`true == false or …`) instead of `settings.<name>` — it quotes the rule as written and says each setting's value here | ✅ | #350 |
 | 2 | A policy's or a setting's error comes wrapped in pydantic's "1 validation error for …" | ⬜ | |
 | 3 | A cell its preconditions allow but an invariant always refuses passes the harness; the declaration contradicts itself | ⬜ | |
 | 4 | A freshness (`fresh_for`) can change without any check noticing: no case near its bound | ⬜ | |
