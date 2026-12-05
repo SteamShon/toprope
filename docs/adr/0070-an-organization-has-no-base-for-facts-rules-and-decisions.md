@@ -1,10 +1,10 @@
 # ADR-0070: An organization has no base for its facts, rules and decisions
 
 - Link: P0 premise and the problem statement (`docs/problem.md`); it touches ④ shared language
-  and ⑥ org productivity · Status: **proposed**, 2026-12-05. Drafted by the assistant at the
+  and ⑥ org productivity · Status: **accepted**, 2026-12-05 (the researcher: "다 추천대로 진행해주고 머지도 해도 돼"). Drafted by the assistant at the
   researcher's request: "이거 사실 큰 문제여서 탑루프의 문제정의 자체가 바뀐다 하더라도 이 개념들을
   먼저 클리어하게 셋업하고 가는 게 좋을 것 같아." The decisions marked **(decide)** are the
-  researcher's.
+  researcher's; how each was decided is under it.
 - Builds on: `docs/problem.md` ("decisions live in people's heads"), ADR-0063 (gap signals),
   ADR-0069 (policies on a shared domain). Changes no link or hypothesis by itself (§5).
 
@@ -79,8 +79,12 @@ No link or hypothesis changes in this ADR.
   fall". Today it is not tested anywhere. The researcher is collecting cases (question, who had
   to be gathered, time from question to decision, where the result was left); the decision waits
   for about ten of them.
+  - *Decided*: wait for about ten cases, as drafted; the question stays open in `docs/STATUS.md`.
 - **(decide)** Whether `docs/problem.md` and the README lead with the restated problem (§1)
   instead of "decisions live in people's heads".
+  - *Decided*: not yet. `docs/problem.md` points to the restatement, and the README keeps its
+    current lead until the claim decision above, so the front page does not promise what is not
+    tested.
 
 ## Consequences
 - ADR-0069 (policies) is unaffected and goes ahead.
