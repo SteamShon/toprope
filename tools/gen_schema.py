@@ -18,7 +18,7 @@ def obj(props, required=(), extra=False, **kw):
             "additionalProperties": extra, **kw}
 
 
-source = obj({"kind": {"enum": ["system", "record", "interview", "use"]},
+source = obj({"kind": {"enum": ["system", "record", "interview", "use", "policy"]},
               "ref": {"type": "string"}, "quote": {"type": "string"}}, ["kind"])
 prov = {"source": {"$ref": "#/$defs/source"},
         "status": {"enum": ["proposed", "confirmed", "unknown"]}}

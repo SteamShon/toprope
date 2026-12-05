@@ -42,7 +42,7 @@ class Status(str, Enum):
 
 
 class Source(Strict):
-    kind: Literal["system", "record", "interview", "use"]
+    kind: Literal["system", "record", "interview", "use", "policy"]   # policy: added by a policy (ADR-0069)
     ref: str | None = None
     quote: str | None = None
 

@@ -150,7 +150,7 @@ tested here on this repository's examples.
 | 6 | Declaration issues name no fix; a YAML-unquoted enum value reads `unknown root 'budget'` — every issue code now has its fix, and that case says YAML dropped the quotes | ✅ | #338 |
 | 7 | A scenario step cannot be taken by `system` (observing, recording a result) — now `actor: {role: system}` | ✅ | #337 |
 | 8 | No param that meets `params.x == target.x`, so a cell behind such a precondition is never taken — every equality is met at once | ✅ | #341 |
-| 9 | One shared domain with each operator's own policies on top: a domain never extends another (ADR-0026), and `builds_on` only compares | 🟡 ADR-0069 accepted; build next | #340 |
+| 9 | One shared domain with each operator's own policies on top: a domain never extends another (ADR-0026), and `builds_on` only compares — a policy file (`for`, `from`) adds preconditions, invariants and rules only, stacks, and its refusals name it; settings next | 🟡 ADR-0069 accepted; policy layer built | #340, #344 |
 
 ## M0b, M2 to M5
 
