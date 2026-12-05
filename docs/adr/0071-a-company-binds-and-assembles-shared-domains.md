@@ -1,6 +1,6 @@
 # ADR-0071: A company binds and assembles shared domains
 
-- Link: ④ shared language, ⑤ evolves · Status: **proposed**, 2026-12-05. Drafted by the
+- Link: ④ shared language, ⑤ evolves · Status: **accepted**, 2026-12-05 (the researcher: "다 추천대로 진행해주고 머지도 해도 돼"). Drafted by the
   assistant at the researcher's request, after ADR-0070 ("둘 다 동의해, 그 순서대로 진행해줘").
   The decisions marked **(decide)** are the researcher's.
 - Builds on: ADR-0026 (composition through published interfaces), ADR-0063 (`builds_on`,
@@ -25,7 +25,7 @@ a workflow or product). Policy is built. Today the other two are scattered or mi
 - A unit the shared domain lacks is added through `builds_on` (ADR-0063), which already raises an
   `extends-domain` gap signal. That path stays.
 
-## Decision (proposed)
+## Decision
 
 ### 1. Binding is its own layer, separate from policy
 A binding file names the layer it fills (`for: <name>@<major>`, `from: <file>`, as a policy does)
@@ -50,7 +50,7 @@ runs_on:                       # down: which running parts carry a logical unit
 - **(decide)** A binding is separate from a policy. *Recommended*: separate. A policy is "what
   is allowed here" and is owned by whoever owns the rules; a binding is "who and where" and changes
   with reorganizations and migrations, which should not count as a rule change. Keeping them apart
-  also keeps a binding unable to loosen anything.
+  also keeps a binding unable to loosen anything. *Decided*: separate, as recommended.
 
 ### 2. Binding down is many-to-many, and each mapping is a decision
 `runs_on` maps a logical unit to any number of running parts, and a running part may appear under
@@ -60,7 +60,8 @@ the facts it was made from.
 
 - **(decide)** Which units may be bound down. *Recommended*: actions and objects first; a whole
   domain later, if cases ask for it. The cases name logical units at the level of a job to be
-  done, which in a declaration is an action or an object's lifecycle.
+  done, which in a declaration is an action or an object's lifecycle. *Decided*: actions and
+  objects, as recommended.
 
 ### 3. Assembly pins the shared domains it was checked against
 A company's composition says which major of each shared domain it was checked against:
@@ -82,7 +83,7 @@ the old major and fails to load until its owner moves it, naming each layer to c
 change (a new optional stage off by default, a new setting with a default, a new action) loads
 under the old pin and is re-checked by the harness. **(decide)** What counts as minor.
 *Recommended*: a change after which every scenario and invariant check of the layers above still
-passes unchanged; anything else is a major.
+passes unchanged; anything else is a major. *Decided*: as recommended.
 
 ## Consequences
 - Implementation, in order: the binding file and its loader (§1), `runs_on` (§2), the pinned
