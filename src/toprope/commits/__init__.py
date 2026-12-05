@@ -33,6 +33,7 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 import tempfile
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
@@ -132,6 +133,62 @@ def _merge3(base: Any, ours: Any, theirs: Any, path: str, out: list[Conflict]) -
     out.append(Conflict(path, None if base is _MISSING else base, None if ours is _MISSING else ours,
                         None if theirs is _MISSING else theirs))
     return ours
+
+
+# A decision record (ADR-0072 §1): what it may have changed, how it may cite, when it was recorded.
+DECISIONS = "decisions.jsonl"
+CHANGE_KINDS = ("commit", "binding", "fact")
+RECORDED = ("when-made", "after")
+DECISION_DOC = "docs/decisions.md"
+
+
+def _decision(question: str, facts: list[dict[str, Any]], changes: list[dict[str, Any]], decided_by: str,
+              evidence: list[dict[str, Any]], recorded: str, by_kind: str) -> dict[str, Any]:
+    """The record's fields, checked; each refusal names its fix."""
+    if not (question or "").strip():
+        raise CommitError(fixed("a decision needs its question, in the asker's words",
+                                f"give `question` as it was asked ({DECISION_DOC})"))
+    if not (decided_by or "").strip():
+        raise CommitError(fixed("a decision needs the person who decided", "give `decided_by`, a person's id"))
+    if by_kind not in ("person", "agent"):
+        raise CommitError(fixed(f"a decision is recorded by a person or an agent, not {by_kind!r}",
+                                "record it as the person who decided, or as an agent drafting it for them"))
+    if recorded not in RECORDED:
+        raise CommitError(fixed(f"`recorded` is {recorded!r}", f"use one of {', '.join(RECORDED)}"))
+    fs = []
+    for f in facts:
+        missing = [k for k in ("coordinate", "source", "as_of") if not str(f.get(k) or "").strip()]
+        if missing:
+            raise CommitError(fixed(f"a fact the decision used lacks {', '.join(missing)}",
+                                    "give each fact its coordinate, its source and as of when it was read; the record "
+                                    "links to the fact and does not copy it"))
+        try:
+            datetime.fromisoformat(str(f["as_of"]))
+        except ValueError:
+            raise CommitError(fixed(f"`as_of` {f['as_of']!r} is not a time", "give an ISO time, e.g. 2026-12-05T09:00:00+00:00")) from None
+        fs.append({"coordinate": str(f["coordinate"]), "source": str(f["source"]), "as_of": str(f["as_of"])})
+    if not changes:
+        raise CommitError(fixed("a decision changed nothing", f"name what it changed: one of {', '.join(CHANGE_KINDS)}, by id"))
+    cs = []
+    for c in changes:
+        if c.get("kind") not in CHANGE_KINDS or not str(c.get("ref") or "").strip():
+            raise CommitError(fixed(f"a change is {c!r}", f"give `kind` ({', '.join(CHANGE_KINDS)}) and `ref`, its id"))
+        cs.append({"kind": c["kind"], "ref": str(c["ref"])})
+    ev = []
+    for e in evidence:
+        if e.get("kind") not in (*EVIDENCE, "discussion") or not str(e.get("ref") or "").strip():
+            raise CommitError(fixed(f"evidence {e!r} is not a pointer of a known kind",
+                                    f"use one of {', '.join((*EVIDENCE, 'discussion'))}, with a ref that resolves"))
+        if e["kind"] == "discussion" and not re.match(r"https?://\S+$", str(e["ref"]).strip()):
+            raise CommitError(fixed(f"discussion evidence {e['ref']!r} is not a link",
+                                    "give the thread's or the pull request's URL, e.g. https://github.com/o/r/pull/1"))
+        ev.append({"kind": e["kind"], "ref": str(e["ref"]).strip()})
+    if recorded == "after" and not any(e["kind"] == "discussion" for e in ev):
+        raise CommitError(fixed("a decision captured after the fact names no discussion it was left in",
+                                "add `{kind: discussion, ref: <the thread's or the pull request's URL>}` to "
+                                f"`evidence` ({DECISION_DOC})"))
+    return {"question": question.strip(), "facts": fs, "decided_by": decided_by.strip(), "changes": cs,
+            "evidence": ev, "recorded": recorded}
 
 
 @dataclass(frozen=True)
@@ -655,6 +712,54 @@ class CommitStore:
     def evidence(self, domain: str, commit_id: str | None = None) -> list[dict[str, Any]]:
         rows = self._lines(self._dir(domain) / "evidence.jsonl")
         return [r for r in rows if commit_id is None or r["commit"] == commit_id]
+
+    # -- decisions (ADR-0072 §1) --------------------------------------------------------------------
+    def decide(self, domain: str, *, question: str, facts: list[dict[str, Any]], changes: list[dict[str, Any]],
+               decided_by: str, by: str, by_kind: str, evidence: list[dict[str, Any]] | None = None,
+               recorded: str = "when-made") -> dict[str, Any]:
+        """Record a decision on a rule, a binding or a fact: what was asked, the facts it used and as
+        of when, who decided, what it changed. A person's record is confirmed; anyone else's is
+        `proposed` until a person confirms it (`confirm_decision`). Never rewritten: a confirmation
+        is a line of its own."""
+        rec = _decision(question, facts, changes, decided_by, evidence or [], recorded, by_kind)
+        with self._lock(domain) as dirp:
+            for ch in rec["changes"]:
+                if ch["kind"] == "commit":
+                    self.get(domain, ch["ref"])
+            n = sum(1 for r in self._lines(dirp / DECISIONS) if r.get("type") == "decision") + 1
+            entry = {"type": "decision", "id": f"d{n}", **rec, "by": by, "by_kind": by_kind,
+                     "status": "confirmed" if by_kind == "person" else "proposed", "at": _now()}
+            self._append(dirp / DECISIONS, entry)
+            return entry
+
+    def confirm_decision(self, domain: str, decision_id: str, by: str, by_kind: str) -> dict[str, Any]:
+        """A person confirms a proposed decision (ADR-0072 §1, the rule every agent write follows)."""
+        if by_kind != "person":
+            raise CommitError(fixed(f"only a person confirms a decision; {by} is {by_kind!r}",
+                                    "ask a person to confirm it"))
+        with self._lock(domain) as dirp:
+            have = {r["id"]: r for r in self.decisions(domain)}
+            if decision_id not in have:
+                raise CommitError(fixed(f"no decision {decision_id} in {domain}",
+                                        f"use one of {', '.join(have) or '(none recorded)'}"))
+            if have[decision_id]["status"] == "confirmed":
+                return have[decision_id]
+            self._append(dirp / DECISIONS, {"type": "confirm", "id": decision_id, "by": by, "at": _now()})
+        return self.decisions(domain)[[r["id"] for r in self.decisions(domain)].index(decision_id)]
+
+    def decisions(self, domain: str, commit_id: str | None = None) -> list[dict[str, Any]]:
+        """Every decision recorded for `domain`, oldest first, with its confirmation folded in;
+        with `commit_id`, those that changed that commit."""
+        out: dict[str, dict[str, Any]] = {}
+        for r in self._lines(self._dir(domain) / DECISIONS):
+            if r.get("type") == "decision":
+                out[r["id"]] = {k: v for k, v in r.items() if k != "type"}
+            elif r.get("type") == "confirm" and r["id"] in out:
+                out[r["id"]].update(status="confirmed", confirmed_by=r["by"], confirmed_at=r["at"])
+        rows = list(out.values())
+        if commit_id is not None:
+            rows = [r for r in rows if any(c["kind"] == "commit" and c["ref"] == commit_id for c in r["changes"])]
+        return rows
 
     # -- history and checkout (ADR-0032) --------------------------------------------------------
     def element_log(self, domain: str, key: str, at: str | None = None) -> list[dict[str, Any]]:

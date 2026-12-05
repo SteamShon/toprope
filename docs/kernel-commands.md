@@ -427,6 +427,16 @@ The evidence a commit cites, with its strength (ADR-0041).
 | `DOMAIN` | the domain's name, as its declaration's `domain:` says |
 | `COMMIT` | a commit id, e.g. 4-b0c8834e25d9bbc7 |
 
+### `toprope-commits decisions`
+
+The decisions recorded, with their questions and facts (ADR-0072).
+
+| Argument | What |
+|---|---|
+| `DOMAIN` | the domain's name, as its declaration's `domain:` says |
+| `COMMIT` | only those that changed this commit |
+| `--proposed` | only drafts a person has yet to confirm (ADR-0072 §2) |
+
 ### `toprope-commits deployed`
 
 What a deploy environment runs.
@@ -446,6 +456,16 @@ What Toprope lacked where you used it: docs/gaps.md.
 | `--log` `LOG` | the gap log (default: .toprope/gaps.jsonl here or above, or $TOPROPE_GAPS) |
 | `--domain` `DECLARATION` | compare a declaration with the domain it `builds_on` first (repeatable) (default `[]`) |
 | `--json` | print the rows as JSON |
+
+### `toprope-gaps missing`
+
+Record a question no source could answer (ADR-0072 §3).
+
+| Argument | What |
+|---|---|
+| `COORD` | the fact's coordinate, e.g. Campaign.daily_cap |
+| `--source-kind` `{code,lineage,chat,platform-api,document,person}` | the kind of source that would hold it (required) |
+| `--question` `QUESTION` | the question, in the asker's words (kept locally) (default ``) |
 
 ### `toprope-gaps export`
 

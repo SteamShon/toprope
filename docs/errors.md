@@ -223,19 +223,32 @@ coordinate `error:<id>` (ADR-0063 §1); `toprope gaps` lists them.
 
 | Error | Fix |
 |---|---|
+| `as_of` {…} is not a time | give an ISO time, e.g. 2026-12-05T09:00:00+00:00 |
 | `main` is protected | commit to a work branch, such as `work`; approving merges it into main |
+| `recorded` is {…} | use one of {…} |
+| a change is {…} | give `kind` ({…}) and `ref`, its id |
 | a commit in this merge does not parse: {…} | fix the declaration in that commit, or merge a commit that parses |
+| a decision captured after the fact names no discussion it was left in | add `{kind: discussion, ref: <the thread's or the pull request's URL>}` to `evidence` (docs/decisions.md) |
+| a decision changed nothing | name what it changed: one of {…}, by id |
+| a decision is recorded by a person or an agent, not {…} | record it as the person who decided, or as an agent drafting it for them |
+| a decision needs its question, in the asker's words | give `question` as it was asked (docs/decisions.md) |
+| a decision needs the person who decided | give `decided_by`, a person's id |
+| a fact the decision used lacks {…} | give each fact its coordinate, its source and as of when it was read; the record links to the fact and does not copy it |
 | bad domain name {…} | use the domain's name as its declaration's `domain:` gives it, with no path separators |
 | cannot read the working copy: {…} | fix the declaration file so it parses, or restore it with `git checkout -- <file>`, then check out again |
 | cannot read {…}: {…} | fix or remove that `*.representation.yaml` next to the declaration |
+| discussion evidence {…} is not a link | give the thread's or the pull request's URL, e.g. https://github.com/o/r/pull/1 |
 | evidence needs a ref, a pointer and not prose | give a ref the kind can resolve: a source chunk, a check id, an event `<stream>@<version>` or a run URL |
+| evidence {…} is not a pointer of a known kind | use one of {…}, with a ref that resolves |
 | main with {…} does not parse: {…} | fix the working copy so it parses, commit, check and approve the new commit |
 | main with {…} does not validate: {…} | fix the errors listed in the working copy, commit, check and approve the new commit |
 | no check {…} recorded on {…} | run `check_commit` on this commit, then cite the check it records |
 | no commit {…} in {…} | use a commit id from the domain's commit log, `.toprope/commits/<domain>/log.jsonl` |
 | no commit {…} in {…} | use a commit id from the domain's commit log, `.toprope/commits/<domain>/log.jsonl` |
+| no decision {…} in {…} | use one of {…} |
 | no evidence kind {…} | use one of {…} |
 | nothing to merge: {…} has no commits | commit to the branch first, then merge |
+| only a person confirms a decision; {…} is {…} | ask a person to confirm it |
 | the working copy changed its domain while committing | keep the declaration's `domain:` unchanged while a commit is made, then commit again |
 | the working copy has changes not committed to {…} | commit the working copy with `commit_draft`, then merge |
 | {…} has changes no commit holds | commit them with `commit_draft`, or drop them with `git checkout -- <file>`, then check out again |
@@ -375,7 +388,9 @@ coordinate `error:<id>` (ADR-0063 §1); `toprope gaps` lists them.
 
 | Error | Fix |
 |---|---|
+| a missing source needs the fact's coordinate | give it, e.g. Campaign.daily_cap |
 | unknown gap kind {…} | use one of {…} |
+| unknown source kind {…} | use one of {…} |
 
 ## `src/toprope/gaps/cli.py`
 
@@ -392,6 +407,7 @@ coordinate `error:<id>` (ADR-0063 §1); `toprope gaps` lists them.
 
 | Error | Fix |
 |---|---|
+| a missing source names your own fact ({…}) and the question asked; it stays in this repository (ADR-0072 §3) | add the source to your workspace instead; nothing upstream lacks it |
 | no {…} gap {…} in the log | copy the kind and coordinate from `toprope-gaps` |
 | nothing in the declaration raises {…} | give the declaration the signal came from with --domain, or export the coordinate only |
 

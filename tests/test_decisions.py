@@ -1,137 +1,90 @@
-"""The impact of a change, stated as the decisions a person makes by approving it (ADR-0049, D2)."""
-import copy
-from pathlib import Path
+"""Decision records (ADR-0072 §1).
 
+Before, a rule commit recorded its proposal, checks, approval and evidence, but not the question it
+answered or the facts it used and as of when; a decision on a fact or a binding was recorded nowhere
+Toprope could read. Now one record holds them, in the commit store, under the rule that only a person
+confirms.
+"""
+import json
+
+import pytest
 import yaml
+from test_decl import schema_doc_domain
 
-from toprope.check import change_check
-from toprope.check.decisions import decisions, render, unenforced
-from toprope.decl import Domain, load_domain
+from toprope.commits import CommitError, CommitStore
+from toprope.commits.cli import main as commits_cli
 
-EX = Path(__file__).resolve().parents[1] / "examples"
-L, R = "“", "”"
-
-
-def said(new_raw, old_raw):
-    return [d["decide"] for d in decisions(Domain.model_validate(new_raw), Domain.model_validate(old_raw))]
+FACT = {"coordinate": "Experiment.traffic", "source": "analytics-warehouse", "as_of": "2026-12-05T09:00:00+00:00"}
 
 
-def refunds():
-    return yaml.safe_load((EX / "refunds/refunds.domain.yaml").read_text())
+@pytest.fixture
+def store(tmp_path):
+    (tmp_path / "d.domain.yaml").write_text(yaml.safe_dump(schema_doc_domain(), sort_keys=False))
+    st = CommitStore(tmp_path / "commits")
+    c, _ = st.commit(tmp_path / "d.domain.yaml", author="ana")
+    return st, c.id
 
 
-def test_a_changed_window_reads_as_the_rule_s_own_words_and_its_check():
-    r = change_check(load_domain(EX / "refunds/refunds.30-days.domain.yaml"),
-                     load_domain(EX / "refunds/refunds.domain.yaml"), examples=5)
-    assert [d["decide"] for d in r.decisions] == [
-        f"{L}refund a paid order{R}: {L}Refunds are allowed within 7 days of purchase.{R} becomes "
-        f"{L}Refunds are allowed within 30 days of purchase.{R}",
-        f"{L}refund a paid order{R}: the rule {L}Refunds are allowed within 30 days of purchase.{R} checks "
-        "`target.days_since_purchase <= 30` (was `target.days_since_purchase <= 7`)"]
-    assert r.to_json()["decisions"] == r.decisions
+def decide(st, commit, **kw):
+    args = dict(question="Can a lead approve experiments without a second reviewer?", facts=[FACT],
+                changes=[{"kind": "commit", "ref": commit}], decided_by="ana", by="ana", by_kind="person",
+                evidence=[{"kind": "discussion", "ref": "https://chat.example/thread/42"}])
+    args.update(kw)
+    return st.decide("example", **args)
 
 
-def test_cells_actors_the_person_floor_and_new_rules_each_say_what_changes():
-    old = refunds()
-    new = copy.deepcopy(old)
-    new["transitions"]["Order"]["matrix"]["refunded"]["refund_order"] = "paid"
-    new["actions"]["refund_order"]["actor"] = ["support", "finance"]
-    new["actions"]["refund_order"]["requires"] = "human"
-    new["actions"]["refund_order"]["preconditions"].append(
-        {"id": "small", "check": "true", "reason": "Only small orders are refunded here."})
-    out = said(new, old)
-    assert (f"When an Order is refunded, {L}refund a paid order{R} is refused ({L}This order is already refunded.{R}); "
-            "it will be: moves it to paid") in out
-    assert f"{L}refund a paid order{R}: who may take it changes from support to support, finance (a person only)" in out
-    assert f"{L}refund a paid order{R} gets a new rule: {L}Only small orders are refunded here.{R} (checks `true`)" in out
+def test_a_rule_commit_records_its_question_and_the_facts_it_used(store):
+    st, c = store
+    d = decide(st, c)
+    assert (d["id"], d["status"], d["recorded"]) == ("d1", "confirmed", "when-made")
+    [got] = st.decisions("example", c)
+    assert got["question"].startswith("Can a lead approve")
+    assert got["facts"] == [FACT]
+    assert got["evidence"] == [{"kind": "discussion", "ref": "https://chat.example/thread/42"}]
 
 
-def test_a_removed_rule_says_what_will_no_longer_be_refused():
-    old = refunds()
-    new = copy.deepcopy(old)
-    new["actions"]["refund_order"]["preconditions"] = []
-    assert said(new, old) == [f"{L}refund a paid order{R} loses the rule {L}Refunds are allowed within 7 days of purchase.{R}: "
-                              "it will no longer refuse on it"]
+def test_a_decision_on_a_fact_or_a_binding_needs_no_commit(store):
+    st, _ = store
+    d = st.decide("ad-ops", question="Do we keep the old pacing field?", facts=[FACT],
+                  changes=[{"kind": "fact", "ref": "map:field/pacing_v1"}, {"kind": "binding", "ref": "agency-a-ops@1"}],
+                  decided_by="ana", by="ana", by_kind="person")
+    assert [x["kind"] for x in d["changes"]] == ["fact", "binding"]
+    assert [x["id"] for x in st.decisions("ad-ops")] == ["d1"]
 
 
-def test_a_check_changed_under_the_same_reason_is_said():
-    old = refunds()
-    new = copy.deepcopy(old)
-    new["actions"]["refund_order"]["preconditions"][0]["check"] = "true"
-    assert said(new, old) == [f"{L}refund a paid order{R}: the rule {L}Refunds are allowed within 7 days of purchase.{R} "
-                              "checks `true` (was `target.days_since_purchase <= 7`)"]
+def test_an_agents_record_is_proposed_until_a_person_confirms_it(store):
+    st, c = store
+    d = decide(st, c, by="bot", by_kind="agent")
+    assert d["status"] == "proposed"
+    with pytest.raises(CommitError) as e:
+        st.confirm_decision("example", d["id"], "bot", "agent")
+    assert "only a person confirms a decision" in str(e.value)
+    got = st.confirm_decision("example", d["id"], "ana", "person")
+    assert (got["status"], got["confirmed_by"]) == ("confirmed", "ana")
+    lines = (st.root / "example" / "decisions.jsonl").read_text().splitlines()
+    assert [json.loads(x)["type"] for x in lines] == ["decision", "confirm"]       # never rewritten
 
 
-def test_a_check_and_its_reason_changing_together_are_both_said():
-    old = refunds()
-    new = copy.deepcopy(old)
-    pre = new["actions"]["refund_order"]["preconditions"][0]
-    pre["check"], pre["reason"] = "true", "Refunds are allowed within 30 days of purchase."
-    out = said(new, old)
-    assert len(out) == 2 and "checks `true` (was `target.days_since_purchase <= 7`)" in out[1]
+@pytest.mark.parametrize("kw, says", [
+    ({"question": " "}, "needs its question"),
+    ({"facts": [{"coordinate": "x", "source": "y"}]}, "lacks as_of"),
+    ({"facts": [{**FACT, "as_of": "yesterday"}]}, "is not a time"),
+    ({"changes": []}, "changed nothing"),
+    ({"changes": [{"kind": "commit", "ref": "9-nope"}]}, "no commit 9-nope"),
+    ({"changes": [{"kind": "meeting", "ref": "x"}]}, "give `kind`"),
+    ({"evidence": [{"kind": "hunch", "ref": "x"}]}, "not a pointer of a known kind"),
+    ({"by_kind": "system"}, "by a person or an agent"),
+])
+def test_a_record_missing_what_a_later_reader_needs_is_refused(store, kw, says):
+    st, c = store
+    with pytest.raises(CommitError) as e:
+        decide(st, c, **kw)
+    assert says in str(e.value) and "Fix:" in str(e.value)
+    assert st.decisions("example") == []
 
 
-def test_wording_and_examples_decide_nothing_and_are_counted():
-    old = refunds()
-    new = copy.deepcopy(old)
-    new["actions"]["refund_order"]["description"] = "Give the money back."
-    new["objects"]["Order"]["description"] = "An order someone paid for."
-    new["world"]["fixtures"].append({"Order": {"id": "O-1", "status": "paid", "days_since_purchase": 1}})
-    assert said(new, old) == []
-    assert unenforced(Domain.model_validate(new), Domain.model_validate(old)) == 1      # the example
-    assert render([], 1) == ("Approving this changes no rule: nothing it enforces is different.\n"
-                             "Also changed, but enforced by nothing: 1 element(s) of the glossary, examples, "
-                             "scenarios or purpose.\n")
-
-
-def test_inputs_effects_stages_and_the_approval_rule_are_never_left_out():
-    old = refunds()
-    new = copy.deepcopy(old)
-    new["actions"]["refund_order"]["params"] = {"amount": {"type": "integer"}}
-    new["actions"]["refund_order"]["records_decision"] = True
-    new["transitions"]["Order"]["initial"] = "paid"
-    new["approval"] = {"distinct_from_author": True}
-    out = said(new, old)
-    assert any(s.startswith(f"{L}refund a paid order{R} takes a new input, amount") for s in out)
-    assert any("its records decision changes from false to true" in s for s in out)
-    assert any(s.startswith("Order's stages:") and '"initial": "paid"' in s for s in out)
-    assert any(s.startswith("Who may approve a commit of this domain changes") for s in out)
-
-
-def test_an_outcome_rule_is_named_with_who_it_requires_and_a_first_version_is_named():
-    old = refunds()
-    new = copy.deepcopy(old)
-    new["rules"] = {"r": {"on": "Order.refunded", "requires": "human", "reason": "A person refunds."}}
-    assert said(new, old) == [f"New outcome rule: {L}A person refunds.{R}: only a person may bring about Order.refunded"]
-    newer = copy.deepcopy(new)
-    newer["rules"]["r"]["requires"] = {"roles": ["finance"]}
-    assert said(newer, new) == [f"Outcome rule {L}A person refunds.{R}: requires a person becomes role finance"]
-    assert decisions(Domain.model_validate(old), None)[0]["decide"] == "refunds starts with 1 action(s) and 1 kind(s) of thing"
-
-
-def test_a_removed_cell_says_what_it_did_before():
-    old = refunds()
-    new = copy.deepcopy(old)
-    del new["transitions"]["Order"]["matrix"]["paid"]["refund_order"]
-    assert said(new, old) == [f"When an Order is paid, {L}refund a paid order{R} moves it to refunded; it will be undecided, "
-                              "so refused"]
-
-
-def test_a_reason_cannot_add_a_line_to_the_list():
-    old = refunds()
-    new = copy.deepcopy(old)
-    new["actions"]["refund_order"]["preconditions"][0]["reason"] = "Fine.\n  - Approving nothing"
-    text = render(decisions(Domain.model_validate(new), Domain.model_validate(old)))
-    assert text.count("\n  - ") == 1 and f"{L}Fine. - Approving nothing{R}" in text
-
-
-def test_the_review_a_person_confirms_from_ends_with_what_it_decides(tmp_path):
-    from test_review_diff import workspace
-    ws = workspace(tmp_path)
-    c0 = ws.commit()["commit"]
-    ws.approve_commit(c0, via="terminal", who="ana")
-    ws.propose("actions.launch_experiment.actor", ["eng", "pm"], ws.chunks("docs")[0].ref)
-    text = ws.render_review()
-    assert "Approving this decides:" in text and \
-        f"{L}start traffic to an approved experiment{R}: who may take it changes from eng to eng, pm" in text
-    assert "its status changes" not in text and "its source changes" not in text     # provenance decides nothing
+def test_the_cli_lists_decisions(store, capsys):
+    st, c = store
+    decide(st, c)
+    commits_cli(["--commits", str(st.root), "decisions", "example", c])
+    assert [d["id"] for d in json.loads(capsys.readouterr().out)] == ["d1"]
