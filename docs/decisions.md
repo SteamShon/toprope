@@ -71,5 +71,3 @@ reports its changes against the domain's decision records.
 
 - A kernel service for agents to draft records (the self domains would declare it first).
 - `checkout` writes a commit's declaration back, not its binding: restore the binding file from git.
-- A read that cannot answer writing `missing-source` on its own: today an agent or a person records
-  it with `toprope-gaps missing` ([gaps.md](gaps.md)).
