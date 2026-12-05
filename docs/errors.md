@@ -190,9 +190,11 @@ coordinate `error:<id>` (ADR-0063 §1); `toprope gaps` lists them.
 |---|---|
 | No object {…}. | check the id; `history` and the domain's tools take ids |
 | No object {…}. | check the id, or create the object |
+| No object {…}. | check the id; `history` and the domain's tools take ids |
 | Unknown or missing credentials. | give a token or git identity the identity file lists |
 | action {…}: param name(s) {…} are reserved tool arguments | rename those params in the declaration |
 | not a valid declaration: {…} | send a whole *.domain.yaml as text |
+| unknown source kind {…} | use one of {…} |
 | {…} has no states. | act on it with the actions `describe_domain` lists |
 
 ## `src/toprope/adapters/mcp/cli.py`
