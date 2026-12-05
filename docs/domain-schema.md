@@ -361,8 +361,65 @@ rules: {}                      # outcome rules (ADR-0048): who must approve what
 - Policies stack: a client's policy can build on an agency's, by the same rules.
 - A refusal from a policy's element names it: `... [policy:northwind-agency/let-it-settle]`, and
   its fix says the policy's owner can change it.
-- Settings the domain opens for a policy to set, and observed facts with a freshness, come next
-  (ADR-0069 §2 and §3).
+
+### Settings: what a domain lets an operator choose (ADR-0069 §2, §2a)
+
+A domain opens a knob with a range and a default; its expressions read `settings.<name>`. A matrix
+cell may name a boolean setting with `when` (the cell is on when it is true) or `unless`; when the
+cell is off it refuses, so a stage the domain declares is optional per operator:
+
+```yaml
+settings:
+  window_days:  {type: integer, min: 1, max: 30, default: 7, says: Days after purchase a refund is allowed.}
+  review_first: {type: boolean, default: false, says: A second person reviews each refund.}
+objects:
+  Order:
+    description: A paid order.
+    properties:
+      status: {enum: [paid, in_review, refunded]}
+      days_since_purchase: {type: integer}
+actions:
+  refund_order:
+    description: Refund a paid order.
+    actor: [support]
+    target: Order
+    preconditions:
+      - {id: within-window, check: target.days_since_purchase <= settings.window_days, reason: Too late.}
+    event: OrderRefunded
+  send_to_review:
+    description: Send a refund to review.
+    actor: [support]
+    target: Order
+    event: SentToReview
+transitions:
+  Order:
+    field: status
+    matrix:
+      paid:      {refund_order: {to: refunded, unless: review_first}, send_to_review: {to: in_review, when: review_first}}
+      in_review: {refund_order: refunded, send_to_review: {deny: Already in review.}}
+      refunded:  {refund_order: {deny: Already refunded.}, send_to_review: {deny: Already refunded.}}
+```
+
+A policy sets a value, or narrows the range, and never widens it; a policy on a policy narrows
+again, and ranges that do not meet fail to load, naming both layers:
+
+```yaml
+policy: careful-shop
+for: refunds@1
+from: refunds.domain.yaml
+settings:
+  window_days: {min: 1, max: 10}     # or a value: `window_days: 3`
+  review_first: true
+```
+
+- Loading puts each setting's value into the expressions and resolves the `when`/`unless` cells, so
+  every surface runs the result unchanged. The declaration's `settings` then shows each value, the
+  range still open, and who set it.
+- The harness also runs the declaration at the bounds of every range still open (each setting's
+  `min` and `max`, both values of a boolean; at most 16 combinations). A finding there begins
+  `[settings name=value, ...]`. On a domain alone that means every value an operator may choose;
+  under a policy that fixes a value, only that value.
+- Observed facts with a freshness come next (ADR-0069 §3).
 
 ## Handoffs
 

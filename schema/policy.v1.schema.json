@@ -216,6 +216,36 @@
         ],
         "additionalProperties": false
       }
+    },
+    "settings": {
+      "type": "object",
+      "description": "a value, or {min, max}, inside the range the layer below leaves open",
+      "propertyNames": {
+        "type": "string",
+        "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+      },
+      "additionalProperties": {
+        "oneOf": [
+          {
+            "type": [
+              "number",
+              "boolean"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "min": {
+                "type": "number"
+              },
+              "max": {
+                "type": "number"
+              }
+            },
+            "additionalProperties": false
+          }
+        ]
+      }
     }
   },
   "required": [
