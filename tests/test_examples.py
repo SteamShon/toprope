@@ -92,6 +92,19 @@ def test_paid_media_raising_the_step_limit_gets_an_impact_report():
                                    "4 cell test(s), 14 param test(s), 3 precondition test(s), exploration; replays past propose_budget_change")
 
 
+def test_paid_media_a_wider_step_limit_is_a_warning_with_a_value_it_now_lets_through():
+    # The PoC rerun's seeded flaw G4 (`* 150` written `* 1500`) passed every check: each level reads
+    # the same declaration. Now the change check evaluates the old and the new check at each one's limit.
+    r = change_check(load_domain(PM / "paid-media.step-1000.domain.yaml"), load_domain(PM / "paid-media.domain.yaml"))
+    warned = [p for p in r.checks["capability"].problems if p.severity == "warning"]
+    assert [(p.where, p.message.split(", e.g.")[0]) for p in warned] == [
+        ("actions.propose_budget_change.preconditions.step-limit",
+         "propose_budget_change: precondition step-limit now lets through what it refused")]
+    assert "with daily_budget=1501," in warned[0].message, warned[0].message
+    back = change_check(load_domain(PM / "paid-media.domain.yaml"), load_domain(PM / "paid-media.step-1000.domain.yaml"))
+    assert not [p for p in back.checks["capability"].problems if p.severity == "warning"]
+
+
 def test_paid_media_an_approval_records_the_rationale_given(capsys, tmp_path):
     s = f"sqlite:{tmp_path / 'e.db'}"
     pm(capsys, s, "t-bot", "propose_budget_change", "C-search", "--daily-budget", "1400", "--reason", "x", seed=True)

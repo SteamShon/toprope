@@ -125,7 +125,8 @@ def _span(f: Any) -> str:
 def capability_diff(new: Domain, old: Domain) -> list[tuple[str, str, str]]:
     """(severity, where, message) for each widening (warning) and narrowing (info)."""
     before, after = capabilities(old), capabilities(new)
-    found: list[tuple[str, str, str]] = _trust(new, old)
+    from .loosened import loosened
+    found: list[tuple[str, str, str]] = _trust(new, old) + loosened(new, old)
     for outcome in sorted(after):
         if outcome not in before:
             found.append(("info", f"outcome:{outcome}", f"a new outcome, {outcome}"))
