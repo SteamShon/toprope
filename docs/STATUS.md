@@ -241,11 +241,15 @@ The last two items the stage-3 PoC rerun left.
 
 LLM agents (subagents) took change requests through the PoC's tool, with and without the gate.
 Without the rules in their prompt, the original flow let 4 of 5 rule-breaking changes through; the
-gated flow let none. One thing in Toprope's own refusals got in their way.
+gated flow let none. One thing in Toprope's own refusals got in their way (round 2). Told what the
+gate checks, gated agents no longer stopped on facts they could not see, and none broke a rule
+(round 3); two more refusal fixes came from it.
 
 | # | Item | Status | PRs |
 |---|---|---|---|
 | 1 | A precondition's refusal says what the target holds now for each `target` path its check reads (`now target.account.max_daily_budget is 500`), in `submit` and in `action_options` | ✅ | #372 |
+| 2 | A precondition's refusal names another action, taken by other actors, that moves the object to the same state (`or have someone with the role lead take \`approve\``), instead of only "change the params" | ✅ | #373 |
+| 3 | The domain schema says that a refusal shows every value its check reads to whoever is refused, and that nothing can be hidden until `read` (M0b) | ✅ | #373 |
 
 ## Next
 

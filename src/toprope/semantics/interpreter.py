@@ -340,7 +340,8 @@ class Interpreter:
                                           "give the params the check reads, or fix the check in the declaration"))
             if not passed:
                 now = self._target_values(pre.check, self._env(view, cmd.actor, cmd.params, principal=self._principal(cmd)))
-                return deny(pre.id, refusals.precondition(pre.reason, pre.check, d, _layer_of(pre, pre.id), now))
+                return deny(pre.id, refusals.precondition(pre.reason, pre.check, d, _layer_of(pre, pre.id), now,
+                                                           cmd.action, (obj, frm) if tr is not None else None))
 
         new = copy.deepcopy(current)                                                        # step 9
         changes: dict[str, Any] = {}
@@ -690,7 +691,8 @@ class Interpreter:
                     passed = False
                 if not passed:
                     out[name] = (pre.id, refusals.precondition(pre.reason, pre.check, self.d, _layer_of(pre, pre.id),
-                                                               self._target_values(pre.check, env)))
+                                                               self._target_values(pre.check, env), name,
+                                                               (obj_type, frm) if tr else None))
                     break
         return out
 
