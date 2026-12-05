@@ -191,6 +191,25 @@ def _decision(question: str, facts: list[dict[str, Any]], changes: list[dict[str
             "evidence": ev, "recorded": recorded}
 
 
+def _unnamed_facts(facts: list[dict[str, Any]], decl: dict[str, Any]) -> list[str]:
+    """A warning for each fact coordinate the domain does not name (`Object.property`, an object or
+    an action). A coordinate with a scheme (`map:…`) is the organization's map's, not checked here."""
+    objects, actions = decl.get("objects") or {}, decl.get("actions") or {}
+    out = []
+    for f in facts:
+        coord = f["coordinate"]
+        if ":" in coord:
+            continue
+        obj, _, prop = coord.partition(".")
+        known = (obj in objects and (not prop or prop in ((objects[obj] or {}).get("properties") or {}))) \
+            or (not prop and obj in actions)
+        if not known:
+            out.append(fixed(f"{coord} is not named by domain {decl.get('domain')}",
+                             "use `Object.property` as the domain declares it, or prefix a coordinate of the "
+                             "organization's map with its scheme, e.g. `map:`"))
+    return out
+
+
 @dataclass(frozen=True)
 class Commit:
     id: str                      # <seq>-<content>
@@ -758,7 +777,9 @@ class CommitStore:
                 if ch["kind"] == "commit":
                     self.get(domain, ch["ref"])
             n = sum(1 for r in self._lines(dirp / DECISIONS) if r.get("type") == "decision") + 1
-            entry = {"type": "decision", "id": f"d{n}", **rec, "by": by, "by_kind": by_kind,
+            at = self.main(domain) or self.head(domain)
+            warned = _unnamed_facts(rec["facts"], self.declaration(domain, at.id)) if at else []
+            entry = {"type": "decision", "id": f"d{n}", **rec, "warnings": warned, "by": by, "by_kind": by_kind,
                      "status": "confirmed" if by_kind == "person" else "proposed", "at": _now()}
             self._append(dirp / DECISIONS, entry)
             return entry

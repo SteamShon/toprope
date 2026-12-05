@@ -15,6 +15,10 @@ the commit store, next to the rule commits, with one rule for all of them: only 
 | `recorded` | `when-made`, or `after` when it is captured later from where it was left |
 
 Toprope adds `id` (`d1`, `d2`, … per domain), `by` and `by_kind` (who recorded it), `status` and `at`.
+It also adds `warnings`: each fact coordinate the domain's current declaration (`main`, else the work
+head) does not name, as `Object.property`, an object or an action. A coordinate with a scheme
+(`map:team/growth`) is the organization's map's and is not checked here; a domain with no commits
+has nothing to check against. A warning does not refuse the record.
 
 ## Who records, who confirms
 
