@@ -6,7 +6,7 @@ this page); plans live in [`roadmap.md`](roadmap.md) and the milestone and exper
 Every PR into `develop` or an `umbrella/*` branch fixes any line here it makes untrue, or says
 why not; each release trims it ([`AGENTS.md`](../AGENTS.md), "Progress").
 
-Updated: 2026-12-04 · Cleaned for release: `v0.3.1`
+Updated: 2026-12-05 · Cleaned for release: `v0.3.1`
 
 Legend: ✅ done · 🟡 in part · ⬜ not started
 
@@ -142,7 +142,7 @@ tested here on this repository's examples.
 
 | # | Gap | Status | PRs |
 |---|---|---|---|
-| 1 | Observed facts (pacing, days since a change) come from host code; a declaration cannot say which read gives them, or as of when | ⬜ ADR first | |
+| 1 | Observed facts (pacing, days since a change) come from host code; a declaration cannot say which read gives them, or as of when | 🟡 ADR-0069 accepted; build next | #340 |
 | 2 | A host records what it read or what an outside call returned only through the private `_as_system` — now `Execution.record` | ✅ | #336 |
 | 3 | The small world explores one grown instance per state; coverage fell to 88 of 176 cells and the harness still passed — a grown instance that opens a new action is explored; a reachable state never reached is an `untested` warning in the headline | ✅ | #339 |
 | 4 | The world grows with default params (`1`), so paths past a threshold need hand-written fixtures — it also grows with params read off the target | ✅ | #341 |
@@ -239,6 +239,8 @@ is still true (ADR-0066 touched none of them), so all are kept; `v0.3.1` touched
 
 ## Open questions
 
+- ADR-0069 (accepted, #340): which way carries most differences in flow shape, a domain's
+  optional stages or a company's assembly? Decided later from the cases the PoC rerun classifies.
 - The README now calls brownfield the case Toprope designs for, but the first brownfield adapter
   is planned for M0b, after M1, and M2 does not require one. Make brownfield an actual priority
   (move the adapter earlier, or a brownfield M2)? That would need an ADR changing the roadmap
