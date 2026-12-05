@@ -457,6 +457,16 @@ What Toprope lacked where you used it: docs/gaps.md.
 | `--domain` `DECLARATION` | compare a declaration with the domain it `builds_on` first (repeatable) (default `[]`) |
 | `--json` | print the rows as JSON |
 
+### `toprope-gaps missing`
+
+Record a question no source could answer (ADR-0072 §3).
+
+| Argument | What |
+|---|---|
+| `COORD` | the fact's coordinate, e.g. Campaign.daily_cap |
+| `--source-kind` `{code,lineage,chat,platform-api,document,person}` | the kind of source that would hold it (required) |
+| `--question` `QUESTION` | the question, in the asker's words (kept locally) (default ``) |
+
 ### `toprope-gaps export`
 
 As a person: write one gap's proposal file to send upstream.

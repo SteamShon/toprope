@@ -215,7 +215,7 @@ when, who decided and what it changed, in the commit store, under the rule that 
 | 1 | A decision record in the commit store (`question`, `facts`, `decided_by`, `changes`, `evidence`, `recorded`); an agent's is `proposed`, a person confirms | ✅ | #361 |
 | 2 | A binding change is a decision: the change check lists each changed binding key, a warning when no decision names the new binding | ✅ | #362 |
 | 3 | A decision left in a chat thread or a pull request is captured after the fact (`recorded: after` needs a `discussion` link; `decisions --proposed` lists drafts) | ✅ | (this PR) |
-| 4 | A question the base cannot answer writes a `missing-source` gap signal; `toprope gaps report` counts them | ⬜ | |
+| 4 | A question the base cannot answer writes a `missing-source` gap signal (`toprope-gaps missing`); the report counts them by coordinate and source kind, and export refuses them | ✅ | (this PR) |
 
 ## Next
 
