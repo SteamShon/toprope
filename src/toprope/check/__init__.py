@@ -149,7 +149,7 @@ class NLChecker(Protocol):
 def change_check(new: Domain, old: Domain | None = None, *, events: EventStore | None = None,
                  nl: NLChecker | None = None, examples: int = 50, cache: Any = None, full: bool = False,
                  roles_of: Callable[[dict[str, Any], str], tuple[str, ...]] | None = None,
-                 tlc: Any = None) -> ChangeReport:
+                 tlc: Any = None, decisions: list[dict[str, Any]] | None = None) -> ChangeReport:
     """Run every check of `new` against `old` (None: the first version). `tlc` is the path of
     a TLC jar: with it, TLC model-checks the model level too, which finds breaks that take
     several steps (ADR-0043). `events` is the
@@ -157,7 +157,9 @@ def change_check(new: Domain, old: Domain | None = None, *, events: EventStore |
     resolves a past actor's roles (the Identity port); without it, an actor is assumed to have
     had every role the current version allowed for that action. `cache` (a ResultCache)
     reuses the results of tests whose inputs did not change (ADR-0013); `full` then also runs
-    every test uncached and lists the selection misses (tests the cache wrongly passed)."""
+    every test uncached and lists the selection misses (tests the cache wrongly passed). `decisions`
+    are the decision records for the declaration (ADR-0072): a binding change none of them names is
+    a warning."""
     from ..incremental import impact as impact_of
     checks: dict[str, CheckResult] = {}
     timings: dict[str, float] = {}
@@ -209,6 +211,10 @@ def change_check(new: Domain, old: Domain | None = None, *, events: EventStore |
         from .capability import capability_diff
         checks["capability"] = CheckResult("capability")
         for severity, where, message in capability_diff(new, old):
+            checks["capability"].add(severity, where, message)
+        from ..decl import binding_of
+        from .bindings import undecided
+        for severity, where, message in undecided(binding_of(new), binding_of(old), decisions):
             checks["capability"].add(severity, where, message)
     diff = _diff(new, old)
     checks["nl"] = _nl(new, old, nl, diff["to_review"])

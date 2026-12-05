@@ -35,8 +35,25 @@ that has no commits.
 
 From Python: `CommitStore.decide(...)`, `confirm_decision(...)`, `decisions(...)`.
 
+## A binding change is a decision
+
+A binding (ADR-0071) says which team holds a role, which system runs an action, which source a fact
+is read from, and which running parts carry a unit (`runs_on`). Changing one is a decision. The
+change check, given two declarations loaded through bindings, lists each key the binding changed
+(`runs_on.refund_order`, `roles.support`) under its `capability` check:
+
+- a **warning** when no decision names the new binding: record one whose `changes` hold
+  `{kind: binding, ref: <binding>@<content>}`, the ref the warning prints;
+- **info** naming the decision (and whether it is confirmed) when one does.
+
+The ref is the binding's name and a hash of its roles, actions, observed sources and `runs_on`, so a
+decision names the exact binding it chose. From Python:
+`change_check(new, old, decisions=store.decisions(domain))`; `toprope.check.bindings` has
+`binding_changes` and `binding_ref`.
+
 ## Not yet
 
 - A kernel service for agents to draft records (the self domains would declare it first).
-- Binding changes as decisions, capture after the fact, and `missing-source` signals: the next
-  parts of ADR-0072.
+- The commit store keeps declarations with their bindings resolved, so `check_commit` sees no
+  binding; a binding change is checked where the files are loaded.
+- Capture after the fact and `missing-source` signals: the next parts of ADR-0072.
