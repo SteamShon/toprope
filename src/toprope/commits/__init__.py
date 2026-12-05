@@ -33,6 +33,7 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 import tempfile
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
@@ -178,7 +179,14 @@ def _decision(question: str, facts: list[dict[str, Any]], changes: list[dict[str
         if e.get("kind") not in (*EVIDENCE, "discussion") or not str(e.get("ref") or "").strip():
             raise CommitError(fixed(f"evidence {e!r} is not a pointer of a known kind",
                                     f"use one of {', '.join((*EVIDENCE, 'discussion'))}, with a ref that resolves"))
-        ev.append({"kind": e["kind"], "ref": str(e["ref"])})
+        if e["kind"] == "discussion" and not re.match(r"https?://\S+$", str(e["ref"]).strip()):
+            raise CommitError(fixed(f"discussion evidence {e['ref']!r} is not a link",
+                                    "give the thread's or the pull request's URL, e.g. https://github.com/o/r/pull/1"))
+        ev.append({"kind": e["kind"], "ref": str(e["ref"]).strip()})
+    if recorded == "after" and not any(e["kind"] == "discussion" for e in ev):
+        raise CommitError(fixed("a decision captured after the fact names no discussion it was left in",
+                                "add `{kind: discussion, ref: <the thread's or the pull request's URL>}` to "
+                                f"`evidence` ({DECISION_DOC})"))
     return {"question": question.strip(), "facts": fs, "decided_by": decided_by.strip(), "changes": cs,
             "evidence": ev, "recorded": recorded}
 

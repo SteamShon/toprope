@@ -228,6 +228,7 @@ coordinate `error:<id>` (ADR-0063 §1); `toprope gaps` lists them.
 | `recorded` is {…} | use one of {…} |
 | a change is {…} | give `kind` ({…}) and `ref`, its id |
 | a commit in this merge does not parse: {…} | fix the declaration in that commit, or merge a commit that parses |
+| a decision captured after the fact names no discussion it was left in | add `{kind: discussion, ref: <the thread's or the pull request's URL>}` to `evidence` (docs/decisions.md) |
 | a decision changed nothing | name what it changed: one of {…}, by id |
 | a decision is recorded by a person or an agent, not {…} | record it as the person who decided, or as an agent drafting it for them |
 | a decision needs its question, in the asker's words | give `question` as it was asked (docs/decisions.md) |
@@ -236,6 +237,7 @@ coordinate `error:<id>` (ADR-0063 §1); `toprope gaps` lists them.
 | bad domain name {…} | use the domain's name as its declaration's `domain:` gives it, with no path separators |
 | cannot read the working copy: {…} | fix the declaration file so it parses, or restore it with `git checkout -- <file>`, then check out again |
 | cannot read {…}: {…} | fix or remove that `*.representation.yaml` next to the declaration |
+| discussion evidence {…} is not a link | give the thread's or the pull request's URL, e.g. https://github.com/o/r/pull/1 |
 | evidence needs a ref, a pointer and not prose | give a ref the kind can resolve: a source chunk, a check id, an event `<stream>@<version>` or a run URL |
 | evidence {…} is not a pointer of a known kind | use one of {…}, with a ref that resolves |
 | main with {…} does not parse: {…} | fix the working copy so it parses, commit, check and approve the new commit |

@@ -435,6 +435,7 @@ The decisions recorded, with their questions and facts (ADR-0072).
 |---|---|
 | `DOMAIN` | the domain's name, as its declaration's `domain:` says |
 | `COMMIT` | only those that changed this commit |
+| `--proposed` | only drafts a person has yet to confirm (ADR-0072 §2) |
 
 ### `toprope-commits deployed`
 

@@ -23,6 +23,16 @@ Toprope adds `id` (`d1`, `d2`, … per domain), `by` and `by_kind` (who recorded
 - The file `.toprope/commits/<domain>/decisions.jsonl` is append-only: a confirmation is a line of
   its own, and nothing is rewritten.
 
+## Captured after the fact (ADR-0072 §2)
+
+Many decisions are already made in a chat thread or a pull request. An agent may draft a record from
+one, with `recorded: after`; such a record must cite where it was left as `discussion` evidence, a
+link (`https://…`), or it is refused. Like every agent write it stays `proposed` until a person
+confirms it, so the decisions left in chat enter the base without a meeting, and none enters
+unreviewed.
+
+`toprope-commits decisions DOMAIN --proposed` lists the drafts waiting for a person.
+
 ## Reading
 
 ```
@@ -56,4 +66,4 @@ decision names the exact binding it chose. From Python:
 - A kernel service for agents to draft records (the self domains would declare it first).
 - The commit store keeps declarations with their bindings resolved, so `check_commit` sees no
   binding; a binding change is checked where the files are loaded.
-- Capture after the fact and `missing-source` signals: the next parts of ADR-0072.
+- `missing-source` signals: the next part of ADR-0072.
