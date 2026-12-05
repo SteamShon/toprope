@@ -203,7 +203,11 @@ class LocalKernel(KernelServices):
 
     # -- commits (ADR-0029) -----------------------------------------------------------------
     def _commit(self, declaration):
-        c, created = self.commits.commit(self._path(declaration), author=str((self.caller or {}).get("id") or ""))
+        path = self._path(declaration)
+        ws = self.workspace                      # the workspace's binding goes with its domain (ADR-0072 §4)
+        binding = ws.binding_path if ws is not None and getattr(ws, "binding_path", None) is not None \
+            and Path(path).resolve() == Path(ws.domain_path).resolve() else None
+        c, created = self.commits.commit(path, author=str((self.caller or {}).get("id") or ""), binding=binding)
         base = self.commits.review_base(c.domain, c.id)      # ADR-0033
         review = self.commits.diff(c.domain, base, c.id)["to_review"] if created else []
         approved = self.commits.latest_approved(c.domain)
