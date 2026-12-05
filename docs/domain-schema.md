@@ -419,7 +419,29 @@ settings:
   `min` and `max`, both values of a boolean; at most 16 combinations). A finding there begins
   `[settings name=value, ...]`. On a domain alone that means every value an operator may choose;
   under a policy that fixes a value, only that value.
-- Observed facts with a freshness come next (ADR-0069 §3).
+
+### Observed facts: values read from outside, trusted while fresh (ADR-0069 §3)
+
+A property the host reads from another system (pacing, days since a change) says which action
+records it and how long the value may be trusted:
+
+```yaml
+objects:
+  Campaign:
+    description: A campaign whose pacing the host reads from the platform.
+    properties:
+      pacing_pct: {type: integer, observed: {by: read_pacing, fresh_for: {hours: 1}}}
+```
+
+- `by` is an action on the same object whose effects set the property; the host takes it with
+  `Execution.record` (a `system` action) when it reads the value. The gate stamps when it was read.
+- A precondition or a `check` rule that reads the property when its value is older than `fresh_for`,
+  or was never recorded, refuses with code `stale` and the fix "record it again with `<by>`".
+- Which query or API call gives the value stays the host's. The declaration says that it is read,
+  by what, and for how long it holds.
+- The harness starts every example as read just now, and adds one `stale:<action>.<property>` case
+  per observed property an action's preconditions read, with that property never recorded.
+  It does not yet move a virtual clock past `fresh_for`; TLC does not model freshness.
 
 ## Handoffs
 

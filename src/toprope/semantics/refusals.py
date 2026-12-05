@@ -151,3 +151,17 @@ def invariant(reason: str, check: str, d: Domain | None = None, layer: tuple[str
     """An invariant the result would break, in the domain's words."""
     return fixed(*_layer(reason, f"the result must keep {_check(d, check)} true; change the params or the object "
                                  "first", layer), verbatim=True)
+
+
+def stale(obj: str, prop: str, by: str, age: float | None) -> str:
+    """A rule reads an observed value that is too old to trust, or was never recorded (ADR-0069 §3)."""
+    when = "has never been recorded" if age is None else f"was recorded {_age(age)} ago, longer than it holds"
+    return fixed(f"{obj}.{prop} {when}, and a rule reads it", f"record it again with `{by}`, then retry")
+
+
+def _age(seconds: float) -> str:
+    if seconds >= 86400:
+        return f"{seconds / 86400:.1f} days"
+    if seconds >= 3600:
+        return f"{seconds / 3600:.1f} hours"
+    return f"{seconds / 60:.0f} minutes"

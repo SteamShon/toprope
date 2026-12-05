@@ -184,7 +184,32 @@ class Planner:
                 out += self._admit_cases(name, a)
                 out += self._precondition_cases(name, a)
                 out += self._boundary_cases(name, a)
+                out += self._stale_cases(name, a)
         return self._with_approvals(self._with_reservations(out))
+
+    def _stale_cases(self, name: str, a: Action) -> list[Case]:
+        """For each observed property the action's checks read (ADR-0069 §3), the first instance
+        the action would take, with that property never recorded: refused `stale`."""
+        from ..semantics.interpreter import OBSERVED_AT
+        obj = a.object_type
+        props = self.d.objects[obj].properties
+        checks = [pre.check for pre in a.preconditions]
+        read = {x.attrs[0] for c in checks for x in paths_read(parse(c)) if x.root == "target" and x.attrs}
+        out = []
+        for prop in sorted(p for p in read if props.get(p) is not None and props[p].observed is not None):
+            cid = f"stale:{name}.{prop}"
+            found = next(((st, role, inst) for st in self._states(obj) for role in self.w.actors
+                          if self._cell(obj, st, name, role)["status"] == "ok"
+                          for inst in self.w.in_state(obj, st) if self.actor_ok(name, a, role, inst)), None)
+            if found is None:
+                out.append(Case(cid, "stale", obj, None, name, "", None, gap="no-instance"))
+                continue
+            st, role, inst = found
+            seen = {k: v for k, v in (inst.data.get(OBSERVED_AT) or {}).items() if k != prop}
+            data = {**inst.data, OBSERVED_AT: seen}
+            out.append(Case(cid, "stale", obj, st, name, role, Instance(inst.obj, inst.id, data, inst.path),
+                            self.params(a), {"status": "denied", "code": "stale"}))
+        return out
 
     # -- reservations (ADR-0062 §2) ----------------------------------------------------------------
     def _with_reservations(self, cases: list[Case]) -> list[Case]:

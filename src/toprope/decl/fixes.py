@@ -55,6 +55,7 @@ ISSUE_FIXES: dict[str, str] = {
     "unknown-state": "use a value of the object's state enum, or add it there",
     "unset-on-create": "set the property in the create action's effects, or make it optional",
     "unsupported-effect": "set the property in the create action's params instead",
+    "observed-by": "name the action that records the value: one on the same object whose effects set it",
     "unwired-handoff": "wire the handoff under `wires`, or remove it",
     "upstream-service": "call the upstream tool through toprope-proxy, not as a kernel service",
     "wire-mismatch": "point the wire at the action the handoff declares",

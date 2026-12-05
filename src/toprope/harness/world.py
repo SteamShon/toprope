@@ -95,10 +95,21 @@ def _value(spec: Param, fixtures: list[tuple[str, dict[str, Any]]], clock: Calla
             "datetime": clock().isoformat()}[spec.type or "string"]
 
 
+def fresh(d: Domain, obj: str, data: dict[str, Any], clock: Callable[[], datetime]) -> dict[str, Any]:
+    """A world example's observed properties (ADR-0069 §3) as read just now: an example states the
+    world as it is, so the harness starts from fresh reads and tries stale ones in their own cases."""
+    from ..semantics.interpreter import OBSERVED_AT
+    props = d.objects[obj].properties if obj in d.objects else {}
+    seen = [k for k, p in props.items() if p.observed is not None]
+    if not seen or OBSERVED_AT in data:
+        return data
+    return {**data, OBSERVED_AT: {k: clock().isoformat() for k in seen}}
+
+
 def grow_world(d: Domain, clock: Callable[[], datetime] | None = None) -> SmallWorld:
     clock = clock or (lambda: datetime(2026, 1, 1, tzinfo=timezone.utc))
     actors = world_actors(d)
-    fixtures = [next(iter(fx.items())) for fx in d.world.fixtures]
+    fixtures = [(obj, fresh(d, obj, data, clock)) for obj, data in (next(iter(fx.items())) for fx in d.world.fixtures)]
     instances: dict[tuple[str, str | None], list[Instance]] = {}
     seen: set[tuple[str, str | None]] = set()
     frontier: list[Instance] = []

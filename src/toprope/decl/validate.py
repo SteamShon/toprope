@@ -217,6 +217,16 @@ def validate_domain(d: Domain) -> list[Issue]:
 
     issues += _rules(d)
 
+    for oname, o in d.objects.items():                       # observed facts (ADR-0069 §3)
+        for pname, prop in o.properties.items():
+            if prop.observed is None:
+                continue
+            by = d.actions.get(prop.observed.by)
+            sets = {k.split(".", 1)[1] for e in (by.effects if by else []) for k in (e.set or {}) if k.startswith("target.")}
+            if by is None or by.object_type != oname or pname not in sets:
+                add(Issue("observed-by", f"objects.{oname}.properties.{pname}.observed",
+                          f"`{prop.observed.by}` is not an action on {oname} that sets `target.{pname}`"))
+
     for name, link in d.links.items():
         for end in (link.from_, link.to):
             if end not in d.objects:
