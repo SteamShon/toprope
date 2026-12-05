@@ -380,6 +380,12 @@ coordinate `error:<id>` (ADR-0063 §1); `toprope gaps` lists them.
 |---|---|
 | Refused by a mutant. | nothing to fix here: the harness must report this seeded break |
 
+## `src/toprope/harness/run.py`
+
+| Error | Fix |
+|---|---|
+| {…} can reach {…} through declared moves, but no example leads there, so its {…} cell(s) were not tested | add an example in {…} to world.fixtures, or one from which a role can take it there |
+
 ## `src/toprope/harness/surfaces.py`
 
 | Error | Fix |

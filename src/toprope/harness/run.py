@@ -29,14 +29,14 @@ from .world import Instance, SmallWorld, grow_world
 DEFAULT_LEVELS = ("model", "execution", "mcp")
 # Kept apart from findings (ADR-0035): an invariant that is not inductive, a cell no generated
 # object could test.
-WARNING_KINDS = {"inductive", "no-sample", "stuck"}
+WARNING_KINDS = {"inductive", "no-sample", "stuck", "untested"}
 NOW = datetime(2026, 1, 1, tzinfo=timezone.utc)
 RANK = {"verified": 0, "uncovered": 1, "failed": 2}
 
 
 @dataclass
 class Finding:
-    kind: str        # expectation | invariant | parity | replay | race | exploration | flow; warnings: inductive, no-sample, stuck
+    kind: str        # expectation | invariant | parity | replay | race | exploration | flow; warnings: inductive, no-sample, stuck, untested
     level: str
     case: str
     detail: dict[str, Any] = field(default_factory=dict)
@@ -65,7 +65,12 @@ class Report:
 
     def summary(self) -> str:
         c = self.coverage["cells"]
-        lines = [f"harness: {'PASS' if self.ok else 'FAIL'} ({', '.join(self.levels)})",
+        untested = sum(w.detail.get("cells", 0) for w in self.warnings if w.kind == "untested")
+        head = f"harness: {'PASS' if self.ok else 'FAIL'} ({', '.join(self.levels)})"
+        if untested:
+            head += (f", but {untested} of {c['decided']} decided cells untested: "
+                     f"{', '.join(self.coverage.get('untested') or [])} reachable, never reached")
+        lines = [head,
                  f"cells: {c['decided']} decided, covered " +
                  ", ".join(f"{lv} {n}" for lv, n in c["covered"].items()) +
                  f"; {len(c['undecided'])} undecided; {len(c['gaps'])} without an instance",
@@ -382,6 +387,9 @@ class Harness:
                           for s in dead]
         coverage = self._coverage(cases, results, flows, n_races)
         coverage["stuck"] = [f"{s['object']}.{s['state']}" for s in dead]
+        untested = self._untested(coverage, cases)
+        self.warnings += [Finding("untested", "model", f"untested:{st}", u) for st, u in untested.items()]
+        coverage["untested"] = sorted(untested)
         coverage["mechanical"] = mech.coverage() if mech else None
         from .story import case_stories, flow_story, inductive_story
         stories = [flow_story(self.d, minimal)] if minimal else []
@@ -413,6 +421,24 @@ class Harness:
             if prev is None or RANK[v] > RANK[prev]:
                 out[e] = v
         return dict(sorted(out.items()))
+
+    def _untested(self, coverage: dict[str, Any], cases) -> dict[str, dict[str, Any]]:
+        """States the declared moves reach from creation, where the small world has no instance:
+        every decided cell there went untested. A pass says nothing about them."""
+        from ..errors import fixed
+        never = self.unreachable_from_creation()
+        out: dict[str, dict[str, Any]] = {}
+        for obj, states in (coverage["unreachable"] or {}).items():
+            for st in states:
+                if st in (never.get(obj) or []):
+                    continue
+                cells = [c for c in cases if c.kind == "cell" and c.obj == obj and c.state == st and c.gap
+                         and raw_cell(self.d, c.obj, c.state, c.action, c.role) != "undecided"]
+                out[f"{obj}.{st}"] = {"object": obj, "state": st, "cells": len(cells), "reason": fixed(
+                    f"{obj} can reach {st} through declared moves, but no example leads there, so its "
+                    f"{len(cells)} cell(s) were not tested",
+                    f"add an example in {st} to world.fixtures, or one from which a role can take it there")}
+        return out
 
     def _coverage(self, cases, results, flows, n_races) -> dict[str, Any]:
         cells = [c for c in cases if c.kind == "cell"]

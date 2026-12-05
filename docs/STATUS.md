@@ -144,7 +144,7 @@ tested here on this repository's examples.
 |---|---|---|---|
 | 1 | Observed facts (pacing, days since a change) come from host code; a declaration cannot say which read gives them, or as of when | ⬜ ADR first | |
 | 2 | A host records what it read or what an outside call returned only through the private `_as_system` — now `Execution.record` | ✅ | #336 |
-| 3 | The small world explores one grown instance per state; coverage fell to 88 of 176 cells and the harness still passed | ⬜ | |
+| 3 | The small world explores one grown instance per state; coverage fell to 88 of 176 cells and the harness still passed — a grown instance that opens a new action is explored; a reachable state never reached is an `untested` warning in the headline | ✅ | #339 |
 | 4 | The world grows with default params (`1`), so paths past a threshold need hand-written fixtures | ⬜ | |
 | 5 | No check that someone can end a stuck-able flow; `stuck` counts self-loops as exits | ⬜ | |
 | 6 | Declaration issues name no fix; a YAML-unquoted enum value reads `unknown root 'budget'` — every issue code now has its fix, and that case says YAML dropped the quotes | ✅ | #338 |
@@ -195,7 +195,8 @@ Not started. Plans: [`roadmap.md`](roadmap.md).
      the model is not cut to one invariant's cone of influence (done by hand, outside the
      repository, on 2026-12-02: each slice finished in seconds);
    - the small world grows with one person per role, so a state behind `count: 2` approvals is
-     reported unreachable from the examples (the recall's `closed`);
+     reported unreachable from the examples (the recall's `closed`), now an `untested` warning
+     that names its 6 cells;
    - identities from outside (a GitHub user to an actor).
    - an object nobody can move (a state not final, where every person's action is refused) is now
      a harness warning (`stuck`), judged on the small world only; TLC does not check it.
