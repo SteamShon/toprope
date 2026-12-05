@@ -17,7 +17,8 @@ from ..decl.models import Action, Domain, Param
 from ..semantics.model import ReferenceModel
 from ..semantics.types import Actor, Command
 
-MAX_GROWTH_STEPS = 500     # BFS bound: a small world, never an exhaustive one
+MAX_GROWTH_STEPS = 500     # BFS bound on instances explored: a small world, never an exhaustive one
+MAX_GROWTH_ATTEMPTS = 50_000   # and on commands tried, with the params read off each target
 
 
 @dataclass(frozen=True)
@@ -139,21 +140,30 @@ def grow_world(d: Domain, clock: Callable[[], datetime] | None = None) -> SmallW
     opened: dict[tuple[str, str | None], set[str]] = {}
 
     def attempts(inst: Instance):
+        """Each action some role can take here: with the default params, and with params read off
+        the target (`fitparams.py`), which reach what only a value at a limit reaches."""
         nonlocal n
+        from ..semantics.interpreter import ObjectView
+        from .fitparams import fitted_params
         for name, a in d.actions.items():
             if a.target != inst.obj:
                 continue
-            params = default_params(d, a, fixtures, clock)
-            for role, actor in actors.items():
-                n += 1
-                clone = f"{inst.data['id']}~g{n}"
-                m.seed(inst.obj, {**copy.deepcopy(inst.data), "id": clone})
-                out = m.execute(Command(actor, name, clone, params))
-                if out.ok and out.state is not None:
-                    yield name, role, params, out.state
-                    break   # one role taking an action is enough
+            base = default_params(d, a, fixtures, clock)
+            view = ObjectView(d, inst.obj, inst.data, m.lookup)
+            for params in [base, *fitted_params(a, lambda prm, act=next(iter(actors.values())):
+                                                m.interp._env(view, act, prm), base)]:
+                for role, actor in actors.items():
+                    n += 1
+                    clone = f"{inst.data['id']}~g{n}"
+                    m.seed(inst.obj, {**copy.deepcopy(inst.data), "id": clone})
+                    out = m.execute(Command(actor, name, clone, params))
+                    if out.ok and out.state is not None:
+                        yield name, role, params, out.state
+                        break   # one role taking it with these params is enough
 
-    while frontier and n < MAX_GROWTH_STEPS:
+    explored = 0
+    while frontier and explored < MAX_GROWTH_STEPS and n < MAX_GROWTH_ATTEMPTS:
+        explored += 1
         inst = frontier.pop(0)
         key = (inst.obj, inst.state_of(d))
         for name, role, params, state in list(attempts(inst)):
@@ -163,7 +173,7 @@ def grow_world(d: Domain, clock: Callable[[], datetime] | None = None) -> SmallW
             nkey = (inst.obj, nxt.state_of(d))
             if nkey not in seen:
                 add(nxt)
-            elif n < MAX_GROWTH_STEPS:
+            elif n < MAX_GROWTH_ATTEMPTS:
                 more = {a for a, *_ in attempts(nxt)} - opened.get(nkey, set())
                 if more:
                     opened.setdefault(nkey, set()).update(more)
