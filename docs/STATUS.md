@@ -212,7 +212,7 @@ when, who decided and what it changed, in the commit store, under the rule that 
 
 | # | Item | Status | PRs |
 |---|---|---|---|
-| 1 | A decision record in the commit store (`question`, `facts`, `decided_by`, `changes`, `evidence`, `recorded`); an agent's is `proposed`, a person confirms | ⬜ | |
+| 1 | A decision record in the commit store (`question`, `facts`, `decided_by`, `changes`, `evidence`, `recorded`); an agent's is `proposed`, a person confirms | ✅ | (this PR) |
 | 2 | A binding change is a decision: a changed `runs_on` without one is reported | ⬜ | |
 | 3 | A decision left in a chat thread or a pull request is captured after the fact (`recorded: after`, `discussion` evidence) | ⬜ | |
 | 4 | A question the base cannot answer writes a `missing-source` gap signal; `toprope gaps report` counts them | ⬜ | |

@@ -427,6 +427,15 @@ The evidence a commit cites, with its strength (ADR-0041).
 | `DOMAIN` | the domain's name, as its declaration's `domain:` says |
 | `COMMIT` | a commit id, e.g. 4-b0c8834e25d9bbc7 |
 
+### `toprope-commits decisions`
+
+The decisions recorded, with their questions and facts (ADR-0072).
+
+| Argument | What |
+|---|---|
+| `DOMAIN` | the domain's name, as its declaration's `domain:` says |
+| `COMMIT` | only those that changed this commit |
+
 ### `toprope-commits deployed`
 
 What a deploy environment runs.
