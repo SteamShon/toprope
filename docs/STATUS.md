@@ -205,6 +205,18 @@ one binding per operator left the rules unchanged, and a new major named both op
 | 3 | A composition member pins `domain: <name>@<major>`; loading refuses a chain that ends elsewhere | ✅ | #358 |
 | 4 | A shared domain's new major: every layer naming the old one fails to load and is named | ✅ | #359 |
 
+## Decision records (ADR-0072, umbrella `umbrella/decisions`, link: ④ ⑥)
+
+A decision on a rule, a binding or a fact is recorded with its question, the facts it used and as of
+when, who decided and what it changed, in the commit store, under the rule that only a person confirms.
+
+| # | Item | Status | PRs |
+|---|---|---|---|
+| 1 | A decision record in the commit store (`question`, `facts`, `decided_by`, `changes`, `evidence`, `recorded`); an agent's is `proposed`, a person confirms | ⬜ | |
+| 2 | A binding change is a decision: a changed `runs_on` without one is reported | ⬜ | |
+| 3 | A decision left in a chat thread or a pull request is captured after the fact (`recorded: after`, `discussion` evidence) | ⬜ | |
+| 4 | A question the base cannot answer writes a `missing-source` gap signal; `toprope gaps report` counts them | ⬜ | |
+
 ## Next
 
 1. Make `tla` and `cla` required checks (`v0.2.0` is released and tagged).
