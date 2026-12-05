@@ -166,6 +166,10 @@ gaps it showed in Toprope. Each is tested here on this repository's examples.
 | 4 | A freshness (`fresh_for`) can change without any check noticing: no case near its bound — the harness reads it a minute either side of the bound, and the change check warns when it grows | ✅ | #353 |
 | 5 | A policy's preconditions get no boundary-value cases, so a mistyped number passes — the change check evaluates a changed check and the old one at each one's limit, and warns with a value the new one lets through | ✅ | #354 |
 
+Rerun on these fixes, every seeded flaw is caught by the harness or by the change check. A changed
+precondition that reads no param (an automatic step doubled) is still invisible to the change check;
+the harness's `contradiction` finding catches that one.
+
 ## M0b, M2 to M5
 
 Not started. Plans: [`roadmap.md`](roadmap.md).
