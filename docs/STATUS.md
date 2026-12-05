@@ -226,7 +226,7 @@ answer writing its own `missing-source`, and a decision's facts checked against 
 |---|---|---|---|
 | 1 | A commit keeps the binding it was loaded through; `check_commit` reports binding changes against the decisions recorded | ✅ | #366 |
 | 2 | An MCP read of a fact the base does not hold answers so and writes `missing-source` (`read_fact`) | ✅ | (this PR) |
-| 3 | A decision's fact coordinate that the domain does not name, and that is not the organization's map's, is warned | ⬜ | |
+| 3 | A decision's fact coordinate that the domain does not name, and that is not the organization's map's, is warned | ✅ | (this PR) |
 
 ## Next
 
