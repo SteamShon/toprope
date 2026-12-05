@@ -256,7 +256,23 @@ coordinate `error:<id>` (ADR-0063 §1); `toprope gaps` lists them.
 | Error | Fix |
 |---|---|
 | No declared path from {…}.{…} to {…}.{…} {…}. | declare the missing transition or handoff, or aim for a state the map shows as reachable |
+| member {…}: {…} ends at {…}@{…}, but the composition was checked against {…} | check the member's policy and binding against {…}@{…}, then pin `domain: {…}@{…}` |
+| member {…}: {…} is a layer on {…}, not on {…} | point `declaration` at a layer on {…}, or pin `domain: {…}@{…}` |
 | no wiring leads there | wire a handoff toward that domain in the composition |
+
+## `src/toprope/decl/binding.py`
+
+| Error | Fix |
+|---|---|
+| a binding cannot declare {…}: a binding only names who and where (ADR-0071 §1) | put a rule that narrows in a policy, or a change to the shared rules in the domain |
+| binding {…} is for {…}, but {…} is {…}@{…} | point `from` at {…}'s file, or change `for` to {…}@{…} after checking the binding against that version |
+| binding {…} names `{…}` as observed, but {…} declares no such observed property | use `Object.property` of one it observes: {…} |
+| binding {…} names a role `{…}`, which {…} does not declare | use one of its roles: {…} |
+| binding {…} names an action `{…}`, which {…} does not declare | use one of its actions: {…} |
+| binding {…}: `from: {…}` is another binding | point `from` at the domain or the policy both bind; a company keeps one binding per layer |
+| binding {…}: `runs_on.{…}` lists no running part | list the parts that carry it, or leave the unit out |
+| binding {…}: `runs_on` names `{…}`, which is neither an action nor an object of {…} | bind an action ({…}) or an object ({…}); a whole domain is not bound down yet |
+| binding {…}: cannot read `from: {…}` ({…}) | point `from` at the domain or policy file it binds, relative to the binding |
 
 ## `src/toprope/decl/models.py`
 
@@ -291,11 +307,13 @@ coordinate `error:<id>` (ADR-0063 §1); `toprope gaps` lists them.
 | a policy cannot declare {…}: a policy only narrows the domain it builds on (ADR-0069) | add preconditions, invariants or rules here, or change the domain itself (its owner decides; record the need with `toprope-gaps`) |
 | policy {…} adds preconditions to `{…}`, which {…} does not declare | use one of {…}'s actions: {…} |
 | policy {…} is for {…}, but {…} is {…}@{…} | point `from` at {…}'s file, or change `for` to {…}@{…} after checking the policy against that version |
+| policy {…}: `from: {…}` is a binding, which only names who and where | point `from` at the domain or policy the binding is for; a binding is the top layer (ADR-0071 §1) |
 | policy {…}: `{…}` already has a precondition `{…}` | give the policy's precondition another id |
 | policy {…}: a rule `{…}` is already declared below it | give the policy's rule another id |
 | policy {…}: an invariant `{…}` is already declared below it | give the policy's invariant another id |
 | policy {…}: cannot read `from: {…}` ({…}) | point `from` at the file of the layer it builds on, relative to the policy |
 | policy {…}: its `from` chain loops or is longer than {…} | point each policy's `from` at the layer below it, ending at a domain |
+| {…} is now {…}@{…}, but these layers were checked against {…}@{…}: {…} | check each against {…}@{…} (run the harness on the top one), then change `for` in {…} to {…}@{…} (the layers above it keep theirs); a pinned composition moves its `domain` too |
 
 ## `src/toprope/decl/settings.py`
 

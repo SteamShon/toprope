@@ -443,6 +443,47 @@ objects:
   per observed property an action's preconditions read, with that property never recorded.
   It does not yet move a virtual clock past `fresh_for`; TLC does not model freshness.
 
+## A company's binding on a domain (ADR-0071)
+
+A binding names who and where for one company, on a domain or on a policy. It is a separate file
+from the policy: a policy says what is allowed and is owned by whoever owns the rules; a binding
+changes with reorganizations and migrations, which are not rule changes.
+
+```yaml
+binding: shop-a-ops
+for: shop-a@1                  # the layer it fills: a domain, or a policy on it
+from: shop-a.policy.yaml
+roles:                         # who
+  support: {team: cs-tier-2}
+actions:                       # where
+  refund_order: {system: payments-api}
+observed:                      # from which source, as `Object.property`
+  Order.days_since_purchase: {source: orders-db}
+runs_on:                       # down: which running parts carry an action or an object
+  refund_order: [payments-api/refund-job, ledger-stream/refund-sink]
+  Order: [orders-db]
+```
+
+- Every key names something the layer below declares: a role, an action, an observed property.
+  Loading refuses any other, and names the ones it could be.
+- Every value is the company's own name, opaque to Toprope.
+- `runs_on` maps an action or an object to the running parts that carry it, many-to-many: a
+  unit may run on several parts and a part may carry several units (`carried_by(b)` gives the
+  other direction). Toprope checks only that the unit exists; the parts' names come from the
+  company's own map. A whole domain is not bound down yet.
+- A binding adds no precondition, invariant, rule, setting or state; loading refuses them and
+  points to a policy.
+- A binding is the top layer: a policy or another binding cannot build on it.
+- `load_domain` on a binding returns the layer it binds; `binding_of(d)` gives its names.
+- Bindings hold company names. They live in the company's repository, never in this one.
+- **A shared domain's new major (ADR-0071 §4).** When the domain at the bottom of a chain moves to a
+  new `version`, every policy and binding above it was checked against the old one. Loading
+  refuses and names each layer, with the file whose `for` to change once they are checked; a
+  pinned composition moves its `domain` too. A change that keeps the `version` (a new optional
+  stage off by default, a setting with a default, a new action) loads under the old pin and the
+  harness checks it again. Count a change as a new major when a scenario or an invariant check of
+  a layer above would no longer pass unchanged.
+
 ## Handoffs
 
 A typed request from this domain into another domain's **published interface** (ADR-0022).
@@ -496,6 +537,21 @@ Compiling a composition checks:
 - every member
 - that every handoff is wired exactly as it declares
 - each wire's contract against the receiver's published major
+
+A company's composition pins the shared domain each member was checked against (ADR-0071 §3).
+The member's `declaration` may then be the domain, or the company's policy or binding on it:
+
+```yaml
+composition: shop
+version: 1
+members:
+  refunds: {declaration: shop.binding.yaml, interface: 1, domain: refunds@1}
+```
+
+Loading follows the chain down and refuses it when it ends at another domain or another major,
+naming the version to check the member's layers against. A member running from a commit is not
+compared: its version is the commit's number. A unit the shared domain lacks is added in a
+company-local domain that `builds_on` it (ADR-0063).
 
 At runtime, a receiver accepts only the handoffs wired to each action. Any other handoff is
 `denied: actor`. The composed world map joins the members at the wires, so path questions

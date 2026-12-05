@@ -12,15 +12,24 @@ from .yamlio import load_yaml
 
 def load_domain(path: str | Path) -> Domain:
     """Load and parse a `*.domain.yaml`, or a policy file (ADR-0069): then the domain its `for`
-    chain ends at, with each policy's additions. Raises pydantic.ValidationError on shape errors,
+    chain ends at, with each policy's additions; or a binding (ADR-0071): then the layer it binds,
+    with its names in `binding_of(d)`. Raises pydantic.ValidationError on shape errors,
     and ValueError, naming the fix once, where a policy or a setting does not fit the layer below it."""
     from pydantic import ValidationError
 
-    from .policy import plain, resolve
+    from . import binding as bindings
+    from .policy import moved_major, plain, resolve
     p = Path(path)
-    raw = resolve(load_yaml(p.read_text()), p.parent)
+    raw, where, bound = load_yaml(p.read_text()), p.parent, None
+    moved_major(raw, where, p.name)              # a shared domain's new major names every layer (ADR-0071 §4)
+    if bindings.is_binding(raw):                 # a company's names on the layer below (ADR-0071 §1)
+        bound = bindings.parse(raw)
+        raw, where = bindings.below(bound, where)
+    raw = resolve(raw, where)
+    if bound is not None:
+        bindings.check(bound, raw)
     try:
-        return Domain.model_validate(raw)
+        d = Domain.model_validate(raw)
     except ValidationError as e:
         # a setting or a policy that does not fit (ADR-0069) is one message, with its fix; a shape
         # error stays a ValidationError for the callers that report each field
@@ -28,7 +37,14 @@ def load_domain(path: str | Path) -> Domain:
             if all((x.get("ctx") or {}).get("error") is not None and not x.get("loc") for x in e.errors()):
                 raise ValueError(plain(e, doc="write it as docs/domain-schema.md shows")) from None
         raise
+    d._binding = bound
+    return d
 
 
-__all__ = ["Domain", "Element", "ReviewDiff", "check_handoffs", "review_contents", "review_diff", "review_elements", "Issue", "InterfaceDiff", "diff_interface", "interface",
+def binding_of(d: Domain):
+    """The company's binding a declaration was loaded through (ADR-0071 §1), or None."""
+    return d._binding
+
+
+__all__ = ["binding_of", "Domain", "Element", "ReviewDiff", "check_handoffs", "review_contents", "review_diff", "review_elements", "Issue", "InterfaceDiff", "diff_interface", "interface",
            "load_domain", "load_yaml", "validate_domain"]

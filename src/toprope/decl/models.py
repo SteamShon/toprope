@@ -558,6 +558,7 @@ class Domain(Strict):
 
     _unresolved: Any = PrivateAttr(default=None)    # (raw, policy settings) before settings were applied
     _declared: dict[str, str] = PrivateAttr(default_factory=dict)   # an expression as resolved -> as written
+    _binding: Any = PrivateAttr(default=None)       # the company's names it was loaded through (ADR-0071 §1)
 
     @model_validator(mode="wrap")
     @classmethod
@@ -606,4 +607,5 @@ def with_settings(d: Domain, assign: dict[str, Any]) -> Domain:
     out = Domain.model_validate(applied)
     out._unresolved = d._unresolved
     out._declared = declared
+    out._binding = d._binding
     return out
