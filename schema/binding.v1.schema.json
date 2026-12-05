@@ -1,0 +1,74 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://toprope.dev/schema/binding.v1.schema.json",
+  "description": "A company's binding on a domain or a policy (ADR-0071): names only, never rules.",
+  "type": "object",
+  "properties": {
+    "binding": {
+      "type": "string",
+      "pattern": "^[A-Za-z_][A-Za-z0-9_-]*$"
+    },
+    "version": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "for": {
+      "type": "string",
+      "pattern": "^[A-Za-z_][A-Za-z0-9_-]*@[1-9][0-9]*$"
+    },
+    "from": {
+      "type": "string"
+    },
+    "description": {
+      "type": "string"
+    },
+    "roles": {
+      "type": "object",
+      "propertyNames": {
+        "type": "string",
+        "pattern": "^[A-Za-z_][A-Za-z0-9_-]*$"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": {
+          "type": "string"
+        },
+        "description": "the company's own names, opaque to Toprope"
+      }
+    },
+    "actions": {
+      "type": "object",
+      "propertyNames": {
+        "type": "string",
+        "pattern": "^[A-Za-z_][A-Za-z0-9_-]*$"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": {
+          "type": "string"
+        },
+        "description": "the company's own names, opaque to Toprope"
+      }
+    },
+    "observed": {
+      "type": "object",
+      "propertyNames": {
+        "type": "string",
+        "pattern": "^[A-Za-z_][A-Za-z0-9_-]*\\.[A-Za-z_][A-Za-z0-9_-]*$"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": {
+          "type": "string"
+        },
+        "description": "the company's own names, opaque to Toprope"
+      }
+    }
+  },
+  "required": [
+    "binding",
+    "for",
+    "from"
+  ],
+  "additionalProperties": false
+}

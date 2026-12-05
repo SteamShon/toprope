@@ -160,6 +160,10 @@ def resolve(raw: dict[str, Any], where: Path) -> dict[str, Any]:
             raise ValueError(fixed(f"policy {p.policy}: cannot read `from: {p.from_}` ({e.strerror})",
                                    "point `from` at the file of the layer it builds on, relative to the policy")) from None
         where = nxt.parent
+        if isinstance(raw, dict) and "binding" in raw:
+            raise ValueError(fixed(f"policy {p.policy}: `from: {p.from_}` is a binding, which only names who and where",
+                                   "point `from` at the domain or policy the binding is for; a binding is the top "
+                                   "layer (ADR-0071 §1)"))
     for p in reversed(chain):
         raw = apply_policy(raw, p)
     out = {k: v for k, v in raw.items() if k != "_layer"}

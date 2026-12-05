@@ -199,7 +199,7 @@ composition pins the shared domain's major it was checked against.
 
 | # | Item | Status | PRs |
 |---|---|---|---|
-| 1 | A binding file (roles → teams, actions → systems, observed facts → sources), loaded on a domain or a policy; it names only, and refuses a key the layer below lacks | ⬜ | |
+| 1 | A binding file (roles → teams, actions → systems, observed facts → sources), loaded on a domain or a policy; it names only, and refuses a key the layer below lacks | ✅ | (this PR) |
 | 2 | `runs_on`: actions and objects → running parts, many-to-many | ⬜ | |
 | 3 | A composition member pins `domain: <name>@<major>`; loading refuses a chain that ends elsewhere | ⬜ | |
 | 4 | A shared domain's new major: every layer naming the old one fails to load and is named | ⬜ | |
