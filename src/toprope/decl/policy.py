@@ -35,6 +35,7 @@ class Policy(Strict):
     for_: Coordinate = Field(alias="for")
     from_: str = Field(alias="from")
     description: str | None = None
+    settings: dict[str, Any] = Field(default_factory=dict)       # a value, or `{min, max}` (ADR-0069 §2)
     preconditions: dict[str, list[Precondition]] = Field(default_factory=dict)
     invariants: list[Invariant] = Field(default_factory=list)
     rules: dict[str, Rule] = Field(default_factory=dict)
@@ -141,4 +142,7 @@ def resolve(raw: dict[str, Any], where: Path) -> dict[str, Any]:
         where = nxt.parent
     for p in reversed(chain):
         raw = apply_policy(raw, p)
-    return {k: v for k, v in raw.items() if k != "_layer"}
+    out = {k: v for k, v in raw.items() if k != "_layer"}
+    if chain:
+        out["_policy_settings"] = [(p.policy, dict(p.settings)) for p in reversed(chain)]
+    return out

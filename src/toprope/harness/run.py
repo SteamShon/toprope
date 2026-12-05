@@ -489,7 +489,27 @@ def run_harness(d: Domain, **kw: Any) -> Report:
     run_kw = {k: kw.pop(k) for k in ("explore_examples", "explore_depth", "races", "mechanical") if k in kw}
     if "attached" in kw and not kw["attached"]:
         kw.pop("attached")
-    return Harness(d, **kw).run(**run_kw)
+    report = Harness(d, **kw).run(**run_kw)
+    return _at_corners(d, report, kw, run_kw)
+
+
+def _at_corners(d: Domain, report: Report, kw: dict[str, Any], run_kw: dict[str, Any]) -> Report:
+    """Run again with each setting still open at its bounds (ADR-0069 §2), so what the checks prove
+    holds for every value an operator may set. A finding there names the values it needs."""
+    from ..decl.models import with_settings
+    from ..decl.settings import corners
+    if not d.settings or d._unresolved is None:
+        return report
+    checked = []
+    for assign in corners(d.settings):
+        at = ", ".join(f"{k}={v}" for k, v in sorted(assign.items()))
+        r = Harness(with_settings(d, assign), **kw).run(**run_kw)
+        checked.append(at)
+        for f in r.findings:
+            report.findings.append(Finding(f.kind, f.level, f"[settings {at}] {f.case}",
+                                           {**f.detail, "settings": assign}))
+    report.coverage["settings"] = {"running": {k: s.value for k, s in d.settings.items()}, "corners": checked}
+    return report
 
 
 __all__ = ["Finding", "Harness", "Instance", "Report", "run_harness"]

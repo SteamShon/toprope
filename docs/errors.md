@@ -296,6 +296,22 @@ coordinate `error:<id>` (ADR-0063 §1); `toprope gaps` lists them.
 | policy {…}: cannot read `from: {…}` ({…}) | point `from` at the file of the layer it builds on, relative to the policy |
 | policy {…}: its `from` chain loops or is longer than {…} | point each policy's `from` at the layer below it, ending at a domain |
 
+## `src/toprope/decl/settings.py`
+
+| Error | Fix |
+|---|---|
+| `{…}` reads `settings.{…}`, which the domain does not declare | declare it under `settings:`, or use one of: {…} |
+| policy {…} asks `{…}` for {…}..{…}, outside {…}..{…} set by {…} | a policy only narrows a setting: choose inside that range, or change the layer that set it |
+| policy {…} sets `{…}` to {…}, but {…} fixed it to {…} | leave `{…}` to {…}, or change it there |
+| policy {…} sets `{…}`, which the domain does not open | use one of its settings: {…}, or ask the domain's owner to open it (`toprope-gaps`) |
+| policy {…}: setting `{…}` is true or false, not {…} | write true or false |
+| policy {…}: setting `{…}` takes a number or `{min, max}`, not {…} | write a value in {…}..{…} |
+| setting `{…}` is boolean and has a range | drop `min` and `max` |
+| setting `{…}` needs `min` <= `max` | declare the range an operator may choose from, e.g. `{type: integer, min: 0, max: 50, default: 0}` |
+| setting `{…}`: default {…} is not true or false | write `default: false` |
+| setting `{…}`: default {…} is outside {…}..{…} | give a default inside the range |
+| {…}.{…}.{…}: `when`/`unless` names `{…}`, which is not a boolean setting | name a setting declared `{type: boolean}` |
+
 ## `src/toprope/deploy/__init__.py`
 
 | Error | Fix |

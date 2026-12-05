@@ -493,6 +493,19 @@ class BuildsOn(Strict):
         return v
 
 
+class Setting(Strict):
+    """A knob the domain opens, as it runs: its value, the range still open, and who set it
+    (ADR-0069 §2). Written by loading; a declaration declares its knobs under `settings:` with a
+    range and a default (decl/settings.py)."""
+
+    type: Literal["integer", "number", "boolean"]
+    value: Any
+    min: Any = None
+    max: Any = None
+    says: str | None = None
+    set_by: str = "domain"
+
+
 class Domain(Strict):
     domain: Ident
     version: Annotated[int, Field(ge=1)]
@@ -517,6 +530,23 @@ class Domain(Strict):
     world: World = Field(default_factory=World)
     scenarios: list[Scenario] = Field(default_factory=list)
     approval: Approval = Field(default_factory=Approval)
+    settings: dict[str, Setting] = Field(default_factory=dict)   # resolved at load (ADR-0069 §2)
+
+    _unresolved: Any = PrivateAttr(default=None)    # (raw, policy settings) before settings were applied
+
+    @model_validator(mode="wrap")
+    @classmethod
+    def _settings(cls, v: Any, handler: Any) -> Domain:
+        """Apply settings (ADR-0069 §2) on every path a declaration is validated by: from a file,
+        a commit, a draft. A policy's values come under `_policy_settings` (decl/policy.py)."""
+        if not isinstance(v, dict) or not _unapplied(v):
+            return handler(v)
+        from .settings import apply_settings
+        raw = {k: x for k, x in v.items() if k != "_policy_settings"}
+        layers = list(v.get("_policy_settings") or [])
+        d = handler(apply_settings(raw, layers))
+        d._unresolved = (raw, layers)
+        return d
 
     @model_validator(mode="after")
     def _not_yet(self) -> Domain:
@@ -524,3 +554,25 @@ class Domain(Strict):
             if getattr(self, key):
                 raise not_yet(key, milestone, key)
         return self
+
+
+def _unapplied(v: dict[str, Any]) -> bool:
+    if "_policy_settings" in v:
+        return True
+    st = v.get("settings")
+    if isinstance(st, dict) and any(isinstance(x, dict) and "value" not in x for x in st.values()):
+        return True
+    for tr in (v.get("transitions") or {}).values():
+        for row in ((tr or {}).get("matrix") or {}).values():
+            if any(isinstance(c, dict) and ({"when", "unless"} & set(c)) for c in (row or {}).values()):
+                return True
+    return False
+
+
+def with_settings(d: Domain, assign: dict[str, Any]) -> Domain:
+    """`d` with some settings at other values in their open range (the harness's corners)."""
+    from .settings import apply_settings
+    raw, layers = d._unresolved
+    out = Domain.model_validate(apply_settings(raw, layers, assign))
+    out._unresolved = d._unresolved
+    return out
