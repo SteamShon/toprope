@@ -313,6 +313,7 @@ coordinate `error:<id>` (ADR-0063 §1); `toprope gaps` lists them.
 | policy {…}: an invariant `{…}` is already declared below it | give the policy's invariant another id |
 | policy {…}: cannot read `from: {…}` ({…}) | point `from` at the file of the layer it builds on, relative to the policy |
 | policy {…}: its `from` chain loops or is longer than {…} | point each policy's `from` at the layer below it, ending at a domain |
+| {…} is now {…}@{…}, but these layers were checked against {…}@{…}: {…} | check each against {…}@{…} (run the harness on the top one), then change `for` in {…} to {…}@{…}; a pinned composition moves its `domain` too |
 
 ## `src/toprope/decl/settings.py`
 

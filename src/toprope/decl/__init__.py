@@ -18,9 +18,10 @@ def load_domain(path: str | Path) -> Domain:
     from pydantic import ValidationError
 
     from . import binding as bindings
-    from .policy import plain, resolve
+    from .policy import moved_major, plain, resolve
     p = Path(path)
     raw, where, bound = load_yaml(p.read_text()), p.parent, None
+    moved_major(raw, where, p.name)              # a shared domain's new major names every layer (ADR-0071 §4)
     if bindings.is_binding(raw):                 # a company's names on the layer below (ADR-0071 §1)
         bound = bindings.parse(raw)
         raw, where = bindings.below(bound, where)
