@@ -332,6 +332,38 @@ property, a state, an action on it, an invariant over it) is an `extends-domain`
 belong in the domain. What it declares on its own objects is local and raises nothing. It never
 changes behavior: the declaration runs as written, with or without `builds_on`.
 
+## An operator's policy on a domain (ADR-0069)
+
+A policy file holds one operator's own rules on a shared domain, so the domain file stays the same
+for every operator. It names the layer it builds on, and adds only what narrows:
+
+```yaml
+policy: northwind-agency
+version: 1
+for: ad-ops@2                  # the layer below: a domain (`domain@version`) or a policy (`policy@version`)
+from: ad-ops.domain.yaml       # that layer's file, relative to this one
+preconditions:                 # added after the action's own
+  propose_budget_change:
+    - id: let-it-settle
+      check: params.daily_budget <= target.daily_budget or target.days_since_change >= 7
+      reason: A raise waits a full weekly cycle after the last change.
+invariants: []                 # the operator's own, on the domain's objects
+rules: {}                      # outcome rules (ADR-0048): who must approve what
+```
+
+- Pass the policy file wherever a declaration goes (`--domain`, a composition member). Loading
+  follows `for` down to the domain and gives one declaration; every surface (gate, MCP, shell,
+  harness, TLC) sees the combination.
+- A policy may not declare objects, properties, actions, transitions, roles, or any other part of
+  the domain, and may not reuse an id the layers below declare. Narrowing only removes moves, so
+  every invariant the domain's checks proved still holds under any policy. Whether flows still end
+  is checked on the combination.
+- Policies stack: a client's policy can build on an agency's, by the same rules.
+- A refusal from a policy's element names it: `... [policy:northwind-agency/let-it-settle]`, and
+  its fix says the policy's owner can change it.
+- Settings the domain opens for a policy to set, and observed facts with a freshness, come next
+  (ADR-0069 §2 and §3).
+
 ## Handoffs
 
 A typed request from this domain into another domain's **published interface** (ADR-0022).

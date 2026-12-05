@@ -283,6 +283,19 @@ coordinate `error:<id>` (ADR-0063 §1); `toprope gaps` lists them.
 | an effect is exactly one of `set`, `create` or `call` | split the effect so each has one of `set`, `create` or `call` |
 | approvals are recorded on the object they are for, so a create action cannot have them (ADR-0066 §2) | create the object first, then give `approvals` to an action with a `target` |
 
+## `src/toprope/decl/policy.py`
+
+| Error | Fix |
+|---|---|
+| a policy cannot declare {…}: a policy only narrows the domain it builds on (ADR-0069) | add preconditions, invariants or rules here, or change the domain itself (its owner decides; record the need with `toprope-gaps`) |
+| policy {…} adds preconditions to `{…}`, which {…} does not declare | use one of {…}'s actions: {…} |
+| policy {…} is for {…}, but {…} is {…}@{…} | point `from` at {…}'s file, or change `for` to {…}@{…} after checking the policy against that version |
+| policy {…}: `{…}` already has a precondition `{…}` | give the policy's precondition another id |
+| policy {…}: a rule `{…}` is already declared below it | give the policy's rule another id |
+| policy {…}: an invariant `{…}` is already declared below it | give the policy's invariant another id |
+| policy {…}: cannot read `from: {…}` ({…}) | point `from` at the file of the layer it builds on, relative to the policy |
+| policy {…}: its `from` chain loops or is longer than {…} | point each policy's `from` at the layer below it, ending at a domain |
+
 ## `src/toprope/deploy/__init__.py`
 
 | Error | Fix |
@@ -657,11 +670,6 @@ coordinate `error:<id>` (ADR-0063 §1); `toprope gaps` lists them.
 | Undecided. | the declaration has not decided `{…}` when the {…} is {…}: decide that cell of {…}'s transition matrix in the declaration (a person confirms it) |
 | {…} | {…} applies when the {…} is {…} for {…}: ask a person with that role to take it |
 | {…} | {…} applies when the {…} is {…}; move the {…} there first, or take an action that `allowed` (CLI) or `allowed_actions` (MCP) lists for it |
-| {…} | ask a person to take it{…} |
-| {…} | the action is allowed when `{…}` holds; change the object or the params first |
-| {…} | ask a person with {…} to take it{…} |
-| {…} | the action is allowed when {…} holds; change the object or the params first |
-| {…} | the result must keep {…} true; change the params or the object first |
 | {…} may not {…}. | ask a person with {…} to take it{…} |
 
 ## `src/toprope/shell/cli.py`

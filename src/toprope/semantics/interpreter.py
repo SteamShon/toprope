@@ -313,7 +313,8 @@ class Interpreter:
                 return False
         for rid, rule in covering(d, cmd.action, frm):
             if not meets(rule, cmd.actor.kind, cmd.actor.roles, principal.roles if principal else None, rule_check):
-                return deny(rid, refusals.rule_unmet(rule.reason, rule.requires, cmd.actor.kind, self.person_route))
+                return deny(rid, refusals.rule_unmet(rule.reason, rule.requires, cmd.actor.kind, self.person_route,
+                                                     _layer_of(rule, rid)))
 
         for pre in action.preconditions:                                                    # step 6
             try:
@@ -322,7 +323,7 @@ class Interpreter:
                 return deny(pre.id, fixed(f"{pre.reason} (could not evaluate: {e})",
                                           "give the params the check reads, or fix the check in the declaration"))
             if not passed:
-                return deny(pre.id, refusals.precondition(pre.reason, pre.check, d))
+                return deny(pre.id, refusals.precondition(pre.reason, pre.check, d, _layer_of(pre, pre.id)))
 
         new = copy.deepcopy(current)                                                        # step 9
         changes: dict[str, Any] = {}
@@ -363,7 +364,8 @@ class Interpreter:
         for inv in self.violated_invariants(obj, new, lookup, cmd.actor, cmd.params):        # step 10
             ev = Event("InvariantGuardTriggered", stream, obj, kind="attempt",
                        payload={"action": cmd.action, "invariant": inv.id, "reason": inv.reason}, **meta)
-            return Decision(Outcome("rejected", "invariant-guard", refusals.invariant(inv.reason, inv.check, d), state),
+            return Decision(Outcome("rejected", "invariant-guard", refusals.invariant(inv.reason, inv.check, d,
+                                                                                _layer_of(inv, inv.id)), state),
                             (), (ev,))
 
         approved_by: list[dict[str, Any]] = []
@@ -610,7 +612,8 @@ class Interpreter:
                                        rule_check)), None)
             if unmet is not None:
                 rid, r = unmet
-                out[name] = (rid, refusals.rule_unmet(r.reason, r.requires, actor.kind, self.person_route))
+                out[name] = (rid, refusals.rule_unmet(r.reason, r.requires, actor.kind, self.person_route,
+                                                      _layer_of(r, rid)))
                 continue
             out[name] = None
             for pre in a.preconditions:
@@ -621,6 +624,12 @@ class Interpreter:
                 except EvalError:
                     passed = False
                 if not passed:
-                    out[name] = (pre.id, refusals.precondition(pre.reason, pre.check, self.d))
+                    out[name] = (pre.id, refusals.precondition(pre.reason, pre.check, self.d, _layer_of(pre, pre.id)))
                     break
         return out
+
+
+def _layer_of(el: Any, rid: str) -> tuple[str, str] | None:
+    """(policy, id) for an element a policy added (ADR-0069), else None."""
+    src = getattr(el, "source", None)
+    return (src.ref, rid) if src is not None and src.kind == "policy" and src.ref else None
