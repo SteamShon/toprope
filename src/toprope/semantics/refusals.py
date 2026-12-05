@@ -15,7 +15,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any
 
-from ..decl.models import ActorRule, ByRole, Deny, Domain, Target
+from ..decl.models import RESERVED_ACTORS, ActorRule, ByRole, Deny, Domain, Target
 from ..errors import fixed
 
 ALLOWED = "take an action that `allowed` (CLI) or `allowed_actions` (MCP) lists for it"
@@ -170,11 +170,39 @@ def _now(d: Domain | None, values: Sequence[tuple[str, Any]]) -> str:
     return "; now " + ", ".join(f"{p} is {_value(v)}" for p, v in values)
 
 
+def _to(cell: Any) -> str | None:
+    """Where a plain matrix cell moves the object; None for a deny, `n/a`, `undecided` or a by-role cell."""
+    if isinstance(cell, Target):
+        return cell.to
+    return cell if isinstance(cell, str) and cell not in ("n/a", "undecided") else None
+
+
+def _instead(d: Domain | None, action: str, at: tuple[str, Any] | None) -> str:
+    """Other actions that move the object, from where it is, to where this action would, taken by
+    other actors: the way on when the params are not what is wrong, e.g. a person's approval for a
+    step a rule may not take (item 3 round 3). An action that keeps the object where it is names none."""
+    if d is None or at is None or at[0] not in d.transitions or action not in d.actions:
+        return ""
+    obj, state = at
+    row = d.transitions[obj].matrix.get(state, {})
+    to = _to(row.get(action))
+    if to is None or to == state:
+        return ""
+    mine = list(d.actions[action].actor)
+    alts = [(n, d.actions[n].actor) for n, c in row.items()
+            if n != action and n in d.actions and _to(c) == to and list(d.actions[n].actor) != mine
+            and any((r.role if isinstance(r, ActorRule) else r) not in RESERVED_ACTORS for r in d.actions[n].actor)]
+    return "".join(f", or have someone with {_roles(actor)} take `{n}`, which also moves the {obj} to {to}"
+                   for n, actor in alts)
+
+
 def precondition(reason: str, check: str, d: Domain | None = None, layer: tuple[str, str] | None = None,
-                 now: Sequence[tuple[str, Any]] = ()) -> str:
-    """A precondition that does not hold, in the domain's words."""
+                 now: Sequence[tuple[str, Any]] = (), action: str = "", at: tuple[str, Any] | None = None) -> str:
+    """A precondition that does not hold, in the domain's words. `at` is the target's object type
+    and state, for naming another way to the same state."""
     return fixed(*_layer(reason, f"the action is allowed when {_check(d, check)} holds{_here(d, check)}"
-                                 f"{_now(d, now)}; change the object or the params first", layer), verbatim=True)
+                                 f"{_now(d, now)}; change the object or the params first{_instead(d, action, at)}",
+                         layer), verbatim=True)
 
 
 def invariant(reason: str, check: str, d: Domain | None = None, layer: tuple[str, str] | None = None) -> str:

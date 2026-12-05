@@ -189,6 +189,22 @@ world:                      # the expert's examples; the compiler grows a small 
     resulting state before the event is appended (ADR-0012). If the guard triggers, the
     declaration is inconsistent: its matrix allows a transition that its invariants forbid.
     It is not a normal denial.
+- **What a precondition's refusal tells the caller.** It keeps the declared `reason`, then says
+  what must hold and what the target holds now, so the caller can fix its request without guessing:
+  `the action is allowed when \`target.days_since_change >= settings.settle_days\` holds (here
+  settings.settle_days is 7); now target.days_since_change is 2; change the object or the params
+  first`. When another action, taken by other actors, moves the object from its state to where this
+  one would, the refusal names it: `..., or have someone with the role lead take \`approve\`, which also
+  moves the Change to approved`. A step a rule may not take is then shown its way on through a
+  person.
+  - **Everything the check reads is shown to whoever is refused**: the check itself, the value of
+    each setting it reads, and the value of each `target` path it reads, followed through links
+    (`target.account.max_daily_budget`). Toprope cannot hide a value from a caller yet: `read`
+    (ADR-0042 §3) is refused at load until M0b, and the refusal text already hides the check and
+    its values for a domain that declares it. Until then, a value that some caller must not see
+    does not belong in a check that caller can reach. Keep it out of the domain, or give the
+    action only to callers who may see it. Hiding a value in your own tool's listing does not
+    hide it in the refusal.
 - **Invariants** are checked after every step of every generated test, at every level. The
   model interpreter runs **without** the guard, so it reports the violation itself. Runtime
   levels run **with** it, so they report an `InvariantGuardTriggered` event at the same step.
