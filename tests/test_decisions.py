@@ -106,3 +106,11 @@ def test_a_fact_coordinate_the_domain_does_not_name_is_warned(store):
     bare = st.decide("ad-ops", question="q", facts=[FACT], changes=[{"kind": "fact", "ref": "map:x"}],
                      decided_by="ana", by="ana", by_kind="person")
     assert bare["warnings"] == []                                         # no commits: nothing to check against
+
+
+def test_a_fact_coordinate_out_of_form_is_refused(store):
+    st, c = store
+    with pytest.raises(CommitError) as e:
+        decide(st, c, facts=[{**FACT, "coordinate": "the traffic last week"}])
+    assert "is not a coordinate" in str(e.value) and "Fix:" in str(e.value)
+    assert st.decisions("example") == []

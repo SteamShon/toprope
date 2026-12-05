@@ -276,6 +276,12 @@ coordinate `error:<id>` (ADR-0063 §1); `toprope gaps` lists them.
 | member {…}: {…} is a layer on {…}, not on {…} | point `declaration` at a layer on {…}, or pin `domain: {…}@{…}` |
 | no wiring leads there | wire a handoff toward that domain in the composition |
 
+## `src/toprope/coordinates.py`
+
+| Error | Fix |
+|---|---|
+| {…} is not a coordinate | write `Object.property` or a name as the domain declares it, or `<scheme>:<path>` for the organization's map (e.g. `map:team/growth`), with no spaces |
+
 ## `src/toprope/decl/binding.py`
 
 | Error | Fix |
@@ -391,7 +397,6 @@ coordinate `error:<id>` (ADR-0063 §1); `toprope gaps` lists them.
 
 | Error | Fix |
 |---|---|
-| a missing source needs the fact's coordinate | give it, e.g. Campaign.daily_cap |
 | unknown gap kind {…} | use one of {…} |
 | unknown source kind {…} | use one of {…} |
 

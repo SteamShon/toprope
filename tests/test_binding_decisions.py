@@ -43,7 +43,7 @@ def test_a_decision_naming_the_new_binding_says_so_instead(tmp_path):
     new, old = _pair(tmp_path)
     st = CommitStore(tmp_path / "commits")
     st.decide("refunds", question="Where does refund_order run now that the ledger sink is retired?",
-              facts=[{"coordinate": "ledger-stream/refund-sink.status", "source": "ops:retired.md#L1",
+              facts=[{"coordinate": "map:part/ledger-stream/refund-sink.status", "source": "ops:retired.md#L1",
                      "as_of": "2026-12-05T09:00:00+00:00"}],
               changes=[{"kind": "binding", "ref": binding_ref(binding_of(new))}], **ANA)
     rows = [r for r in _capability(change_check(new, old, examples=5, decisions=st.decisions("refunds")))

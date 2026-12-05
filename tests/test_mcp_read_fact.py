@@ -59,3 +59,9 @@ def test_a_fact_no_source_holds_writes_missing_source(log):
 def test_an_unknown_source_kind_is_refused(log):
     res = read({"object_id": "O-1", "property": "refund_reason", "source_kind": "rumour"})
     assert res.is_error and "unknown source kind" in res.content[0].text
+
+
+def test_a_property_out_of_form_is_refused_and_writes_nothing(log):
+    res = read({"object_id": "O-1", "property": "refund reason"})
+    assert res.is_error and "is not a coordinate" in res.content[0].text
+    assert gaps.read(log) == []
