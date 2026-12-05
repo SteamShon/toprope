@@ -83,3 +83,64 @@ def fitted_params(a: Action, env_for: Any, base: dict[str, Any]) -> list[dict[st
         if cand != base and cand not in out:
             out.append(cand)
     return out[:MAX_VARIANTS]
+
+
+def _flip(f: Any, lo: int, hi: int) -> int | None:
+    """The first integer in (lo, hi] where `f` differs from `f(lo)`, for a check that changes once."""
+    try:
+        a, b = f(lo), f(hi)
+    except EvalError:
+        return None
+    if a == b or not isinstance(a, bool) or not isinstance(b, bool):
+        return None
+    while hi - lo > 1:
+        mid = (lo + hi) // 2
+        try:
+            if f(mid) == a:
+                lo = mid
+            else:
+                hi = mid
+        except EvalError:
+            return None
+    return hi
+
+
+def carried_params(d: Any, a: Action, data: dict[str, Any], base: dict[str, Any],
+                   env_at: Any) -> list[dict[str, Any]]:
+    """Params that carry a limit from another action's check into this one (the PoC rerun's
+    seeded flaw G5). When this action sets `target.p` from `params.q` and another action on the
+    same object compares `target.p`, `q` takes the values either side of where that comparison
+    changes on this target: a proposal just inside and just past the step another action approves
+    by rule. `env_at(action, data)` gives the evaluation environment for that action on `data`."""
+    out: list[dict[str, Any]] = []
+    for eff in a.effects:
+        for key, val in (eff.set or {}).items():
+            if not (isinstance(key, str) and key.startswith("target.") and isinstance(val, str)
+                    and val.startswith("params.")):
+                continue
+            prop, q = key.split(".", 1)[1], val.split(".", 1)[1]
+            spec = a.params.get(q)
+            if spec is None or spec.type not in ("integer", "number") or spec.many:
+                continue
+            nums = [abs(v) for v in data.values() if isinstance(v, (int, float)) and not isinstance(v, bool)]
+            hi = max([1000, *nums]) * 100
+            for name, x in d.actions.items():
+                if x is a or x.target != a.target:
+                    continue
+                for pre in x.preconditions:
+                    try:
+                        tree = parse(pre.check)
+                    except Exception:
+                        continue
+                    for c in _compares(tree):
+                        if _reads_params(c) or not any(p.root == "target" and p.attrs[:1] == (prop,)
+                                                       for p in paths_read(c)):
+                            continue
+                        t = _flip(lambda v, c=c, name=name: evaluate(c, env_at(name, {**data, prop: v})), 0, hi)
+                        if t is None:
+                            continue
+                        for v in (t - 1, t):
+                            cand = {**base, q: _typed(spec, v)}
+                            if cand != base and cand not in out:
+                                out.append(cand)
+    return out[:MAX_VARIANTS]
