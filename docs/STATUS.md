@@ -235,7 +235,7 @@ The last two items the stage-3 PoC rerun left.
 | # | Item | Status | PRs |
 |---|---|---|---|
 | 1 | A decision may name one key of a binding (`<binding>@<hash>#runs_on.x`); a change to other keys still needs its own | ✅ | (this PR) |
-| 2 | A coordinate has one form, `Object.property` (or a name) in the domain or `<scheme>:<path>` in the organization's map; `missing-source` and decisions refuse anything else | ⬜ | |
+| 2 | A coordinate has one form, `Object.property` (or a name) in the domain or `<scheme>:<path>` in the organization's map; `missing-source` and decisions refuse anything else | ✅ | (this PR) |
 
 ## Next
 

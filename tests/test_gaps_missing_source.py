@@ -56,3 +56,16 @@ def test_toprope_gaps_missing_records_one(log, capsys):
     main(["--json"])
     [row] = [r for r in json.loads(capsys.readouterr().out)["gaps"] if r["kind"] == "missing-source"]
     assert (row["kind"], row["coord"], row["source_kind"]) == ("missing-source", "Order.refund_reason", "code")
+
+
+@pytest.mark.parametrize("coord", ["the daily cap", "Campaign.daily cap", "Campaign..cap", "Campaign.a.b",
+                                   "Map:team/growth", "map:", ":x"])
+def test_a_coordinate_has_one_form(log, coord):
+    """The stage-3 PoC rerun: a coordinate was free text. Now it is `Object.property` or a name in the
+    domain, or `<scheme>:<path>` in the organization's map."""
+    with pytest.raises(ValueError) as e:
+        gaps.missing_source(coord, "chat")
+    assert "is not a coordinate" in str(e.value) and "Fix:" in str(e.value)
+    assert gaps.read(log) == []
+    for ok in ("Campaign.daily_cap", "record_applied", "map:team/growth", "lineage:jobs/meta-writer.py"):
+        gaps.missing_source(ok, "chat")

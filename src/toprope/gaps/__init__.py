@@ -111,10 +111,9 @@ def missing_source(coord: str, source_kind: str, *, question: str = "", where: s
     if source_kind not in SOURCE_KINDS:
         from ..errors import fixed
         raise ValueError(fixed(f"unknown source kind {source_kind!r}", f"use one of {', '.join(SOURCE_KINDS)}"))
-    if not (coord or "").strip():
-        from ..errors import fixed
-        raise ValueError(fixed("a missing source needs the fact's coordinate", "give it, e.g. Campaign.daily_cap"))
-    return record("missing-source", coord.strip(), where,
+    from ..coordinates import check
+    coord = check(coord)                          # one form, so one fact is counted once (ADR-0072)
+    return record("missing-source", coord, where,
                   extra={"source_kind": source_kind, "question": " ".join(question.split())})
 
 

@@ -166,7 +166,12 @@ def _decision(question: str, facts: list[dict[str, Any]], changes: list[dict[str
             datetime.fromisoformat(str(f["as_of"]))
         except ValueError:
             raise CommitError(fixed(f"`as_of` {f['as_of']!r} is not a time", "give an ISO time, e.g. 2026-12-05T09:00:00+00:00")) from None
-        fs.append({"coordinate": str(f["coordinate"]), "source": str(f["source"]), "as_of": str(f["as_of"])})
+        from ..coordinates import check as coordinate
+        try:
+            coord = coordinate(str(f["coordinate"]))
+        except ValueError as e:
+            raise CommitError(str(e)) from None
+        fs.append({"coordinate": coord, "source": str(f["source"]), "as_of": str(f["as_of"])})
     if not changes:
         raise CommitError(fixed("a decision changed nothing", f"name what it changed: one of {', '.join(CHANGE_KINDS)}, by id"))
     cs = []
@@ -194,11 +199,12 @@ def _decision(question: str, facts: list[dict[str, Any]], changes: list[dict[str
 def _unnamed_facts(facts: list[dict[str, Any]], decl: dict[str, Any]) -> list[str]:
     """A warning for each fact coordinate the domain does not name (`Object.property`, an object or
     an action). A coordinate with a scheme (`map:…`) is the organization's map's, not checked here."""
+    from ..coordinates import is_map
     objects, actions = decl.get("objects") or {}, decl.get("actions") or {}
     out = []
     for f in facts:
         coord = f["coordinate"]
-        if ":" in coord:
+        if is_map(coord):
             continue
         obj, _, prop = coord.partition(".")
         known = (obj in objects and (not prop or prop in ((objects[obj] or {}).get("properties") or {}))) \
