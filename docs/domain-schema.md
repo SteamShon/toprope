@@ -531,6 +531,21 @@ Compiling a composition checks:
 - that every handoff is wired exactly as it declares
 - each wire's contract against the receiver's published major
 
+A company's composition pins the shared domain each member was checked against (ADR-0071 §3).
+The member's `declaration` may then be the domain, or the company's policy or binding on it:
+
+```yaml
+composition: shop
+version: 1
+members:
+  refunds: {declaration: shop.binding.yaml, interface: 1, domain: refunds@1}
+```
+
+Loading follows the chain down and refuses it when it ends at another domain or another major,
+naming the version to check the member's layers against. A member running from a commit is not
+compared: its version is the commit's number. A unit the shared domain lacks is added in a
+company-local domain that `builds_on` it (ADR-0063).
+
 At runtime, a receiver accepts only the handoffs wired to each action. Any other handoff is
 `denied: actor`. The composed world map joins the members at the wires, so path questions
 cross domains.

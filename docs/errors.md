@@ -256,6 +256,8 @@ coordinate `error:<id>` (ADR-0063 §1); `toprope gaps` lists them.
 | Error | Fix |
 |---|---|
 | No declared path from {…}.{…} to {…}.{…} {…}. | declare the missing transition or handoff, or aim for a state the map shows as reachable |
+| member {…}: {…} ends at {…}@{…}, but the composition was checked against {…} | check the member's policy and binding against {…}@{…}, then pin `domain: {…}@{…}` |
+| member {…}: {…} is a layer on {…}, not on {…} | point `declaration` at a layer on {…}, or pin `domain: {…}@{…}` |
 | no wiring leads there | wire a handoff toward that domain in the composition |
 
 ## `src/toprope/decl/binding.py`

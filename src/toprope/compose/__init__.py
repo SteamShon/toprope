@@ -9,7 +9,9 @@ through published interfaces. A `*.composition.yaml` declares a system's members
     wiring:
       - {from: authoring.deliver, to: delivery.request_delivery}
 
-A member's key is its declared `domain` name. `from` is `<member>.<handoff>`, `to` is
+A member's `declaration` may be a domain, or a company's policy or binding on one; `domain:
+<name>@<major>` pins the shared domain it was checked against (ADR-0071 §3), and loading refuses a
+chain that ends elsewhere. A member's key is its declared `domain` name. `from` is `<member>.<handoff>`, `to` is
 `<member>.<action>`. Compiling checks every member, that every handoff is wired exactly as it
 declares, and each wire's contract against the receiver's published interface major.
 """
@@ -27,14 +29,16 @@ from pydantic import Field, ValidationError
 
 from ..decl import Domain, Issue, check_handoffs, load_domain, load_yaml, validate_domain
 from ..decl.models import Ident, Strict
+from ..decl.policy import Coordinate
 from ..errors import fixed
 
 FORMAT = "toprope.world-map.composed/1"
 
 
 class Member(Strict):
-    declaration: str
+    declaration: str                                # a domain, or a policy or a binding on one (ADR-0071 §3)
     interface: Annotated[int, Field(ge=1)] = 1      # the member's published interface major
+    domain: Coordinate | None = None                # the shared domain's `<name>@<major>` it was checked against
 
 
 class Wire(Strict):
@@ -84,7 +88,23 @@ def load_composition(path: str | Path, commits: Any = None) -> Composition:
                              else load_domain(p.parent / m.declaration))
         except (OSError, ValidationError) as e:
             raise ValueError(f"member {name}: {m.declaration}: {e}") from None
+        if m.domain is not None and running is None:
+            pinned(name, m, domains[name])
     return Composition(spec, domains, p.parent)
+
+
+def pinned(name: str, m: Member, d: Domain) -> None:
+    """A member's declaration ends at the shared domain and major it pins (ADR-0071 §3): a company
+    never runs a shared domain it did not check its layers against."""
+    want, _, major = m.domain.partition("@")
+    if d.domain != want:
+        raise ValueError(fixed(f"member {name}: {m.declaration} is a layer on {d.domain}, not on {want}",
+                               f"point `declaration` at a layer on {want}, or pin `domain: {d.domain}@{d.version}`"))
+    if d.version != int(major):
+        raise ValueError(fixed(f"member {name}: {m.declaration} ends at {d.domain}@{d.version}, but the composition "
+                               f"was checked against {m.domain}",
+                               f"check the member's policy and binding against {d.domain}@{d.version}, then pin "
+                               f"`domain: {d.domain}@{d.version}`"))
 
 
 def check_composition(c: Composition) -> list[Issue]:
