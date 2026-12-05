@@ -30,6 +30,14 @@ exported.
 | `around-gate` | the proxy records drift (the server changed an object's stage around the gate), or a person decides an unknown outcome for a tool with no `read_back` | `proxy:drift`, `proxy:unknown-without-read-back` |
 | `local-patch` | Toprope runs with changes of the repository's own: an installed file whose hash differs from the wheel's `RECORD`; a local checkout changed since its last tag (not when you work in that checkout); an install from a git URL (`toprope-gaps` checks, once per change) | `module:<path>`, `source:vcs` |
 
+| `missing-source` | a question the base could not answer because no source holds the fact (ADR-0072 §3); recorded by `toprope-gaps missing COORD --source-kind KIND --question TEXT` | the fact's own coordinate, e.g. `Campaign.daily_cap`, with `source_kind` (`code`, `lineage`, `chat`, `platform-api`, `document`, `person`) and the question's words |
+
+A `missing-source` signal is the company's own record, not the framework's: its layer is `sources`,
+the report counts it by coordinate and source kind ("asked N time(s)") and lists the questions,
+and `export` refuses it, so neither the fact's name nor the question leaves the repository. Which
+sources to add is read from these counts. No read path calls it on its own yet; an agent or a
+person records it when a question goes unanswered.
+
 Not seen: an upstream tool called beside the gate. The proxy sees only the calls that go through
 it, so "a server tool used often but never bound" (ADR-0063 §1) cannot be counted; drift is
 how such calls show.

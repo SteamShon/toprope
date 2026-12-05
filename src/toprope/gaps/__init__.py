@@ -16,6 +16,10 @@ anywhere. A person reads the log with `toprope gaps`, and may send a coordinate 
 - **The coordinate** names the framework's part, never the user's: a schema path, the exporter's
   reason code, a catalog id. `where` is the local pointer (a file, an element); it is never
   exported.
+- **A missing source** (ADR-0072 §3) is the exception: a question the base could not answer, because
+  no source holds the fact. Its coordinate is the company's own fact, with the kind of source that
+  would hold it (`source_kind`) and the question's words. It is the company's record: it is
+  counted locally and never exported.
 """
 from __future__ import annotations
 
@@ -27,11 +31,12 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-KINDS = ("not-built", "left-out", "gap-error", "around-gate", "extends-domain", "local-patch")
+KINDS = ("not-built", "left-out", "gap-error", "around-gate", "extends-domain", "local-patch", "missing-source")
+SOURCE_KINDS = ("code", "lineage", "chat", "platform-api", "document", "person")
 ENV = "TOPROPE_GAPS"
 LOG = Path(".toprope") / "gaps.jsonl"
 
-_seen: set[tuple[str, str, str]] = set()
+_seen: set[tuple[str, ...]] = set()
 _lock = threading.Lock()
 
 
@@ -63,13 +68,15 @@ class Signal:
     version: str
     at: str
     where: str = ""
+    extra: tuple[tuple[str, str], ...] = ()     # a missing source's `source_kind` and `question`
 
     def line(self) -> str:
         return json.dumps({"kind": self.kind, "coord": self.coord, "version": self.version,
-                           "at": self.at, "where": self.where}, sort_keys=True)
+                           "at": self.at, "where": self.where, **dict(self.extra)}, sort_keys=True)
 
 
-def record(kind: str, coord: str, where: str = "", *, once: bool = False) -> Signal | None:
+def record(kind: str, coord: str, where: str = "", *, once: bool = False,
+           extra: dict[str, str] | None = None) -> Signal | None:
     """Write one gap signal, once per process. Never raises: a signal that cannot be written is
     dropped, and the work that hit the gap goes on as it would have. With `once`, a signal the log
     already holds (same kind, coordinate and place) is not written again: for a fact about the
@@ -77,7 +84,8 @@ def record(kind: str, coord: str, where: str = "", *, once: bool = False) -> Sig
     if kind not in KINDS:
         from ..errors import fixed
         raise ValueError(fixed(f"unknown gap kind {kind!r}", f"use one of {', '.join(KINDS)}"))
-    key = (kind, coord, where)
+    more = tuple(sorted((extra or {}).items()))
+    key = (kind, coord, where, *(f"{k}={v}" for k, v in more))
     with _lock:
         if key in _seen:
             return None
@@ -85,9 +93,9 @@ def record(kind: str, coord: str, where: str = "", *, once: bool = False) -> Sig
     path = log_path()
     if path is None:
         return None
-    if once and any((e["kind"], e["coord"], e.get("where", "")) == key for e in read(path)):
+    if once and any((e["kind"], e["coord"], e.get("where", "")) == key[:3] for e in read(path)):
         return None
-    s = Signal(kind, coord, version(), datetime.now(UTC).isoformat(timespec="seconds"), where)
+    s = Signal(kind, coord, version(), datetime.now(UTC).isoformat(timespec="seconds"), where, more)
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         with _lock, open(path, "a") as f:
@@ -95,6 +103,19 @@ def record(kind: str, coord: str, where: str = "", *, once: bool = False) -> Sig
     except OSError:
         return None
     return s
+
+
+def missing_source(coord: str, source_kind: str, *, question: str = "", where: str = "") -> Signal | None:
+    """A question the base could not answer, because no source holds the fact at `coord` (ADR-0072
+    §3): written with the kind of source that would hold it and the question's words, kept locally."""
+    if source_kind not in SOURCE_KINDS:
+        from ..errors import fixed
+        raise ValueError(fixed(f"unknown source kind {source_kind!r}", f"use one of {', '.join(SOURCE_KINDS)}"))
+    if not (coord or "").strip():
+        from ..errors import fixed
+        raise ValueError(fixed("a missing source needs the fact's coordinate", "give it, e.g. Campaign.daily_cap"))
+    return record("missing-source", coord.strip(), where,
+                  extra={"source_kind": source_kind, "question": " ".join(question.split())})
 
 
 def read(path: Path | None = None) -> list[dict[str, Any]]:
@@ -119,4 +140,5 @@ def _forget() -> None:
         _seen.clear()
 
 
-__all__ = ["ENV", "KINDS", "LOG", "Signal", "log_path", "read", "record", "version"]
+__all__ = ["ENV", "KINDS", "LOG", "SOURCE_KINDS", "Signal", "log_path", "missing_source", "read", "record",
+           "version"]

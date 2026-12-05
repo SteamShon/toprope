@@ -66,4 +66,5 @@ decision names the exact binding it chose. From Python:
 - A kernel service for agents to draft records (the self domains would declare it first).
 - The commit store keeps declarations with their bindings resolved, so `check_commit` sees no
   binding; a binding change is checked where the files are loaded.
-- `missing-source` signals: the next part of ADR-0072.
+- A read that cannot answer writing `missing-source` on its own: today an agent or a person records
+  it with `toprope-gaps missing` ([gaps.md](gaps.md)).

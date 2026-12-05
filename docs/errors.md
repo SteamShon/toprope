@@ -388,7 +388,9 @@ coordinate `error:<id>` (ADR-0063 §1); `toprope gaps` lists them.
 
 | Error | Fix |
 |---|---|
+| a missing source needs the fact's coordinate | give it, e.g. Campaign.daily_cap |
 | unknown gap kind {…} | use one of {…} |
+| unknown source kind {…} | use one of {…} |
 
 ## `src/toprope/gaps/cli.py`
 
@@ -405,6 +407,7 @@ coordinate `error:<id>` (ADR-0063 §1); `toprope gaps` lists them.
 
 | Error | Fix |
 |---|---|
+| a missing source names your own fact ({…}) and the question asked; it stays in this repository (ADR-0072 §3) | add the source to your workspace instead; nothing upstream lacks it |
 | no {…} gap {…} in the log | copy the kind and coordinate from `toprope-gaps` |
 | nothing in the declaration raises {…} | give the declaration the signal came from with --domain, or export the coordinate only |
 

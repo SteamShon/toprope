@@ -220,6 +220,10 @@ def proposal(kind: str, coord: str, rows: list[dict[str, Any]], *, raw: dict[str
     """The proposal for one gap. `raw`, the declaration it came from, adds its shape."""
     from . import version
     from .report import LAYER
+    if kind == "missing-source":
+        raise ValueError(fixed(f"a missing source names your own fact ({coord}) and the question asked; it stays in "
+                               "this repository (ADR-0072 §3)", "add the source to your workspace instead; nothing "
+                               "upstream lacks it"))
     row = next((r for r in rows if r["kind"] == kind and r["coord"] == coord), None)
     if row is None:
         raise ValueError(fixed(f"no {kind} gap {coord} in the log", "copy the kind and coordinate from `toprope-gaps`"))
