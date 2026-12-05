@@ -36,7 +36,7 @@ RANK = {"verified": 0, "uncovered": 1, "failed": 2}
 
 @dataclass
 class Finding:
-    kind: str        # expectation | invariant | parity | replay | race | exploration | flow; warnings: inductive, no-sample, stuck, untested, waits-on
+    kind: str        # expectation | invariant | parity | replay | race | exploration | flow | contradiction; warnings: inductive, no-sample, stuck, untested, waits-on
     level: str
     case: str
     detail: dict[str, Any] = field(default_factory=dict)
@@ -341,7 +341,7 @@ class Harness:
         return m
 
     def run(self, *, explore_examples: int = 200, explore_depth: int = 5, races: bool = True,
-            mechanical: int = 3) -> Report:
+            mechanical: int = 3, contradictions: bool = True) -> Report:
         cases = self.planner.cases()
         results = {lv: self.run_cases(lv, cases) for lv in self.levels}
         ref = self.levels[0]
@@ -377,6 +377,11 @@ class Harness:
         if minimal is not None:
             self.findings.append(Finding("exploration", "model", "explore", minimal))
 
+        if contradictions:
+            # A move its preconditions allow and an invariant refuses (`contradict.py`).
+            from .contradict import contradictions as contradicting
+            for c in contradicting(self):
+                self.findings.append(Finding("contradiction", "model", f"contradiction:{c['action']}", c))
         mech = self.mechanical(mechanical) if mechanical else None
         from ..semantics.model import ReferenceModel
         from .stuck import in_words, stuck
@@ -407,9 +412,10 @@ class Harness:
         self.warnings += [Finding("untested", "model", f"untested:{st}", u) for st, u in untested.items()]
         coverage["untested"] = sorted(untested)
         coverage["mechanical"] = mech.coverage() if mech else None
-        from .story import case_stories, flow_story, inductive_story
+        from .story import case_stories, contradiction_stories, flow_story, inductive_story
         stories = [flow_story(self.d, minimal)] if minimal else []
         stories += case_stories(self.d, self.findings)
+        stories += contradiction_stories(self.d, self.findings)
         stories += [inductive_story(self.d, w.case, w.detail) for w in self.warnings if w.kind == "inductive"][:5]
         exploration = {**exploration, "counterexample": minimal}
         return Report(self.levels, self.findings, coverage, [minimal] if minimal else [], self.warnings, stories,
@@ -486,7 +492,8 @@ def _edge_of(c: Case) -> str:
 def run_harness(d: Domain, **kw: Any) -> Report:
     """`levels` may name an `attached` level (ADR-0060 §5) as well as model, execution, mcp and shell
     (a person's form posts to `toprope-shell`, ADR-0068 §4)."""
-    run_kw = {k: kw.pop(k) for k in ("explore_examples", "explore_depth", "races", "mechanical") if k in kw}
+    run_kw = {k: kw.pop(k) for k in ("explore_examples", "explore_depth", "races", "mechanical", "contradictions")
+              if k in kw}
     if "attached" in kw and not kw["attached"]:
         kw.pop("attached")
     report = Harness(d, **kw).run(**run_kw)
