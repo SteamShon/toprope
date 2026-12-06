@@ -251,7 +251,7 @@ original flow let 5 of 6 changes through and the gated flow none (round 4).
 | 1 | A precondition's refusal says what the target holds now for each `target` path its check reads (`now target.account.max_daily_budget is 500`), in `submit` and in `action_options` | ✅ | #372 |
 | 2 | A precondition's refusal names another action, taken by other actors, that moves the object to the same state (`or have someone with the role lead take \`approve\``), instead of only "change the params" | ✅ | #373 |
 | 3 | The domain schema says that a refusal shows every value its check reads to whoever is refused, and that nothing can be hidden until `read` (M0b) | ✅ | #373 |
-| 4 | A refused check about who acts (`actor.*`, e.g. not the proposer) says to ask someone for whom it holds, not to change the params; for preconditions and `check` rules | ✅ | this PR |
+| 4 | A refused check about who acts (`actor.*`, e.g. not the proposer) says to ask someone for whom it holds, not to change the params; for preconditions and `check` rules | ✅ | #374 |
 
 ## Next
 
