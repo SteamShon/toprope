@@ -197,6 +197,9 @@ world:                      # the expert's examples; the compiler grows a small 
   one would, the refusal names it: `..., or have someone with the role lead take \`approve\`, which also
   moves the Change to approved`. A step a rule may not take is then shown its way on through a
   person.
+  A check about who acts (it reads `actor.*`) ends instead with `ask someone for whom it holds to
+  take it` (`change the params first, or ...` when it also reads params): another person, not other
+  params, meets `target.proposed_by != actor.principal.id`. A `check` outcome rule ends the same way.
   - **Everything the check reads is shown to whoever is refused**: the check itself, the value of
     each setting it reads, and the value of each `target` path it reads, followed through links
     (`target.account.max_daily_budget`). Toprope cannot hide a value from a caller yet: `read`

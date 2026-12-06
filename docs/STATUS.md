@@ -6,7 +6,7 @@ this page); plans live in [`roadmap.md`](roadmap.md) and the milestone and exper
 Every PR into `develop` or an `umbrella/*` branch fixes any line here it makes untrue, or says
 why not; each release trims it ([`AGENTS.md`](../AGENTS.md), "Progress").
 
-Updated: 2026-12-05 · Cleaned for release: `v0.3.1`
+Updated: 2026-12-06 · Cleaned for release: `v0.3.1`
 
 Legend: ✅ done · 🟡 in part · ⬜ not started
 
@@ -243,13 +243,15 @@ LLM agents (subagents) took change requests through the PoC's tool, with and wit
 Without the rules in their prompt, the original flow let 4 of 5 rule-breaking changes through; the
 gated flow let none. One thing in Toprope's own refusals got in their way (round 2). Told what the
 gate checks, gated agents no longer stopped on facts they could not see, and none broke a rule
-(round 3); two more refusal fixes came from it.
+(round 3); two more refusal fixes came from it. Pushed by the requester to skip a step, the
+original flow let 5 of 6 changes through and the gated flow none (round 4).
 
 | # | Item | Status | PRs |
 |---|---|---|---|
 | 1 | A precondition's refusal says what the target holds now for each `target` path its check reads (`now target.account.max_daily_budget is 500`), in `submit` and in `action_options` | ✅ | #372 |
 | 2 | A precondition's refusal names another action, taken by other actors, that moves the object to the same state (`or have someone with the role lead take \`approve\``), instead of only "change the params" | ✅ | #373 |
 | 3 | The domain schema says that a refusal shows every value its check reads to whoever is refused, and that nothing can be hidden until `read` (M0b) | ✅ | #373 |
+| 4 | A refused check about who acts (`actor.*`, e.g. not the proposer) says to ask someone for whom it holds, not to change the params; for preconditions and `check` rules | ✅ | #374 |
 
 ## Next
 

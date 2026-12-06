@@ -17,6 +17,7 @@ from typing import Any
 
 from ..decl.models import RESERVED_ACTORS, ActorRule, ByRole, Deny, Domain, Target
 from ..errors import fixed
+from ..expr import parse, paths_read
 
 ALLOWED = "take an action that `allowed` (CLI) or `allowed_actions` (MCP) lists for it"
 
@@ -126,7 +127,7 @@ def rule_unmet(reason: str, requires: Any, kind: str = "person", route: str | No
         fix = f"ask a person to take it{_via(route, kind)}"
     elif getattr(requires, "check", None) is not None:          # a `check` rule (ADR-0048 §1)
         fix = (f"the action is allowed when `{_declared(d, requires.check)}` holds{_here(d, requires.check)}; "
-               "change the object or the params first")
+               f"{_what_to_change(requires.check)}")
     else:
         fix = f"ask a person with {_roles(list(getattr(requires, 'roles', ()) or ()))} to take it{_via(route, kind)}"
     return fixed(*_layer(reason, fix, layer), verbatim=True)
@@ -170,6 +171,16 @@ def _now(d: Domain | None, values: Sequence[tuple[str, Any]]) -> str:
     return "; now " + ", ".join(f"{p} is {_value(v)}" for p, v in values)
 
 
+def _what_to_change(check: str) -> str:
+    """What the caller can change so the check holds. A check about who acts (`actor.*`) is not met by
+    other params, or by the caller changing the object: it needs someone else (item 3 round 4)."""
+    roots = {p.root for p in paths_read(parse(check))}  # the loader parsed it already
+    if "actor" not in roots:
+        return "change the object or the params first"
+    ask = "ask someone for whom it holds to take it"
+    return f"change the params first, or {ask}" if "params" in roots else ask
+
+
 def _to(cell: Any) -> str | None:
     """Where a plain matrix cell moves the object; None for a deny, `n/a`, `undecided` or a by-role cell."""
     if isinstance(cell, Target):
@@ -201,7 +212,7 @@ def precondition(reason: str, check: str, d: Domain | None = None, layer: tuple[
     """A precondition that does not hold, in the domain's words. `at` is the target's object type
     and state, for naming another way to the same state."""
     return fixed(*_layer(reason, f"the action is allowed when {_check(d, check)} holds{_here(d, check)}"
-                                 f"{_now(d, now)}; change the object or the params first{_instead(d, action, at)}",
+                                 f"{_now(d, now)}; {_what_to_change(check)}{_instead(d, action, at)}",
                          layer), verbatim=True)
 
 
