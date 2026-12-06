@@ -30,10 +30,10 @@ No link has a verdict yet: every row of the README
 
 One line per area; the PRs, ADRs and docs hold the detail.
 
-- **The shell's first slice** (ADR-0068, #326): `toprope-shell` serves a declaration as plain HTML
+- **The shell's first slice** (ADR-0068, #325, #326): `toprope-shell` serves a declaration as plain HTML
   over the gate (sign-in, lists, detail with each action allowed or refused, forms, approvals,
   operation runs, a base representation), and a `shell` harness level. Docs: [`shell.md`](shell.md).
-- **Gaps the paid-media PoC showed** (#335): observed facts with `fresh_for` and `stale` refusals,
+- **Gaps the paid-media PoC showed** (#335, #332–#334): observed facts with `fresh_for` and `stale` refusals,
   `Execution.record`, `system` scenario steps, a fix for every declaration issue, the harness
   exploring more instances and params read off the target, `untested` and `waits-on` warnings.
 - **Each operator's policy on one shared domain** (ADR-0069, #340, #344–#346): policy files that only
