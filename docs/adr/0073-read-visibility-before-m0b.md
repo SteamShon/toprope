@@ -1,9 +1,10 @@
 # ADR-0073: Read visibility is built before M0b, and covers refusals
 
 - Link: ③ works as built (what a surface shows is what the declaration allows), ④ shared language
-  (who may see a fact is declared once, beside who may change it) · Status: **proposed**, 2026-12-06.
+  (who may see a fact is declared once, beside who may change it) · Status: **accepted**, 2026-12-07.
   Drafted by the assistant at the researcher's request ("2->3->1": this draft is step 3). The
-  decisions marked **(decide)** are the researcher's.
+  researcher decided the two open questions on 2026-12-07 ("ㅇㅋ 이대로 하자"): build it now in two
+  stages (§1), and keep quoting the check when it reads a hidden path (§3).
 - Builds on: ADR-0042 §3 (read control: declared visibility, defined now, built in M0b), ADR-0068
   (the shell), ADR-0072 (decision records, `read_fact`). Amends ADR-0042 §3's timing and its rule
   that visibility "limits what is shown, never what is checked" (`docs/domain-schema.md`), for
@@ -34,8 +35,20 @@ every refusal and every shell page shows them.
 
 ## Decision
 
-### 1. `read` is built now, as its own umbrella, ahead of the rest of M0b
-Loading accepts `read` on object types and properties. ADR-0042 §3's rules stand:
+### 1. `read` is built now, in two stages, ahead of the rest of M0b
+- **Stage 1, now: one place, no change in behavior.** Every surface that reads goes through
+  `visible` (§2), and the harness gains its leak check. No domain can declare `read` yet, so
+  `visible` hides nothing and every surface shows what it shows today. Tests hide a property through
+  a test-only hook, so the leak check can be shown to fail on a surface that skips `visible`.
+- **Stage 2, when a domain needs it (at the latest in M0b): the declaration.** Loading accepts `read`
+  on object types and properties, and refusals take the form in §3.
+
+Why this order: the shell, refusals and decision records already show values, and each new surface
+adds a place that would have to be found and fixed later. Joining them in one place is cheapest now
+and changes nothing. The syntax waits, because no domain declares a hidden fact yet, so its design
+cannot be checked against real use.
+
+Once loading accepts `read`, ADR-0042 §3's rules stand:
 
 - without `read`, every role may read;
 - an agent must meet it both for itself and for its principal;
@@ -43,10 +56,13 @@ Loading accepts `read` on object types and properties. ADR-0042 §3's rules stan
   left out;
 - the gate, invariants, the harness, `system` and `external:kernel` read everything.
 
-- **(decide)** When. *Recommended*: now, before the rest of M0b. The shell and refusals already
-  expose values, and M2 runs on a company's domain (ADR-0067). *Alternative*: keep it in M0b and,
-  until then, tell companies not to put hidden facts in a domain (`docs/domain-schema.md` says this
-  today).
+Until stage 2 ships, `docs/domain-schema.md` keeps telling companies not to put hidden facts in a
+domain.
+
+`visible` also decides what an approver is shown. In the PoC's item 3 round 5, a real person approving
+as a media lead was not shown the account's cap, and approved a change over it. Showing an approver
+the facts its approval depends on is the same decision, made in the same place. It is not designed
+here.
 
 ### 2. Every surface that reads applies it, in one place
 One function decides what a caller may see of an object: `visible(domain, object, caller)`. It
@@ -75,13 +91,15 @@ Replaces the all-or-nothing "its declared check". For each path a failed check r
 - if not, the refusal says the path exists and that its value is hidden from the caller, and names
   the roles that may read it: `target.account.max_daily_budget is hidden from you (readable by: lead)`.
 
-- **(decide)** Whether the check itself is quoted when it reads a hidden path. *Recommended*: yes.
-  The rule (`params.daily_budget <= target.account.max_daily_budget`) is the domain's, and an agent
-  that knows a cap exists can stop or ask instead of guessing. Only the value is the secret.
-  *Alternative*: quote the reason only, without the check, when any path is hidden. This is safer
-  when the shape of a rule is itself sensitive, but agents then stop, as round 2 showed.
+- **The check is still quoted when it reads a hidden path.** The rule
+  (`params.daily_budget <= target.account.max_daily_budget`) is the domain's declared policy; only
+  the value is secret. An agent that knows a cap exists can stop or ask whom to ask, instead of
+  guessing; without the check, agents stop, as round 2 showed. Quoting the reason alone was
+  rejected. A domain whose rule itself must be hidden needs rule visibility, a separate decision
+  outside this ADR.
 - A check that reads a hidden value is still an oracle: a caller can probe it with different params
-  (try 600, try 500). Toprope does not stop probing. The declared reason, the audit log of refusals
+  (try 600, try 500). Quoting the check adds nothing to this; the refusal itself does. Toprope does
+  not stop probing. The declared reason, the audit log of refusals
   and the rate limits of the deployment do. This is written in `docs/domain-schema.md`.
 
 ### 4. Storage is out of scope
@@ -92,15 +110,10 @@ domain with hidden facts and callers outside the team keeps its log in a databas
 
 ## Consequences
 
-- Implementation, as an umbrella, in order:
-  1. `visible` and loading `read`;
-  2. the MCP and CLI read tools;
-  3. refusals (§3);
-  4. the shell;
-  5. decision records;
-  6. the harness's leak check, shown to fail on a surface that skips `visible`.
-
-  Each part goes in its own sub-PR, with tests that fail before it.
+- Stage 1, as an umbrella, in order: `visible` with its test-only hook; the MCP and CLI read tools;
+  `allowed_actions`; refusals; the shell; decision records; the harness's leak check, shown to fail
+  on a surface that skips `visible`. Each part goes in its own sub-PR, with tests that fail before it.
+- Stage 2: loading `read`, and the hidden form of refusals (§3).
 - `closes.yaml` gets `schema:objects.read` and `schema:objects.properties.read` in the release that
   ships it. A repository that recorded them as `not-built` is told to declare them.
 - The PoC reruns its round-3 condition with pacing declared `read: [lead]` for the agent's role.
@@ -110,6 +123,10 @@ domain with hidden facts and callers outside the team keeps its log in a databas
 
 - **Leave it to the host's access control** (ADR-0042 §3, option b). The refusal text is written by
   Toprope from the declaration, so no host can filter it without parsing it.
+- **Wait for M0b for all of it** (the draft's alternative). Every surface built until then would
+  have to be found and fixed.
+- **Quote the reason only, without the check, when a path is hidden** (the draft's alternative to
+  §3). Agents stop on facts they could have acted on, as round 2 showed.
 - **Hide every value in every refusal when any `read` is declared** (today's rule). It undoes
   #372–#374 for the whole domain, and agents go back to stopping on facts they could have seen.
 - **Field-level encryption of the log.** It answers a storage question (§4), not what a surface
