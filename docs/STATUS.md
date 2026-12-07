@@ -115,7 +115,7 @@ yet, so nothing is hidden; tests hide a property by giving `Execution.may_read` 
 | Item | Status | PRs |
 |---|---|---|
 | `visible`; MCP `get_object`, `history`, `read_fact`; CLI `get`, `history` | ✅ | #377 |
-| `allowed_actions` / `action_options` | ⬜ | |
+| `allowed_actions` / `action_options`; MCP `how_to_reach` | ✅ | #PRNUM |
 | refusals (values; hidden ones named, check still quoted) | ⬜ | |
 | the shell | ⬜ | |
 | decision records | ⬜ | |
