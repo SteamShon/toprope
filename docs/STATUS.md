@@ -6,7 +6,7 @@ this page); plans live in [`roadmap.md`](roadmap.md) and the milestone and exper
 Every PR into `develop` or an `umbrella/*` branch fixes any line here it makes untrue, or says
 why not; each release trims it ([`AGENTS.md`](../AGENTS.md), "Progress").
 
-Updated: 2026-12-07 · Cleaned for release: `v0.3.1`
+Updated: 2026-12-07 · Cleaned for release: `v0.4.0`
 
 Legend: ✅ done · 🟡 in part · ⬜ not started
 
@@ -25,6 +25,30 @@ Legend: ✅ done · 🟡 in part · ⬜ not started
 
 No link has a verdict yet: every row of the README
 [claim-status table](../README.md#claim-status) is `untested`.
+
+## Shipped in `v0.4.0`
+
+One line per area; the PRs, ADRs and docs hold the detail.
+
+- **The shell's first slice** (ADR-0068, #325, #326): `toprope-shell` serves a declaration as plain HTML
+  over the gate (sign-in, lists, detail with each action allowed or refused, forms, approvals,
+  operation runs, a base representation), and a `shell` harness level. Docs: [`shell.md`](shell.md).
+- **Gaps the paid-media PoC showed** (#335, #332–#334): observed facts with `fresh_for` and `stale` refusals,
+  `Execution.record`, `system` scenario steps, a fix for every declaration issue, the harness
+  exploring more instances and params read off the target, `untested` and `waits-on` warnings.
+- **Each operator's policy on one shared domain** (ADR-0069, #340, #344–#346): policy files that only
+  narrow, settings with ranges and optional stages, the harness at every open bound.
+- **What the PoC rerun found** (#349): refusals quote settings as written, policy errors once with
+  their fix, `contradiction` findings, observed bounds and widened preconditions in the change check.
+- **Bindings and assembly** (ADR-0071, #355): binding files, `runs_on`, compositions pinning a shared
+  domain's major.
+- **Decision records** (ADR-0072, #360, #365, #369): decisions with their question, facts and who
+  decided, in the commit store; binding changes as decisions; `missing-source` gap signals and
+  `read_fact`; one form for coordinates.
+- **Refusals an agent can act on** (#372–#374, from the PoC's item 3, LLM agents in front of the
+  gate): a precondition's refusal says the target's current values, names another action that
+  reaches the same state, and says to ask someone else when the check is about who acts. A refusal
+  shows every value its check reads; nothing can be hidden until `read` (M0b).
 
 ## Shipped in `v0.3.1`
 
@@ -80,95 +104,7 @@ What is left of ADR-0049, with its targets as ADR-0053 restated them:
 | The checklist grader, validated for consistency on M1's combined run (noise 0.02 of recall, within 0.05) | ✅ | #249 |
 | The paper-trading setup: spec, preregistration frozen, held-out items sealed, `toprope-import mcp` with keys, `*` in the check language, `toprope-proxy` for Alpaca | ✅ | #261–#275 |
 | The grader frozen with M2's instruments; its validity against the expert's labels | ⬜ | |
-| **M2's domain.** ADR-0067 (accepted): M2 runs on the domain package the researcher builds at work, kept outside this repository; the data-loading domain becomes a second domain. ② is judged by people in the company (a labelled Q&A evaluation); seeds are change requests on the overlay and the package's data; the UI is Toprope's, generated from the declaration. Next: the roadmap and the M2 design rewritten, ADR-0068 for the UI's first slice (accepted; built as an umbrella next), then the researcher's preregistration | ✅ | #324 |
-
-## The shell's first slice (umbrella `umbrella/shell`, ADR-0068, link: ③ ④)
-
-The UI M2 gets from a company's declaration: `toprope-shell`, plain HTML over the gate, on a
-developer's machine and on a shared company host.
-
-| Item | Status | PR |
-|---|---|---|
-| Server, sign-in (static, git, JWT; session cookie, per-session form token), home and lists | ✅ | #327 |
-| Detail: fields, links, referrers, history, actions allowed or refused with the reason | ✅ | #328 |
-| Action forms, pending approvals, operation runs | ✅ | #329 |
-| The `shell` harness level (parity with the model) | ✅ | #330 |
-| A base representation's views and forms; docs | ✅ | #331 |
-
-- **`toprope-shell` serves a declaration.**
-  - **On this machine** (`127.0.0.1`), a person signs in with a token or the git identity, into a
-    session cookie (`HttpOnly`, `SameSite=Strict`).
-  - **On a shared host** (`--host`), only `--identity jwt` is accepted, and the company's sign-in
-    proxy sends the bearer token on every request.
-  - **Who may use it:** agents cannot sign in; they use MCP.
-  - **Form posts** carry a per-session token. A sign-in posted from another origin is refused.
-  - **Pages** cannot be framed or cached, and run no script.
-  - **Views:** the overview (each object type, counted by state) and the lists (the declared
-    fields, filtered by state) are generated from the declaration.
-- **The detail page** shows an object's fields and links, the objects pointing at it, its history
-  (approvals included), and each action as allowed or refused. A refusal's code and reason are
-  the gate's own: `Interpreter.action_options` gives them, and `allowed_actions` is now the
-  actions it does not refuse.
-- **Actions and operations.**
-  - An allowed action links to its form: one field per param, by its declared type (a `ref`
-    lists that type's ids). The post goes through Execution with a fresh idempotency key and
-    shows the outcome: done, `pending` with what is still needed, or the gate's refusal.
-  - Approvals in progress show on the detail page per action and params, with who approved and
-    what is still needed, and on the home page as open work.
-  - An operation starts from `/ops` with its params; its run page shows each step and fan-out
-    item. A stopped run is open work and runs again with its id, which resumes it. The list of
-    runs is kept by the shell's process.
-  - An action that creates an object has its form on the list page (`/o/{type}/new/{action}`).
-  - A post goes to the gate as it is: the shell never refuses on its own, so an object that is
-    not there or a value that does not fit gets the gate's refusal.
-- **The `shell` harness level** (`--levels model,shell`) takes each case as a person's form post,
-  signed in with their own session, and compares the outcome with the model's. The outcome
-  page's words (done, pending, refused with code and reason) must match what the gate returned,
-  and the actions it offers must be the model's allowed actions. Agents and the system are not
-  shell callers, so their commands go to Execution. Every example and self domain gives no
-  difference (`tests/test_shell_harness.py`). It is not in the default levels, to keep the
-  usual run's time.
-- **A base representation** next to the declaration (or `--representation`) sets a list's
-  columns, sort and grouping, a detail's sections and which actions appear, and a form's field
-  order and a confirm box. A name the interface does not have stops the shell at start; a board,
-  a section's component, aliases and the interface range are reported as not used yet. The
-  wheel ships the representation schema. Docs: [`shell.md`](shell.md).
-
-## Gaps from the paid-media PoC (umbrella `umbrella/poc-gaps`, link: ② ③)
-
-A PoC put a Toprope gate in front of an open-source paid-media agent's write path, outside this
-repository and with no company content. These are the gaps it showed in Toprope itself. Each is
-tested here on this repository's examples.
-
-| # | Gap | Status | PRs |
-|---|---|---|---|
-| 1 | Observed facts (pacing, days since a change) come from host code; a declaration cannot say which read gives them, or as of when — a property says `observed: {by, fresh_for}`; a rule that reads it old or never recorded refuses `stale` | ✅ | #340, #346 |
-| 2 | A host records what it read or what an outside call returned only through the private `_as_system` — now `Execution.record` | ✅ | #336 |
-| 3 | The small world explores one grown instance per state; coverage fell to 88 of 176 cells and the harness still passed — a grown instance that opens a new action is explored; a reachable state never reached is an `untested` warning in the headline | ✅ | #339 |
-| 4 | The world grows with default params (`1`), so paths past a threshold need hand-written fixtures — it also grows with params read off the target | ✅ | #341 |
-| 5 | No check that someone can end a stuck-able flow; `stuck` counts self-loops as exits — self-loops are no way out, and a state that needs several roles none of which can end it is a `waits-on` warning | ✅ | #342 |
-| 6 | Declaration issues name no fix; a YAML-unquoted enum value reads `unknown root 'budget'` — every issue code now has its fix, and that case says YAML dropped the quotes | ✅ | #338 |
-| 7 | A scenario step cannot be taken by `system` (observing, recording a result) — now `actor: {role: system}` | ✅ | #337 |
-| 8 | No param that meets `params.x == target.x`, so a cell behind such a precondition is never taken — every equality is met at once | ✅ | #341 |
-| 9 | One shared domain with each operator's own policies on top: a domain never extends another (ADR-0026), and `builds_on` only compares — a policy file (`for`, `from`) adds preconditions, invariants and rules only, stacks, and its refusals name it; a domain opens settings with a range and optional stages (`when`/`unless`), a policy sets or narrows them, and the harness runs every open bound | ✅ | #340, #344, #345 |
-
-## What the PoC rerun found (umbrella `umbrella/rerun-findings`, link: ② ③)
-
-The paid-media PoC was rerun on one shared domain with two operators' policies (outside this
-repository). Its expectations held except two seeded flaws the harness missed. These are the
-gaps it showed in Toprope. Each is tested here on this repository's examples.
-
-| # | Gap | Status | PRs |
-|---|---|---|---|
-| 1 | A refusal's fix shows a setting as its value (`true == false or …`) instead of `settings.<name>` — it quotes the rule as written and says each setting's value here | ✅ | #350 |
-| 2 | A policy's or a setting's error comes wrapped in pydantic's "1 validation error for …" — now its message once, with its fix; a policy's shape error is one line per field | ✅ | #351 |
-| 3 | A cell its preconditions allow but an invariant always refuses passes the harness; the declaration contradicts itself — now a `contradiction` finding, with the path that reaches it | ✅ | #352 |
-| 4 | A freshness (`fresh_for`) can change without any check noticing: no case near its bound — the harness reads it a minute either side of the bound, and the change check warns when it grows | ✅ | #353 |
-| 5 | A policy's preconditions get no boundary-value cases, so a mistyped number passes — the change check evaluates a changed check and the old one at each one's limit, and warns with a value the new one lets through | ✅ | #354 |
-
-Rerun on these fixes, every seeded flaw is caught by the harness or by the change check. A changed
-precondition that reads no param (an automatic step doubled) is still invisible to the change check;
-the harness's `contradiction` finding catches that one.
+| **M2's domain.** ADR-0067 (accepted): M2 runs on the domain package the researcher builds at work, kept outside this repository; the data-loading domain becomes a second domain. ② is judged by people in the company (a labelled Q&A evaluation); seeds are change requests on the overlay and the package's data; the UI is Toprope's, generated from the declaration. Next: the roadmap and the M2 design rewritten, ADR-0068 for the UI's first slice (accepted; shipped in `v0.4.0`), then the researcher's preregistration | ✅ | #324 |
 
 ## M0b, M2 to M5
 
@@ -191,67 +127,6 @@ Not started. Plans: [`roadmap.md`](roadmap.md).
 - Approving a change is `commit_draft`, `check_commit`, `approve_commit` (there is no `ship`
   shortcut any more); `confirm_all_proposed` confirms every proposed element at once. Reads
   are `toprope-commits` (branches, log, diff, checks, deployed).
-
-## Bindings and assembly (ADR-0071, umbrella `umbrella/bindings`, link: ④ ⑤)
-
-A company names who and where on a shared domain in a binding file, separate from its policy, and its
-composition pins the shared domain's major it was checked against. In the PoC (outside this repository),
-one binding per operator left the rules unchanged, and a new major named both operators' layers.
-
-| # | Item | Status | PRs |
-|---|---|---|---|
-| 1 | A binding file (roles → teams, actions → systems, observed facts → sources), loaded on a domain or a policy; it names only, and refuses a key the layer below lacks | ✅ | #356 |
-| 2 | `runs_on`: actions and objects → running parts, many-to-many | ✅ | #357 |
-| 3 | A composition member pins `domain: <name>@<major>`; loading refuses a chain that ends elsewhere | ✅ | #358 |
-| 4 | A shared domain's new major: every layer naming the old one fails to load and is named | ✅ | #359 |
-
-## Decision records (ADR-0072, umbrella `umbrella/decisions`, link: ④ ⑥)
-
-A decision on a rule, a binding or a fact is recorded with its question, the facts it used and as of
-when, who decided and what it changed, in the commit store, under the rule that only a person confirms.
-
-| # | Item | Status | PRs |
-|---|---|---|---|
-| 1 | A decision record in the commit store (`question`, `facts`, `decided_by`, `changes`, `evidence`, `recorded`); an agent's is `proposed`, a person confirms | ✅ | #361 |
-| 2 | A binding change is a decision: the change check lists each changed binding key, a warning when no decision names the new binding | ✅ | #362 |
-| 3 | A decision left in a chat thread or a pull request is captured after the fact (`recorded: after` needs a `discussion` link; `decisions --proposed` lists drafts) | ✅ | #363 |
-| 4 | A question the base cannot answer writes a `missing-source` gap signal (`toprope-gaps missing`); the report counts them by coordinate and source kind, and export refuses them | ✅ | #364 |
-
-## Decision records' follow-ups (ADR-0072, umbrella `umbrella/decision-followups`, link: ④ ⑥)
-
-What the stage-3 PoC rerun left: a binding change seen where commits are checked, a read that cannot
-answer writing its own `missing-source`, and a decision's facts checked against the domain.
-
-| # | Item | Status | PRs |
-|---|---|---|---|
-| 1 | A commit keeps the binding it was loaded through; `check_commit` reports binding changes against the decisions recorded | ✅ | #366 |
-| 2 | An MCP read of a fact the base does not hold answers so and writes `missing-source` (`read_fact`) | ✅ | #367 |
-| 3 | A decision's fact coordinate that the domain does not name, and that is not the organization's map's, is warned | ✅ | #368 |
-
-## Decision refs and coordinates (ADR-0072, umbrella `umbrella/decision-refs`, link: ④ ⑥)
-
-The last two items the stage-3 PoC rerun left.
-
-| # | Item | Status | PRs |
-|---|---|---|---|
-| 1 | A decision may name one key of a binding (`<binding>@<hash>#runs_on.x`); a change to other keys still needs its own | ✅ | #370 |
-| 2 | A coordinate has one form, `Object.property` (or a name) in the domain or `<scheme>:<path>` in the organization's map; `missing-source` and decisions refuse anything else | ✅ | #371 |
-
-## What agents in front of the gate found (paid-media PoC item 3, link: ③)
-
-LLM agents (subagents) took change requests through the PoC's tool, with and without the gate.
-Without the rules in their prompt, the original flow let 4 of 5 rule-breaking changes through; the
-gated flow let none. One thing in Toprope's own refusals got in their way (round 2). Told what the
-gate checks, gated agents no longer stopped on facts they could not see, and none broke a rule
-(round 3); two more refusal fixes came from it. Pushed by the requester to skip a step, the
-original flow let 5 of 6 changes through and the gated flow none (round 4).
-
-| # | Item | Status | PRs |
-|---|---|---|---|
-| 1 | A precondition's refusal says what the target holds now for each `target` path its check reads (`now target.account.max_daily_budget is 500`), in `submit` and in `action_options` | ✅ | #372 |
-| 2 | A precondition's refusal names another action, taken by other actors, that moves the object to the same state (`or have someone with the role lead take \`approve\``), instead of only "change the params" | ✅ | #373 |
-| 3 | The domain schema says that a refusal shows every value its check reads to whoever is refused, and that nothing can be hidden until `read` (M0b) | ✅ | #373 |
-| 4 | A refused check about who acts (`actor.*`, e.g. not the proposer) says to ask someone for whom it holds, not to change the params; for preconditions and `check` rules | ✅ | #374 |
 
 ## Next
 
@@ -295,8 +170,9 @@ original flow let 5 of 6 changes through and the gated flow none (round 4).
 ## Left from reviews
 
 Each item names the PR it came from and the review date. The PR that resolves an item deletes
-it; each release's cleanup PR handles items older than one release. At `v0.3.0` every item below
-is still true (ADR-0066 touched none of them), so all are kept; `v0.3.1` touched none either.
+it; each release's cleanup PR handles items older than one release. At `v0.4.0` every item below
+is still true and kept: no PR since `v0.3.1` changed the proxy, the importers or the fixtures'
+schema, and each still waits on M0b or an ADR.
 
 - Examples (`world.fixtures`) carry no provenance in schema v1, so an example an agent adds from an answer is never confirmed by a person; the answer log keeps it. A schema change (provenance on fixtures, and the review listing them) needs an ADR (#220, 2026-11-10)
 - `toprope-proxy` (#240, review 2026-11-10): a binding's confirmation is a record in the binding file
