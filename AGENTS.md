@@ -212,6 +212,7 @@ check starts enforcing a rule, and drop a rule from the text once its mistake ca
 | Raw run records stay outside the working tree; summaries stay in git (ADR-0055) | `checks` workflow (`tools/run_archive.py check`); Phase B refuses a split run without its records and names `restore` |
 | M2's held-out items stay unseen by agents until scoring (ADR-0054) | `experiments/tools/m2_heldout.py` (seal refuses a file inside the repository; prints counts, never content; `unseal` checks the sealed hash); `.claude/settings.json` denies agents' Read and Edit of `~/m2-private/**` |
 | What leaves a repository about a gap is its coordinate, or an anonymous shape, written by a person; Toprope sends nothing (ADR-0063 §4) | `toprope-gaps export` (an identity that is a person, a terminal, `y`; the shape renames every name and drops strings, numbers and fixtures); tested in `checks` (`tests/test_gaps_export.py`, on a declaration full of a company's names) |
+| No surface gives a caller a value it may not read (ADR-0073); every surface reads through `Execution.view` | `checks` workflow (`tests/test_harness_leaks.py`: `toprope.harness.leaks` seeds a hidden value and reads it through Execution, MCP and the shell as each role that may not read it; shown to catch a `view` that does not filter) |
 | A module defines each top-level function or class once (a merge once joined two copies) | `checks` workflow (`tests/test_no_redefinition.py`) |
 | Gold sets and sealed files are human-only | text only: review |
 | Real tests only; no skipped or weakened tests | text only: review |
