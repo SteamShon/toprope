@@ -128,17 +128,15 @@ def build_server(ex: Execution, credentials: Credentials, *, harness: dict[str, 
 
     def get_object(object_id: str) -> dict[str, Any]:
         """Current state of an object (a projection of its events)."""
-        caller()
-        st = ex.state(object_id)
+        st = ex.view(object_id, caller())
         return st if st is not None else {"error": fixed(f"No object {object_id}.",
                                                           "check the id; `history` and the domain's tools take ids")}
 
     def history(object_id: str) -> list[dict[str, Any]]:
         """Recorded domain and decision events for an object, oldest first."""
-        caller()
         return [{"type": e.type, "version": e.version, "at": e.at.isoformat() if e.at else None,
                  "actor": e.actor, "on_behalf_of": e.on_behalf_of, "payload": e.payload}
-                for e in ex.history(object_id)]
+                for e in ex.view_history(object_id, caller())]
 
     def attempts(object_id: str) -> list[dict[str, Any]]:
         """Denied attempts and invariant-guard alarms recorded for an object."""
@@ -203,13 +201,14 @@ def build_server(ex: Execution, credentials: Credentials, *, harness: dict[str, 
         from ... import gaps
         from ...decl import binding_of
         from ...semantics.interpreter import OBSERVED_AT
-        caller()
+        c = caller()
         if source_kind not in gaps.SOURCE_KINDS:
             raise ToolError(fixed(f"unknown source kind {source_kind!r}", f"use one of {', '.join(gaps.SOURCE_KINDS)}"))
         found = ex.lookup(object_id)
-        if found is None:
+        st = ex.view(object_id, c)
+        if found is None or st is None:
             raise ToolError(fixed(f"No object {object_id}.", "check the id; `history` and the domain's tools take ids"))
-        obj, st = found
+        obj = found[0]
         from ...coordinates import check as coordinate
         try:
             coord = coordinate(f"{obj}.{property}")
@@ -220,6 +219,10 @@ def build_server(ex: Execution, credentials: Credentials, *, harness: dict[str, 
         source = ((b.observed.get(coord) or {}).get("source") if b is not None else None)
         out: dict[str, Any] = {"coordinate": coord, "answered": False, "value": None, "recorded_at": None,
                                "source": source, "missing_source": None, "reason": ""}
+        if spec is not None and not ex.may_read(obj, property, c):
+            # Not a gap: the base holds it, this caller may not read it (ADR-0073 §3).
+            out["reason"] = fixed(f"{coord} is hidden from you", "ask someone who may read it")
+            return out
         observed = spec.observed if spec is not None else None
         stamp = (st.get(OBSERVED_AT) or {}).get(property)
         if spec is not None and observed is not None and stamp is None:

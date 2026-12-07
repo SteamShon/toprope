@@ -18,6 +18,7 @@ from ..semantics.interpreter import NO_TARGET, no_action
 from ..semantics.model import ReferenceModel
 from ..types import Actor, Command, Event, Outcome
 from ..store import EventStore
+from ..visibility import MayRead, declared, visible, visible_events
 
 
 class Execution:
@@ -38,6 +39,9 @@ class Execution:
         self._dispatching = False
         self._reaction_depth = 0
         self._model = ReferenceModel(domain, store, clock=self.clock, seed_world=False)
+        # Who may read what (ADR-0073). Stage 1: the declaration cannot say `read` yet, so this
+        # lets everyone read everything; tests replace it to hide a property.
+        self.may_read: MayRead = declared(domain)
 
     @property
     def person_route(self) -> str | None:
@@ -388,6 +392,19 @@ class Execution:
 
     def history(self, oid: str) -> list[Event]:
         return self.store.read(oid)
+
+    def view(self, oid: str, who: Caller) -> dict[str, Any] | None:
+        """The object as `who` may see it, or None (not found, or not readable). Every surface
+        that shows an object to a caller uses this, never `state` (ADR-0073 §2)."""
+        found = self._model.lookup(oid)
+        return None if found is None else visible(self.d, found[0], found[1], who, self.may_read)
+
+    def view_history(self, oid: str, who: Caller) -> list[Event]:
+        """The object's events as `who` may see them (ADR-0073 §2)."""
+        found = self._model.lookup(oid)
+        if found is None:
+            return []
+        return visible_events(self.d, found[0], self.store.read(oid), who, self.may_read)
 
     def attempts(self, oid: str) -> list[Event]:
         return self.store.read_attempts(oid)
