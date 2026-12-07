@@ -412,8 +412,8 @@ class Execution:
     def action_options(self, oid: str, who: Caller) -> dict[str, tuple[str, str] | None]:
         """Each action on `oid`, and why the caller cannot take it now (None: they can)."""
         found = self._model.lookup(oid)
-        if found is None:
-            return {}
+        if found is None or visible(self.d, found[0], found[1], who, self.may_read) is None:
+            return {}                     # an object the caller may not read is not found (ADR-0073 §2)
         return self._model.interp.action_options(found[0], found[1], who.actor, self._model.lookup,
                                                  who.on_behalf_of, who.grant)
 
@@ -421,6 +421,8 @@ class Execution:
         """Actions the caller could take on `oid` now. Pass the resolved Caller for an agent, so
         its principal and grant are applied as they would be at submit time."""
         if isinstance(who, Caller):
+            if self.view(oid, who) is None:
+                return []                 # an object the caller may not read is not found (ADR-0073 §2)
             return self._model.allowed_actions(oid, who.actor, who.on_behalf_of, who.grant)
         return self._model.allowed_actions(oid, who)
 

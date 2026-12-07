@@ -169,7 +169,7 @@ def build_server(ex: Execution, credentials: Credentials, *, harness: dict[str, 
         take each step, and whether you can. Preconditions are listed, checked at call time."""
         c = caller()
         found = ex.lookup(object_id)
-        if found is None:
+        if found is None or ex.view(object_id, c) is None:
             return {"reachable": False, "reason": fixed(f"No object {object_id}.", "check the id, or create the object")}
         obj, st = found
         tr = d.transitions.get(obj)
