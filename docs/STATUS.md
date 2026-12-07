@@ -117,7 +117,7 @@ yet, so nothing is hidden; tests hide a property by giving `Execution.may_read` 
 | `visible`; MCP `get_object`, `history`, `read_fact`; CLI `get`, `history` | ✅ | #377 |
 | `allowed_actions` / `action_options`; MCP `how_to_reach` | ✅ | #379 |
 | refusals (values; hidden ones named, check still quoted); MCP `attempts` | ✅ | #380 |
-| the shell | ⬜ | |
+| the shell | ✅ | #381 |
 | decision records | ⬜ | |
 | the harness's leak check | ⬜ | |
 

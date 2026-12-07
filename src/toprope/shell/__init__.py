@@ -36,6 +36,7 @@ from starlette.routing import Route
 from .representation import DetailView, Representation
 from ..exec import Execution
 from ..identity import Caller
+from ..visibility import hidden
 
 COOKIE = "toprope_session"
 
@@ -118,14 +119,28 @@ class Shell:
         tr = self.d.transitions.get(obj)
         return tr.field if tr else None
 
-    def home(self) -> str:
+    def views(self, obj: str, c: Caller) -> list[tuple[str, dict[str, Any]]]:
+        """The objects of a type the caller may read, as it may see them (ADR-0073 §2)."""
+        return [(oid, st) for oid in self.ids(obj) if (st := self.ex.view(oid, c)) is not None]
+
+    def sees_all(self, oid: str, c: Caller) -> bool:
+        """Whether the caller may read every property of `oid`: what others wrote about it (their
+        params, their refusals) may carry any of them."""
+        found = self.ex.lookup(oid)
+        return (found is not None and self.ex.view(oid, c) is not None
+                and not hidden(self.d, found[0], c, self.ex.may_read))
+
+    def home(self, c: Caller) -> str:
         rows = []
         for obj, spec in self.d.objects.items():
+            if not self.ex.may_read(obj, None, c):
+                continue
             f = self.state_field(obj)
             counts: dict[str, int] = {}
-            ids = self.ids(obj)
-            for oid in ids:
-                st = (self.ex.state(oid) or {}).get(f) if f else None
+            seen = self.views(obj, c)
+            ids = [oid for oid, _ in seen]
+            for _, v in seen:
+                st = v.get(f, "hidden") if f else None
                 counts[str(st)] = counts.get(str(st), 0) + 1
             by_state = ", ".join(f"{esc(k)}: {v}" for k, v in sorted(counts.items())) if f else ""
             rows.append(f"<tr><td><a href='/o/{quote(obj)}'>{esc(obj)}</a></td><td>{len(ids)}</td>"
@@ -134,7 +149,7 @@ class Shell:
         for obj in self.d.objects:
             if not any(a.approvals for a in self.d.actions.values() if a.target == obj):
                 continue
-            for oid in self.ids(obj):
+            for oid, _ in self.views(obj, c):
                 for name, _, mine, missing in self.open_approvals(oid):
                     work.append(f"<li><a href='{self.href(obj, oid)}'>{esc(obj)} {esc(oid)}</a>: {esc(name)}, "
                                 f"{len(mine)} approval(s); still needed: {esc(missing)}</li>")
@@ -147,15 +162,17 @@ class Shell:
                 + ("<details><summary>Parts of the representation not used yet</summary><ul>"
                    + "".join(f"<li>{esc(x)}</li>" for x in self.rep.not_used) + "</ul></details>" if self.rep.not_used else ""))
 
-    def listing(self, obj: str, state: str | None) -> str:
+    def listing(self, obj: str, state: str | None, c: Caller) -> str:
         f = self.state_field(obj)
-        props = [p for p in self.d.objects[obj].properties if p != f]
+        gone = hidden(self.d, obj, c, self.ex.may_read)
+        f = None if f in gone else f
+        props = [p for p in self.d.objects[obj].properties if p != f and p not in gone]
         links = [n for n, l in self.d.links.items() if l.from_ == obj]
         view = self.rep.lists.get(obj)
         cols = ["id"] + ([f] if f else []) + props + links
         if view and view.columns:
-            cols = ["id"] + [c for c in view.columns if c != "id"]
-        objs = [(oid, self.ex.state(oid) or {}) for oid in self.ids(obj)]
+            cols = ["id"] + [k for k in view.columns if k != "id" and k not in gone]
+        objs = self.views(obj, c)
         filt = ""
         if f:
             states = sorted({str(st.get(f)) for _, st in objs})
@@ -164,7 +181,7 @@ class Shell:
                 + (f" <a href='/o/{quote(obj)}'>all</a>" if state else "") + "</p>")
         if state and f:
             objs = [(oid, st) for oid, st in objs if str(st.get(f)) == state]
-        if view and view.sort:
+        if view and view.sort and view.sort.lstrip("-") not in gone:
             key = view.sort.lstrip("-")
             objs.sort(key=lambda x: (x[1].get(key) is None, str(x[1].get(key) if key != "id" else x[0])),
                       reverse=view.sort.startswith("-"))
@@ -178,7 +195,7 @@ class Shell:
         def table(rows: list[tuple[str, dict]]) -> str:
             body = "".join("<tr>" + "".join(td(oid, st, c) for c in cols) + "</tr>" for oid, st in rows)
             return f"<table><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table>"
-        if view and view.group_by and objs:
+        if view and view.group_by and view.group_by not in gone and objs:
             groups: dict[str, list[tuple[str, dict]]] = {}
             for oid, st in objs:
                 groups.setdefault(self.cell(st.get(view.group_by)), []).append((oid, st))
@@ -200,11 +217,14 @@ class Shell:
         return ", ".join(f"<a href='{self.href(obj, str(i))}'>{esc(i)}</a>" for i in ids)
 
     def detail(self, obj: str, oid: str, caller: Caller) -> str:
-        st = self.ex.state(oid) or {}
+        st = self.ex.view(oid, caller) or {}
         props = self.d.objects[obj].properties
+        gone = hidden(self.d, obj, caller, self.ex.may_read)
         def row(k: str) -> str:
             if k == "id":
                 return f"<tr><th>id</th><td>{esc(oid)}</td><td></td></tr>"
+            if k in gone:
+                return f"<tr><th>{esc(k)}</th><td class=why>hidden from you</td><td></td></tr>"
             if k in props:
                 p = props[k]
                 return (f"<tr><th>{esc(k)}</th><td>{esc(self.cell(st.get(k)))}</td><td class=why>"
@@ -221,16 +241,16 @@ class Shell:
         for n, l in self.d.links.items():
             if l.to != obj:
                 continue
-            hits = [r for r in self.ids(l.from_)
-                    if (lambda v: v == oid or (isinstance(v, list) and oid in v))((self.ex.state(r) or {}).get(n))]
+            hits = [r for r, v in self.views(l.from_, caller)
+                    if (lambda x: x == oid or (isinstance(x, list) and oid in x))(v.get(n))]
             if hits:
                 refs.append(f"<tr><th>{esc(l.from_)} by {esc(n)}</th><td>"
                             + ", ".join(f"<a href='{self.href(l.from_, r)}'>{esc(r)}</a>" for r in hits) + "</td></tr>")
         if refs:
             out.append(f"<section><h2>Pointing here</h2><table class=kv><tbody>{''.join(refs)}</tbody></table></section>")
-        out.append(self.approvals_panel(oid))
+        out.append(self.approvals_panel(oid, caller))
         out.append(self.actions_table(oid, caller))
-        out.append(self.history(oid))
+        out.append(self.history(oid, caller))
         return "".join(out)
 
     def open_approvals(self, oid: str) -> list[tuple[str, dict[str, Any], list[dict[str, Any]], str]]:
@@ -245,8 +265,11 @@ class Shell:
         return [(name, params, mine, Interpreter._missing(self.d.actions[name].approvals, mine))
                 for name, params, mine in groups.values() if self.d.actions[name].approvals]
 
-    def approvals_panel(self, oid: str) -> str:
-        rows = [f"<tr><th>{esc(name)}</th><td>{esc('; '.join(f'{k}: {self.cell(v)}' for k, v in params.items()))}</td><td>" + ", ".join(
+    def approvals_panel(self, oid: str, c: Caller) -> str:
+        whole = self.sees_all(oid, c)            # params may carry a value the caller may not read
+        def shown(params: dict[str, Any]) -> str:
+            return "; ".join(f"{k}: {self.cell(v)}" for k, v in params.items()) if whole else "hidden from you"
+        rows = [f"<tr><th>{esc(name)}</th><td>{esc(shown(params))}</td><td>" + ", ".join(
                     f"{esc(p.get('person'))} ({esc(', '.join(p.get('counts') or []))})" for p in mine)
                 + f"</td><td>Still needed: {esc(missing)}</td></tr>" for name, params, mine, missing in self.open_approvals(oid)]
         return ("<section><h2>Approvals in progress</h2><table><thead><tr><th>Action</th><th>With</th>"
@@ -367,10 +390,14 @@ class Shell:
             return f"stopped at step {bad.get('step', '?')}: {bad.get('status')} {bad.get('code') or ''}".strip()
         return "done"
 
-    def run_page(self, rid: str, s: Session) -> str:
+    def run_page(self, rid: str, s: Session, c: Caller) -> str:
         r = self.runs[rid]
+        def why(x: dict[str, Any]) -> str:          # written for who ran it, with what they could read
+            on = x.get("item") or x.get("target")
+            ok = r["by"] == c.actor.id or (isinstance(on, str) and self.sees_all(on, c))
+            return (x.get("reason") or "") if ok else "hidden from you"
         rows = "".join(f"<tr><td>{esc(x.get('step'))}</td><td>{esc(x.get('action'))}</td><td>{esc(x.get('item') or x.get('target') or '')}</td>"
-                       f"<td>{esc(x.get('status'))} {esc(x.get('code') or '')}</td><td class=why>{esc(x.get('reason') or '')}</td></tr>"
+                       f"<td>{esc(x.get('status'))} {esc(x.get('code') or '')}</td><td class=why>{esc(why(x))}</td></tr>"
                        for x in r["results"])
         again = ""
         if self.run_status(r) != "done":
@@ -396,9 +423,9 @@ class Shell:
                 + (f"<table class=kv><tbody>{''.join(rows)}</tbody></table>" if rows else "<p class=empty>No action acts on it.</p>")
                 + "</section>")
 
-    def history(self, oid: str) -> str:
+    def history(self, oid: str, c: Caller) -> str:
         rows = []
-        for e in self.ex.history(oid):
+        for e in self.ex.view_history(oid, c):
             who = (e.actor or {}).get("id", "")
             if e.on_behalf_of:
                 who += f" for {e.on_behalf_of.get('id', '')}"
@@ -470,21 +497,21 @@ class Shell:
             return run
 
         async def home(request: Request, s: Session, c: Caller) -> Response:
-            return self.page("Overview", self.home(), s, c)
+            return self.page("Overview", self.home(c), s, c)
 
         async def listing(request: Request, s: Session, c: Caller) -> Response:
             obj = request.path_params["obj"]
-            if obj not in self.d.objects:
+            if obj not in self.d.objects or not self.ex.may_read(obj, None, c):
                 return self.page("Not found", f"<p>No object type {esc(obj)}.</p>", s, c)
             new = [n for n, a in self.d.actions.items() if a.creates == obj]
             make = ("<p>New: " + " ".join(f"<a href='/o/{quote(obj)}/new/{quote(n)}'>{esc(n)}</a>" for n in new)
                     + "</p>") if new else ""
-            return self.page(obj, make + self.listing(obj, request.query_params.get("state")), s, c)
+            return self.page(obj, make + self.listing(obj, request.query_params.get("state"), c), s, c)
 
         async def detail(request: Request, s: Session, c: Caller) -> Response:
             obj, oid = request.path_params["obj"], request.path_params["oid"]
             found = self.ex.lookup(oid)
-            if obj not in self.d.objects or found is None or found[0] != obj:
+            if obj not in self.d.objects or found is None or found[0] != obj or self.ex.view(oid, c) is None:
                 return self.page("Not found", f"<p>No {esc(obj)} {esc(oid)}.</p>", s, c)
             return self.page(f"{obj} {oid}", self.detail(obj, oid, c), s, c)
 
@@ -502,7 +529,7 @@ class Shell:
             title = f"{name}" if creating else f"{name} on {oid}"
             if request.method == "GET":
                 found = None if creating else self.ex.lookup(oid)
-                if not creating and (found is None or found[0] != obj):
+                if not creating and (found is None or found[0] != obj or self.ex.view(oid, c) is None):
                     return self.page("Not found", f"<p>No {esc(name)} on {esc(obj)} {esc(oid)}.</p>", s, c)
                 return self.page(title, self.action_form(obj, oid, name, s), s, c)
             form = await self.checked_form(request, s)
@@ -543,7 +570,7 @@ class Shell:
             rid = request.path_params["rid"]
             if rid not in self.runs:
                 return self.page("Not found", f"<p>No run {esc(rid)} started here.</p>", s, c)
-            return self.page(f"Run {rid}", self.run_page(rid, s), s, c)
+            return self.page(f"Run {rid}", self.run_page(rid, s, c), s, c)
 
         async def resume(request: Request, s: Session, c: Caller) -> Response:
             rid = request.path_params["rid"]
