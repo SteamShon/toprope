@@ -128,6 +128,9 @@ class Interpreter:
         self.person_route: str | None = None
         # Every object of a type, (id, state): set by the model, read by `referrers()` (ADR-0059).
         self.scan: Callable[[str], list[tuple[str, dict[str, Any]]]] | None = None
+        # May (object type, property, actor, principal) be shown to that actor? Set by Execution
+        # (ADR-0073 §3); None: everything is shown, as in the reference model and the harness.
+        self.may_read: Callable[[str, str, Actor, Actor | None], bool] | None = None
 
     # -- helpers -------------------------------------------------------------------------
     def _expr(self, src: str):
@@ -135,17 +138,43 @@ class Interpreter:
             self._parsed[src] = parse(src)
         return self._parsed[src]
 
-    def _target_values(self, check: str, env: Env) -> list[tuple[str, Any]]:
+    def _target_values(self, check: str, env: Env, obj: str | None = None, actor: Actor | None = None,
+                       principal: Actor | None = None) -> list[tuple[str, Any]]:
         """The value of each `target` path the check reads, in the order written; a path that does
-        not evaluate (a missing link) is left out."""
+        not evaluate (a missing link) is left out. A value the actor may not read is a `Hidden`
+        naming who may (ADR-0073 §3)."""
         out: list[tuple[str, Any]] = []
         for p in sorted((p for p in paths_read(self._expr(check)) if p.root == "target" and p.attrs),
                         key=lambda p: check.find(p.dotted())):
             try:
-                out.append((p.dotted(), evaluate(p, env)))
+                value = evaluate(p, env)
             except EvalError:
                 continue
+            owner = self._owner(obj, p.attrs) if obj is not None else None
+            if (owner is not None and actor is not None and self.may_read is not None
+                    and not self.may_read(owner[0], owner[1], actor, principal)):
+                value = refusals.Hidden(self._readers(*owner))
+            out.append((p.dotted(), value))
         return out
+
+    def _owner(self, obj: str, attrs: Sequence[str]) -> tuple[str, str]:
+        """The (object type, property) a target path ends on, following links from `obj`. A path
+        that goes on past a property (into its value) ends on that property."""
+        cur = obj
+        for i, attr in enumerate(attrs):
+            link = self.d.links.get(attr)
+            if i < len(attrs) - 1 and link is not None and link.from_ == cur:
+                cur = link.to
+                continue
+            return cur, attr
+        return cur, attrs[-1]
+
+    def _readers(self, obj: str, prop: str) -> tuple[str, ...] | None:
+        """The roles the declaration lets read it, if it names them."""
+        o = self.d.objects.get(obj)
+        p = o.properties.get(prop) if o is not None else None
+        roles = (p.read if p is not None else None) or (o.read if o is not None else None)
+        return tuple(roles) if roles else None
 
     def _env(self, target: Any, actor: Actor | None, params: dict[str, Any], new: Any = None,
              principal: Actor | None = None) -> Env:
@@ -339,7 +368,8 @@ class Interpreter:
                 return deny(pre.id, fixed(f"{pre.reason} (could not evaluate: {e})",
                                           "give the params the check reads, or fix the check in the declaration"))
             if not passed:
-                now = self._target_values(pre.check, self._env(view, cmd.actor, cmd.params, principal=self._principal(cmd)))
+                now = self._target_values(pre.check, self._env(view, cmd.actor, cmd.params, principal=self._principal(cmd)),
+                                          obj, cmd.actor, self._principal(cmd))
                 return deny(pre.id, refusals.precondition(pre.reason, pre.check, d, _layer_of(pre, pre.id), now,
                                                            cmd.action, (obj, frm) if tr is not None else None))
 
@@ -691,7 +721,8 @@ class Interpreter:
                     passed = False
                 if not passed:
                     out[name] = (pre.id, refusals.precondition(pre.reason, pre.check, self.d, _layer_of(pre, pre.id),
-                                                               self._target_values(pre.check, env), name,
+                                                               self._target_values(pre.check, env, obj_type, actor,
+                                                                                   on_behalf_of), name,
                                                                (obj_type, frm) if tr else None))
                     break
         return out

@@ -116,13 +116,15 @@ yet, so nothing is hidden; tests hide a property by giving `Execution.may_read` 
 |---|---|---|
 | `visible`; MCP `get_object`, `history`, `read_fact`; CLI `get`, `history` | ✅ | #377 |
 | `allowed_actions` / `action_options`; MCP `how_to_reach` | ✅ | #379 |
-| refusals (values; hidden ones named, check still quoted) | ⬜ | |
+| refusals (values; hidden ones named, check still quoted); MCP `attempts` | ✅ | #PRNUM |
 | the shell | ⬜ | |
 | decision records | ⬜ | |
 | the harness's leak check | ⬜ | |
 
 - A CLI read without a caller sees everything: whoever holds the store holds the files (ADR-0073 §4).
 - `read_fact` answers a hidden fact as hidden, and writes no `missing-source`.
+- A refusal is written for the actor it refuses. `attempts` shows another actor's refusal and params
+  only to a caller who may read the whole object.
 
 ## M0b, M2 to M5
 

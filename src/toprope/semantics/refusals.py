@@ -13,11 +13,18 @@ functions, so the reasons stay one text.
 from __future__ import annotations
 
 from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Any
 
 from ..decl.models import RESERVED_ACTORS, ActorRule, ByRole, Deny, Domain, Target
 from ..errors import fixed
 from ..expr import parse, paths_read
+
+@dataclass(frozen=True)
+class Hidden:
+    """A value the caller may not read (ADR-0073 §3), and the roles the declaration lets read it."""
+    roles: tuple[str, ...] | None = None
+
 
 ALLOWED = "take an action that `allowed` (CLI) or `allowed_actions` (MCP) lists for it"
 
@@ -134,12 +141,8 @@ def rule_unmet(reason: str, requires: Any, kind: str = "person", route: str | No
 
 
 def _check(d: Domain | None, check: str) -> str:
-    """The check, quoted, so the caller sees what must hold.
-    TODO(M0b, read visibility): once a property can be hidden from a caller (`read`), a check that
-    reads one must not be quoted to them. Until then no property can be hidden (`read` is refused at
-    load), and this guard hides every check of a domain that declares `read` at all."""
-    if d is not None and any(p.read is not None for o in d.objects.values() for p in o.properties.values()):
-        return "its declared check"
+    """The check, quoted, so the caller sees what must hold. It is quoted even when it reads a value
+    the caller may not read: the rule is the domain's, only the value is hidden (ADR-0073 §3)."""
     return f"`{_declared(d, check)}`"
 
 
@@ -165,10 +168,17 @@ def _value(v: Any) -> str:
 
 def _now(d: Domain | None, values: Sequence[tuple[str, Any]]) -> str:
     """What the target holds now, for each target path the failed check read, so the caller can
-    fix its params without guessing (item 3 round 2). Hidden on the same terms as the check itself."""
-    if not values or (d is not None and _check(d, "") == "its declared check"):
+    fix its params without guessing (item 3 round 2). A value the caller may not read is named as
+    hidden, with who may read it (ADR-0073 §3)."""
+    if not values:
         return ""
-    return "; now " + ", ".join(f"{p} is {_value(v)}" for p, v in values)
+    return "; now " + ", ".join(_shown(p, v) for p, v in values)
+
+
+def _shown(path: str, v: Any) -> str:
+    if not isinstance(v, Hidden):
+        return f"{path} is {_value(v)}"
+    return f"{path} is hidden from you" + (f" (readable by: {', '.join(v.roles)})" if v.roles else "")
 
 
 def _what_to_change(check: str) -> str:

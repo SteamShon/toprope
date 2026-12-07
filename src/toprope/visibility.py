@@ -17,6 +17,7 @@ from .semantics.interpreter import OBSERVED_AT
 from .types import Actor, Event
 
 # (object type, property or None for the object itself, caller) -> may the caller read it?
+# A rule reads only `caller.actor` and `caller.on_behalf_of`.
 MayRead = Callable[[str, "str | None", Caller], bool]
 
 # Keys of a projected state that are not properties but hold one entry per property.

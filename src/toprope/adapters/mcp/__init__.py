@@ -140,9 +140,8 @@ def build_server(ex: Execution, credentials: Credentials, *, harness: dict[str, 
 
     def attempts(object_id: str) -> list[dict[str, Any]]:
         """Denied attempts and invariant-guard alarms recorded for an object."""
-        caller()
         return [{"type": e.type, "at": e.at.isoformat() if e.at else None, "actor": e.actor,
-                 "payload": e.payload} for e in ex.attempts(object_id)]
+                 "payload": e.payload} for e in ex.view_attempts(object_id, caller())]
 
     def allowed_actions(object_id: str) -> list[str]:
         """Actions you could take on this object now (params-dependent checks apply at call time).
