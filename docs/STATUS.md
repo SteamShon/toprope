@@ -118,11 +118,15 @@ yet, so nothing is hidden; tests hide a property by giving `Execution.may_read` 
 | `allowed_actions` / `action_options`; MCP `how_to_reach` | ✅ | #379 |
 | refusals (values; hidden ones named, check still quoted); MCP `attempts` | ✅ | #380 |
 | the shell | ✅ | #381 |
-| decision records | ⬜ | |
-| the harness's leak check | ⬜ | |
+| decision records | ✅ | nothing to change: a record keeps each fact's coordinate, source and as-of, never its value (ADR-0072) |
+| the harness's leak check; an action's outcome state | ✅ | #382 |
 
 - A CLI read without a caller sees everything: whoever holds the store holds the files (ADR-0073 §4).
 - `read_fact` answers a hidden fact as hidden, and writes no `missing-source`.
+- `toprope.harness.leaks` seeds each property some role may not read with a value found nowhere else,
+  writes refusals as every role, and reads through Execution, MCP and the shell as each role that may
+  not read it. Its first run found that an action's outcome carried the whole state it left.
+  It runs from tests until stage 2, when a domain that declares `read` gets it in the harness.
 - A refusal is written for the actor it refuses. `attempts` shows another actor's refusal and params
   only to a caller who may read the whole object.
 
