@@ -81,7 +81,17 @@ class Execution:
                                                                 "give a token or git identity the identity file lists"))
         cmd = Command(caller.actor, action, target, dict(params or {}), idempotency_key, self.clock(),
                       caller.on_behalf_of, caller.grant, thread_id, run_id)
-        return self._after(self._model.execute(cmd))
+        return self._as_seen(self._after(self._model.execute(cmd)), target, caller)
+
+    def _as_seen(self, o: Outcome, oid: str, who: Caller) -> Outcome:
+        """The outcome with the object's state as the caller may see it (ADR-0073 §2): an outcome
+        carries the state it left, and that is a read like any other."""
+        if o.state is None:
+            return o
+        found = self._model.lookup(oid)
+        if found is None:
+            return o
+        return dataclasses.replace(o, state=visible(self.d, found[0], o.state, who, self.may_read))
 
     # -- the host records what it saw or what happened outside -----------------------------------
     def record(self, action: str, target: str, params: dict[str, Any] | None = None, *,
