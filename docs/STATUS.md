@@ -106,6 +106,24 @@ What is left of ADR-0049, with its targets as ADR-0053 restated them:
 | The grader frozen with M2's instruments; its validity against the expert's labels | ⬜ | |
 | **M2's domain.** ADR-0067 (accepted): M2 runs on the domain package the researcher builds at work, kept outside this repository; the data-loading domain becomes a second domain. ② is judged by people in the company (a labelled Q&A evaluation); seeds are change requests on the overlay and the package's data; the UI is Toprope's, generated from the declaration. Next: the roadmap and the M2 design rewritten, ADR-0068 for the UI's first slice (accepted; shipped in `v0.4.0`), then the researcher's preregistration | ✅ | #324 |
 
+## Read visibility, stage 1 (ADR-0073, link: ③ ④)
+
+Umbrella `umbrella/read-visibility`. Every surface that shows a caller an object goes through
+`Execution.view` / `view_history` (`src/toprope/visibility.py`). The declaration cannot say `read`
+yet, so nothing is hidden; tests hide a property by giving `Execution.may_read` a rule.
+
+| Item | Status | PRs |
+|---|---|---|
+| `visible`; MCP `get_object`, `history`, `read_fact`; CLI `get`, `history` | ✅ | #377 |
+| `allowed_actions` / `action_options` | ⬜ | |
+| refusals (values; hidden ones named, check still quoted) | ⬜ | |
+| the shell | ⬜ | |
+| decision records | ⬜ | |
+| the harness's leak check | ⬜ | |
+
+- A CLI read without a caller sees everything: whoever holds the store holds the files (ADR-0073 §4).
+- `read_fact` answers a hidden fact as hidden, and writes no `missing-source`.
+
 ## M0b, M2 to M5
 
 Not started. Plans: [`roadmap.md`](roadmap.md).
