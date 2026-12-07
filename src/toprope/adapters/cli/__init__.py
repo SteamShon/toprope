@@ -535,10 +535,14 @@ def _main(argv: list[str]) -> None:
     token = args.token or os.environ.get("TOPROPE_TOKEN")
     if args.cmd in READS:
         out: Any
+        # With a caller, it sees what it may read (ADR-0073 §2). Without one, the reader holds the
+        # store itself and sees everything, as anyone with the files does (ADR-0073 §4).
+        reader = ex.identity.resolve(token) if args.cmd in ("get", "history") else None
         if args.cmd == "get":
-            out = ex.state(args.target)
+            out = ex.state(args.target) if reader is None else ex.view(args.target, reader)
         elif args.cmd == "history":
-            out = [{"type": e.type, "at": str(e.at), "actor": e.actor, "payload": e.payload} for e in ex.history(args.target)]
+            events = ex.history(args.target) if reader is None else ex.view_history(args.target, reader)
+            out = [{"type": e.type, "at": str(e.at), "actor": e.actor, "payload": e.payload} for e in events]
         elif args.cmd == "whoami":
             c = _caller(ex.identity, token)
             out = {"id": c.actor.id, "kind": c.actor.kind, "roles": list(c.actor.roles)}

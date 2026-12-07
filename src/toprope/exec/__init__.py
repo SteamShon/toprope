@@ -7,6 +7,9 @@ store or the interpreter directly, so every action goes through one gate.
 
 from __future__ import annotations
 
+import dataclasses
+from types import SimpleNamespace
+
 from collections.abc import Callable
 from datetime import datetime, timezone
 from typing import Any
@@ -18,6 +21,7 @@ from ..semantics.interpreter import NO_TARGET, no_action
 from ..semantics.model import ReferenceModel
 from ..types import Actor, Command, Event, Outcome
 from ..store import EventStore
+from ..visibility import MayRead, declared, hidden, visible, visible_events
 
 
 class Execution:
@@ -38,6 +42,10 @@ class Execution:
         self._dispatching = False
         self._reaction_depth = 0
         self._model = ReferenceModel(domain, store, clock=self.clock, seed_world=False)
+        # Who may read what (ADR-0073). Stage 1: the declaration cannot say `read` yet, so this
+        # lets everyone read everything; tests replace it to hide a property.
+        self.may_read: MayRead = declared(domain)
+        self._model.interp.may_read = self._actor_may_read     # what a refusal may show (§3)
 
     @property
     def person_route(self) -> str | None:
@@ -73,7 +81,17 @@ class Execution:
                                                                 "give a token or git identity the identity file lists"))
         cmd = Command(caller.actor, action, target, dict(params or {}), idempotency_key, self.clock(),
                       caller.on_behalf_of, caller.grant, thread_id, run_id)
-        return self._after(self._model.execute(cmd))
+        return self._as_seen(self._after(self._model.execute(cmd)), target, caller)
+
+    def _as_seen(self, o: Outcome, oid: str, who: Caller) -> Outcome:
+        """The outcome with the object's state as the caller may see it (ADR-0073 §2): an outcome
+        carries the state it left, and that is a read like any other."""
+        if o.state is None:
+            return o
+        found = self._model.lookup(oid)
+        if found is None:
+            return o
+        return dataclasses.replace(o, state=visible(self.d, found[0], o.state, who, self.may_read))
 
     # -- the host records what it saw or what happened outside -----------------------------------
     def record(self, action: str, target: str, params: dict[str, Any] | None = None, *,
@@ -389,14 +407,51 @@ class Execution:
     def history(self, oid: str) -> list[Event]:
         return self.store.read(oid)
 
+    def _actor_may_read(self, obj: str, prop: str, actor: Actor, principal: Actor | None) -> bool:
+        if actor.kind not in ("person", "agent"):
+            return True                   # system, the kernel and handoffs read everything
+        # A rule reads only who acts and for whom; a Caller would also demand the agent's grant.
+        who = SimpleNamespace(actor=actor, on_behalf_of=principal if actor.kind == "agent" else None)
+        return self.may_read(obj, prop, who)  # type: ignore[arg-type]
+
+    def view(self, oid: str, who: Caller) -> dict[str, Any] | None:
+        """The object as `who` may see it, or None (not found, or not readable). Every surface
+        that shows an object to a caller uses this, never `state` (ADR-0073 §2)."""
+        found = self._model.lookup(oid)
+        return None if found is None else visible(self.d, found[0], found[1], who, self.may_read)
+
+    def view_history(self, oid: str, who: Caller) -> list[Event]:
+        """The object's events as `who` may see them (ADR-0073 §2)."""
+        found = self._model.lookup(oid)
+        if found is None:
+            return []
+        return visible_events(self.d, found[0], self.store.read(oid), who, self.may_read)
+
     def attempts(self, oid: str) -> list[Event]:
         return self.store.read_attempts(oid)
+
+    def view_attempts(self, oid: str, who: Caller) -> list[Event]:
+        """The object's denied attempts as `who` may see them (ADR-0073 §2). A refusal was written
+        for the actor it refused, with the values that actor could read; when `who` may not read
+        some of the object, another actor's refusal and params are left out."""
+        found = self._model.lookup(oid)
+        if found is None or visible(self.d, found[0], found[1], who, self.may_read) is None:
+            return []
+        events = self.store.read_attempts(oid)
+        if not hidden(self.d, found[0], who, self.may_read):
+            return events
+        mine = {who.actor.id}
+        return [e if (e.actor or {}).get("id") in mine else
+                dataclasses.replace(e, payload={**e.payload, "reason": fixed("another caller's refusal is hidden: it may name values you may not read",
+                                                                "ask someone who may read the object"),
+                                                "params": "hidden"})
+                for e in events]
 
     def action_options(self, oid: str, who: Caller) -> dict[str, tuple[str, str] | None]:
         """Each action on `oid`, and why the caller cannot take it now (None: they can)."""
         found = self._model.lookup(oid)
-        if found is None:
-            return {}
+        if found is None or visible(self.d, found[0], found[1], who, self.may_read) is None:
+            return {}                     # an object the caller may not read is not found (ADR-0073 §2)
         return self._model.interp.action_options(found[0], found[1], who.actor, self._model.lookup,
                                                  who.on_behalf_of, who.grant)
 
@@ -404,6 +459,8 @@ class Execution:
         """Actions the caller could take on `oid` now. Pass the resolved Caller for an agent, so
         its principal and grant are applied as they would be at submit time."""
         if isinstance(who, Caller):
+            if self.view(oid, who) is None:
+                return []                 # an object the caller may not read is not found (ADR-0073 §2)
             return self._model.allowed_actions(oid, who.actor, who.on_behalf_of, who.grant)
         return self._model.allowed_actions(oid, who)
 

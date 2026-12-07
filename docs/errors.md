@@ -380,6 +380,7 @@ coordinate `error:<id>` (ADR-0063 §1); `toprope gaps` lists them.
 | No operation named {…}. | use one the declaration's `operations` lists |
 | Unknown or missing credentials. | give a token or git identity the identity file lists |
 | Unknown or missing credentials. | give a token or git identity the identity file lists |
+| another caller's refusal is hidden: it may name values you may not read | ask someone who may read the object |
 | no handoff transport or kernel services configured | give the execution a transport or kernel services before dispatching |
 | step {…} of {…}: {…} | fix the step's `from` and `for_each`, or the params |
 | step {…} of {…}: {…} | fix the step's expressions, or the params |
