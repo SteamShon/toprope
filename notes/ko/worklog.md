@@ -16,6 +16,18 @@ Link: none (enabler). 파트타임으로 따라오는 연구자와, 세션마다
 
 ---
 
+## 2026-12-08
+
+**끝난 것:** v0.4.0에 담을 목록에 ADR-0073 결정(#376)과 `read` 1단계(#378, 하위 #377–#382)를 더했어요. STATUS의 1단계 섹션은 "Shipped in `v0.4.0`" 한 줄로 접었어요. `closes.yaml`은 그대로예요. `read` 선언은 아직 로드에서 막히니 풀린 gap 좌표가 없어요.
+
+**진행 중:** 없음.
+
+**당신이 할 일:**
+- 릴리스 PR `Release v0.4.0`(develop → main, merge commit)을 만들고 `main`에 `v0.4.0` 태그를 달아 주세요. PR 설명에 넣을 목록은 이 정리 PR 설명에 있어요.
+- GitHub에서 `tla`와 `cla`를 develop·main의 필수 검사로 지정해 주세요 (STATUS Next 1).
+
+---
+
 ## 2026-12-07
 
 **끝난 것 (ADR-0073 1단계, umbrella #378):**
