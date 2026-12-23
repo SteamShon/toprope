@@ -90,15 +90,18 @@ class Execution:
 
     def _execute(self, cmd: Command) -> Outcome:
         """Run a command, unless its action calls an upstream tool that may not be called now."""
-        return self._model.execute(cmd, self._held)
+        return self._model.execute(cmd, self._held if self._calls_upstream(cmd.action) else None)
+
+    def _calls_upstream(self, action: str) -> bool:
+        from ..kernel import UPSTREAM
+        spec = self.d.actions.get(action)
+        return spec is not None and any((e.call or "").startswith(UPSTREAM) for e in spec.effects)
 
     def _held(self, cmd: Command) -> Outcome | None:
         """Why the upstream call this command makes may not be sent (ADR-0074 §2), or None. First
         an open call on the object, before anything is read; then `before_call`."""
-        from ..handoff import open_effects
-        from ..kernel import UPSTREAM
-        spec = self.d.actions.get(cmd.action)
-        if spec is None or cmd.target is None or not any((e.call or "").startswith(UPSTREAM) for e in spec.effects):
+        from ..handoff import open_effects, waiting_effects
+        if cmd.target is None:
             return None
         held = [e for e in open_effects(self.store, cmd.target) if e not in self._settling]
         if held:
@@ -106,6 +109,11 @@ class Execution:
                 f"Refused: an earlier call on {cmd.target} got no answer, so it may have happened ({held[0]})",
                 "find out first: `toprope-proxy --resolve` reads it back, or a person decides with "
                 f"`--resolve-unknown {held[0]} --happened yes|no`"), held=True)
+        if (waits := waiting_effects(self.store, cmd.target)) and not self._settling:
+            return Outcome("denied", "unknown", fixed(
+                f"Refused: an earlier action on {cmd.target} still has a call to send ({waits[0]})",
+                "`toprope-proxy --resolve` sends it, or a person drops it with "
+                f"`--resolve-unknown {waits[0]} --happened no`"), held=True)
         return self.before_call(cmd.action, cmd.target, cmd.actor) if self.before_call is not None else None
 
     def _as_seen(self, o: Outcome, oid: str, who: Caller) -> Outcome:
@@ -207,8 +215,7 @@ class Execution:
         `after` gets the timer's action, taken by `system`, once per entry into that state. Safe to
         run as often as wanted: the key names the entry, so a fired timer never fires twice."""
         from ..semantics.model import project
-        now, report = self.clock(), []
-        self.retry_held()
+        now, report = self.clock(), self.retry_held()
         for tid, t in self.d.timers.items():
             tr = self.d.transitions.get(t.on)
             if tr is None:
@@ -236,7 +243,6 @@ class Execution:
     def _react(self, out: Outcome) -> None:
         """Issue the reactions a successful command triggers (ADR-0059): for each changed object,
         each reaction on its type whose `when` became true, its action on every object `to` names."""
-        from ..expr import Env, EvalError, evaluate, parse
         from ..semantics.interpreter import ObjectView
         from ..semantics.model import SYSTEM, project
         if not self.d.reactions or not out.ok:
@@ -261,17 +267,7 @@ class Execution:
                 views = {n: ObjectView(self.d, r.on, st, lookup) if st is not None else None
                          for n, st in (("old", old), ("new", new))}
 
-                def holds(which: str) -> bool:
-                    if views[which] is None:
-                        return False
-                    env = Env({"new": views[which], "old": views["old"], "target": views[which],
-                               "actor": None, "params": {}}, clock=self.clock,
-                              functions={"referrers": self._model.interp._referrers(views[which])})
-                    try:
-                        return evaluate(parse(r.when), env) is True
-                    except EvalError:
-                        return False                       # fail closed: no reaction
-                if not holds("new") or holds("old"):
+                if not self._when(r, old, new, new) or self._when(r, old, new, old):
                     continue
                 for oid in self._reached(r, views["new"]):
                     self._reaction_depth += 1
@@ -281,39 +277,69 @@ class Execution:
                     finally:
                         self._reaction_depth -= 1
                     if o.held:                 # its trigger will not come again: kept for `retry_held`
-                        self._keep_held(rid, r.do, oid, key, o)
+                        self._note_held("ReactionHeld", rid, e.stream, oid, key, code=o.code, at=e.version)
 
-    def _keep_held(self, rid: str, action: str, oid: str, key: str, o: Outcome) -> None:
+    def _when(self, r: Any, old: Any, new: Any, state: Any) -> bool:
+        """Whether a reaction's `when` holds with `state` as its target. False if it cannot be read."""
+        from ..expr import Env, EvalError, evaluate, parse
+        from ..semantics.interpreter import ObjectView
+        if state is None:
+            return False
+
+        def view(st: Any) -> Any:
+            return ObjectView(self.d, r.on, st, self._model.lookup) if st is not None else None
+        target = view(state)
+        env = Env({"new": target, "old": view(old), "target": target, "actor": None, "params": {}}, clock=self.clock,
+                  functions={"referrers": self._model.interp._referrers(target)})
+        try:
+            return evaluate(parse(r.when), env) is True
+        except EvalError:
+            return False                       # fail closed: no reaction
+
+    def _note_held(self, etype: str, rid: str, source: str, oid: str, key: str, **more: Any) -> None:
+        """Note on the object that set a reaction off that it was held, or dropped."""
         from ..semantics.model import SYSTEM
-        spec = self.d.actions[action]
-        if not any(a.type == "ReactionHeld" and a.payload.get("key") == key for a in self.store.read_attempts(oid)):
+        if not any(a.type == etype and a.payload.get("key") == key for a in self.store.read_attempts(source)):
+            r = self.d.reactions[rid]
             self.store.append_attempt(Event(
-                "ReactionHeld", oid, spec.object_type, kind="attempt", at=self.clock(), actor=SYSTEM.ref(),
+                etype, source, r.on, kind="attempt", at=self.clock(), actor=SYSTEM.ref(),
                 domain_version=self.d.version, causation=f"reaction:{rid}",
-                payload={"action": action, "code": o.code, "reason": o.reason, "reaction": rid, "key": key}))
+                payload={"action": r.do, "object": oid, "reaction": rid, "key": key, **more}))
 
     def retry_held(self) -> list[dict[str, Any]]:
-        """Take each reaction that was held (ADR-0074 §2) and is not decided yet. One already
-        decided returns its stored outcome and is not reported. `tick` and `toprope-proxy
-        --resolve` call this."""
-        from ..semantics.model import SYSTEM
-        from ..kernel import UPSTREAM
-        report = []
+        """Take each reaction that was held (ADR-0074 §2) and is not decided yet. As a timer, it
+        still needs its reason: when `when` no longer holds, or the reaction no longer reaches the
+        object, it is dropped, and noted. Only a process that can make the call takes one. `tick`
+        and `toprope-proxy --resolve` call this."""
+        from ..kernel import service
+        from ..semantics.interpreter import ObjectView
+        from ..semantics.model import SYSTEM, project
+        report: list[dict[str, Any]] = []
         for rid, r in self.d.reactions.items():
-            spec = self.d.actions[r.do]
-            if not any((e.call or "").startswith(UPSTREAM) for e in spec.effects):
+            calls = [e.call for e in self.d.actions[r.do].effects if e.call]
+            if not self._calls_upstream(r.do) or self.services is None or not all(service(c) for c in calls):
                 continue
-            for oid, _ in self._model.scan(spec.object_type):
-                for a in self.store.read_attempts(oid):
+            for source, now in self._model.scan(r.on):
+                notes = self.store.read_attempts(source)
+                dropped = {a.payload["key"] for a in notes if a.type == "ReactionDropped"}
+                for a in notes:
                     if a.type != "ReactionHeld" or a.payload.get("reaction") != rid:
                         continue
-                    key = a.payload["key"]
-                    claim = (SYSTEM.id, r.do, oid, key)
-                    if self.store.claim(claim) is not None:
+                    key, oid = a.payload["key"], a.payload["object"]
+                    if key in dropped or self.store.claimed((SYSTEM.id, r.do, oid, key)):
                         continue
-                    self.store.release(claim)
-                    o = self._as_system(r.do, oid, key, causation=f"reaction:{rid}")
-                    report.append({"reaction": rid, "object": oid, "action": r.do, "status": o.status, "code": o.code})
+                    line = {"timer": None, "reaction": rid, "object": oid, "action": r.do}
+                    try:
+                        old = project([e for e in self.store.read(source) if e.kind == "domain" and e.version < a.payload["at"]])
+                        if not (self._when(r, old, now, now)
+                                and oid in self._reached(r, ObjectView(self.d, r.on, now, self._model.lookup))):
+                            self._note_held("ReactionDropped", rid, source, oid, key)
+                            report.append({**line, "status": "dropped", "code": "no-longer-true"})
+                            continue
+                        o = self._as_system(r.do, oid, key, causation=f"reaction:{rid}")
+                        report.append({**line, "status": o.status, "code": o.code})
+                    except Exception as e:       # noqa: BLE001 - one that fails does not stop the others
+                        report.append({**line, "status": "error", "code": type(e).__name__})
         return report
 
     def _reached(self, r: Any, view: Any) -> list[str]:

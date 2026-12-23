@@ -378,6 +378,7 @@ coordinate `error:<id>` (ADR-0063 §1); `toprope gaps` lists them.
 | An idempotency key is required. | give each command a key of its own, and the same key when you send it again |
 | Late reply: {…} was {…} when the kernel was called; {…} moved it to {…} since. The reply is recorded, not applied. | take the action that calls the kernel again from {…}, if it still applies |
 | No operation named {…}. | use one the declaration's `operations` lists |
+| Refused: an earlier action on {…} still has a call to send ({…}) | `toprope-proxy --resolve` sends it, or a person drops it with `--resolve-unknown {…} --happened no` |
 | Refused: an earlier call on {…} got no answer, so it may have happened ({…}) | find out first: `toprope-proxy --resolve` reads it back, or a person decides with `--resolve-unknown {…} --happened yes\|no` |
 | Unknown or missing credentials. | give a token or git identity the identity file lists |
 | Unknown or missing credentials. | give a token or git identity the identity file lists |
@@ -427,7 +428,8 @@ coordinate `error:<id>` (ADR-0063 §1); `toprope gaps` lists them.
 |---|---|
 | mapping-error: {…} | fix the call's `with` mapping in the declaration |
 | no service {…} in this process | run it where `toprope-proxy` registers that upstream tool |
-| {…} on {…} may have happened and is not settled | settle it with `toprope-proxy --resolve`, then send the same call again |
+| the declaration no longer has the reply {…} | bring {…} back, or let a person end the call with `--resolve-unknown {…} --happened yes\|no` |
+| {…} on {…} is not settled | settle it with `toprope-proxy --resolve`, which then sends this one |
 | {…} was already sent | wait for its outcome |
 
 ## `src/toprope/harness/attach.py`
@@ -663,17 +665,18 @@ coordinate `error:<id>` (ADR-0063 §1); `toprope gaps` lists them.
 | the upstream MCP server did not start: {…} | check the binding's `upstream` command or URL, and that the server runs on its own |
 | toprope-proxy cannot share its gate over the store {…} (gap `proxy-shared-store-lock`) | use `--store sqlite:FILE` (or `jsonl:DIR`) with a real path; a memory store forgets what was done, and several proxies on one database need a shared lock M0b brings |
 | toprope-proxy needs POSIX file locks, which this system lacks | run the proxy on Linux or macOS |
+| {…} answered with text, not an object: {…} | run `--resolve` again once it answers, or let a person decide |
 | {…} could not list {…}: {…} | check the list tool on the server, then sync again; nothing was recorded |
 | {…} did not answer with a list of {…} | make it return a list of objects, or `{items: [...]}` |
 | {…} failed upstream: {…} | to try again, call with a new `idempotency_key` |
 | {…} from {…} cannot be checked: {…} | make {…} return {…} with their declared types; nothing was sent |
 | {…} is an agent; only a person confirms a binding (ADR-0041) | ask the person the agent acts for to run it |
+| {…} is not sent yet: it waits for {…}, which is not settled | do not ask again with a new key: `toprope-proxy --resolve` settles that one and then sends this |
 | {…} needs `{…}`, the object it acts on | call it again with `{…}` |
 | {…} was allowed but not sent | ask again; nothing was sent upstream |
-| {…} was not sent: it waits for {…}, which may have happened | settle that with `toprope-proxy --resolve` or `--resolve-unknown {…}`, then send the same call again |
 | {…}: the confirmation could not be written so that it reads back | write `upstream:`, `tools:` and `sync:` as top-level keys, then confirm again |
 | {…}: the same call is still running | ask again in a moment |
-| {…}: the server answered, but {…} was refused, so the gate has not recorded it: {…} ({…}) | do not send it again: `toprope-proxy --resolve` reads it back, or a person decides with `--resolve-unknown {…} --happened yes\|no`; calls on {…} are held until then |
+| {…}: the server answered, but {…} was refused, so the gate has not recorded it ({…}) | do not send it again: `toprope-proxy --resolve` reads it back, or a person decides with `--resolve-unknown {…} --happened yes\|no`; calls on {…} are held until then |
 | {…}: the server did not answer ({…}); it may or may not have acted. Recorded as unknown ({…}) | `toprope-proxy --resolve` reads it back, or a person decides with `--resolve-unknown {…} --happened yes\|no`; calls on {…} are held until then |
 | {…}: {…} was recorded, but calls nothing upstream | check the declaration's effect for this action |
 

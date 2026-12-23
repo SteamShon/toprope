@@ -183,12 +183,20 @@ uv run toprope-proxy --resolve --domain shop.domain.yaml --binding binding.yaml 
 
 A tool without `read_back` waits for a person:
 `--resolve-unknown <effect> --happened yes|no`, with `--identity`. `toprope-run` lists the
-call's status as `unknown`. A person's decision always ends the hold, even if the reply is refused.
-A reaction that meets a held object is noted (`ReactionHeld`) and runs at the next `--resolve` or
-tick after the hold ends.
+call's status as `unknown`. A person's decision ends the hold, even if the reply is refused. When the
+server itself answered that the call worked, only `yes` is accepted.
 
-The object is read and checked for drift when its action is decided. A call that then waits (an
-action's second call, or one a reply makes) is sent later without a second check.
+An action's second call waits until its first is settled. It holds the object too. The next
+`--resolve` sends it, or a person drops it with `--happened no`. `--resolve-unknown` opens no upstream,
+so run `--resolve` after it. The object is read and checked for drift when the action is decided, and
+not again before a call that waited.
+
+A reaction that meets a held object is noted (`ReactionHeld`) and taken again by the next `--resolve`
+or the proxy's tick after the hold ends, if its `when` still holds. If not, it is dropped
+(`ReactionDropped`).
+
+If a reply does not take `ok`, it cannot tell a call that failed from one that worked, so it runs only
+for one that worked.
 
 See `tests/test_proxy_unknown.py` and `tests/test_proxy_calls.py`.
 

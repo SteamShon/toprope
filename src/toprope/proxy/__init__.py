@@ -46,6 +46,7 @@ from pathlib import Path
 from typing import Any
 
 from ..errors import fixed
+from ..expr.deps import paths_read
 from ..kernel import UPSTREAM, Service, register_upstream
 from ..kernel.services import KernelServices
 from ..types import Outcome
@@ -662,7 +663,7 @@ class Ticker:
             if isinstance(last, dict):
                 last.clear()                  # answers no agent waits for: a gated call takes its own under the lock
         for r in report:
-            audit_line(self.audit, {"tick": r["timer"], "caller": "system", "action": r["action"],
+            audit_line(self.audit, {"tick": r["timer"], **({"reaction": r["reaction"]} if "reaction" in r else {}), "caller": "system", "action": r["action"],
                                     "object": r["object"], "status": r["status"], "code": r["code"]})
         return report
 
@@ -749,7 +750,7 @@ def build_proxy(ex: Any, binding: Binding, upstream: Upstream, credentials: Any,
     from pydantic import Field, create_model
 
     from ..adapters.mcp import _RawArgs, _StrictArgs
-    from ..handoff import EFFECT_PREFIX, OPEN, effect_id
+    from ..handoff import EFFECT_PREFIX, OPEN, WAITING, effect_id
 
     offered = upstream.tools()
     services: UpstreamServices = ex.services
@@ -810,17 +811,17 @@ def build_proxy(ex: Any, binding: Binding, upstream: Upstream, credentials: Any,
                     ex._dispatch_events(list(out.events))
                     res = ex.store.read(f"{EFFECT_PREFIX}{effect_id(requested[0])}")
                 raw = services.last.pop(key(name, requested[0].payload.get("inputs") or {}), None)
-            if not res and (waits_for := unknown_effects(ex, str(target))):
-                raise ToolError(fixed(f"{name} was not sent: it waits for {waits_for[0]}, which may have happened",
-                                      f"settle that with `toprope-proxy --resolve` or `--resolve-unknown {waits_for[0]}`, "
-                                      "then send the same call again"))
+            if res and res[-1].type == WAITING:
+                raise ToolError(fixed(f"{name} is not sent yet: it waits for {res[-1].payload.get('for')}, which is not settled",
+                                      "do not ask again with a new key: `toprope-proxy --resolve` settles that one and "
+                                      "then sends this"))
             if not res:
                 raise ToolError(fixed(f"{name} was allowed but not sent", "ask again; nothing was sent upstream"))
             result = res[-1].payload.get("result") or {}
             eid = effect_id(requested[0])
-            if res[-1].payload.get("code") == "reply-refused":
+            if res[-1].payload.get("code") == "reply-refused":     # why is for `--resolve`: it may show hidden values (ADR-0073)
                 raise ToolError(fixed(f"{name}: the server answered, but {requested[0].payload['reply']} was refused, so the "
-                                      f"gate has not recorded it: {res[-1].payload.get('reason')} ({eid})",
+                                      f"gate has not recorded it ({eid})",
                                       "do not send it again: `toprope-proxy --resolve` reads it back, or a person decides "
                                       f"with `--resolve-unknown {eid} --happened yes|no`; calls on {target} are held "
                                       "until then"))
@@ -869,32 +870,24 @@ def unknown_effects(ex: Any, oid: str) -> list[str]:
     return open_effects(ex.store, oid)
 
 
-def _open_call(ex: Any, eid: str) -> tuple[Any, Any]:
-    """An open call's last event, and its outbox entry."""
-    from ..handoff import EFFECT_PREFIX, effect_id, pending_of
-    last = ex.store.read(f"{EFFECT_PREFIX}{eid}")[-1]
-    asked = next(e for e in ex.store.read(last.payload["object"]) if e.type == "EffectRequested" and effect_id(e) == eid)
-    return last, pending_of(asked)
-
-
 def _settle(ex: Any, eid: str, happened: bool, found: dict[str, Any], *, person: Any = None) -> dict[str, Any]:
     """Record what an open call turned out to be, and run its reply: `ok: true` with what was
     `found`, or `ok: false`, as for any failed call. A refused reply leaves it open, unless a
     `person` decides. Returns what was recorded: `happened` is None while it stays open, and is
-    what an already applied reply said, if there was one."""
-    from ..handoff import Outbox
-    last, p = _open_call(ex, eid)
-    if happened:
-        kept = last.payload.get("result") or {}                    # what the server did answer, if its reply was refused
-        result = {**kept, **found, "ok": True, "error": ""}
-    else:
+    what an already applied reply was told, if there was one."""
+    from ..handoff import EFFECT_PREFIX, Outbox
+    box, last = Outbox(ex), ex.store.read(f"{EFFECT_PREFIX}{eid}")[-1]
+    p, kept = box.entry(last), last.payload.get("result") or {}    # `kept`: what is known already
+    if kept.get("ok") is not happened:
         empty = {"boolean": False, "integer": 0, "number": 0.0, "string": ""}
-        reply = ex.d.actions[p.event.payload["reply"]]
-        result = {**{k: empty[sp.type] for k, sp in reply.params.items() if not sp.optional and sp.type in empty},
-                  "ok": False, "error": fixed("it did not happen", "send the call again with a new key")}
+        reply = ex.d.actions.get(p.event.payload["reply"])
+        needs = {k: sp.type for k, sp in reply.params.items() if not sp.optional} if reply else {}
+        kept = {"ok": True, "error": ""} if happened else {
+            **{k: empty[t] for k, t in needs.items() if t in empty},
+            "ok": False, "error": fixed("it did not happen", "send the call again with a new key")}
     how = {"read_back": True} if person is None else {"decided_by": person.id}
-    Outbox(ex).settle(p, result, reopen=True, close=person is not None,
-                      actor=person.ref() if person is not None else None, how=how)
+    box.settle(p, {**kept, **found}, reopen=True, close=person is not None,
+               actor=person.ref() if person is not None else None, how=how)
     now = ex.store.read(p.stream)[-1]
     out = {"effect": eid, "object": p.event.stream, "happened": {"EffectSucceeded": True, "EffectFailed": False}.get(now.type),
            "status": now.payload.get("status"), "code": now.payload.get("code"), "reason": now.payload.get("reason")}
@@ -913,7 +906,6 @@ def decide_done(node: Any, roots: dict[str, Any], text_numbers: bool = False) ->
     or a boolean is read as one."""
     from ..expr import Env, EvalError, evaluate
     from ..expr.ast import Arith, Call, Compare, ListLit, Literal, Logical, Neg, Not
-    from ..expr.deps import paths_read
     from ..expr.eval import _times, bound_name
 
     def kind(v: Any) -> str:
@@ -923,18 +915,30 @@ def decide_done(node: Any, roots: dict[str, Any], text_numbers: bool = False) ->
     def name(n: Any) -> str:
         return ", ".join(sorted(p.dotted() for p in paths_read(n))) or "`done`"
 
+    def number(v: Any) -> Any:
+        return typed(v, "number") if text_numbers and isinstance(v, str) else v
+
     def alike(a: Any, b: Any) -> Any:
         """`a` as it compares with `b`: read as `b`'s type when the server sends numbers as text."""
-        if text_numbers and isinstance(a, str) and kind(b) in ("number", "boolean"):
-            return typed(a, kind(b))
-        return a
+        return typed(a, kind(b)) if text_numbers and isinstance(a, str) and kind(b) in ("number", "boolean") else a
 
-    def members(n: Any, a: list[Any], b: list[Any]) -> tuple[list[Any], list[Any]]:
-        """Two lists whose members can be compared with each other."""
+    def same_number(n: Any, a: Any, b: Any) -> None:
+        """`"10"` and `"10.0"`, sent as text: one number, or two different names."""
+        if isinstance(a, str) and isinstance(b, str) and a != b and kind(number(a)) == "number" and number(a) == number(b):
+            raise _CannotTell(f"{name(n)}: {a!r} and {b!r} may be the same number")
+
+    def members(n: Any, a: list[Any], b: list[Any], both: bool) -> tuple[list[Any], list[Any]]:
+        """Two lists, each member of `a` (and with `both`, of `b`) having one it can be compared with."""
         if a and b:
-            a, b = [alike(x, b[0]) for x in a], [alike(x, a[0]) for x in b]
-            if {kind(x) for x in a}.isdisjoint({kind(x) for x in b}):
+            a, b = [next((v for y in b if kind(v := alike(x, y)) == kind(y)), x) for x in a], list(b)
+            b = [next((v for x in a if kind(v := alike(y, x)) == kind(x)), y) for y in b]
+            ka, kb = {kind(x) for x in a}, {kind(x) for x in b}
+            if ka - kb or (both and kb - ka):
                 raise _CannotTell(f"{name(n)}: {a!r} and {b!r} are not of the same type")
+            for x in a:
+                if x not in b:
+                    for y in b:
+                        same_number(n, x, y)
         return a, b
 
     def some(votes: Any, wanted: bool) -> bool:
@@ -965,30 +969,45 @@ def decide_done(node: Any, roots: dict[str, Any], text_numbers: bool = False) ->
             return compare(n, env)
         if isinstance(n, Call):
             return call(n, env)
-        for x in ((n.left, n.right) if isinstance(n, Arith) else (n.operand,) if isinstance(n, Neg) else ()):
-            value(x, env)
+        if isinstance(n, Arith):
+            a, b = value(n.left, env), value(n.right, env)
+            if text_numbers and any(isinstance(x, str) for x in (a, b)):
+                a, b = number(a), number(b)
+            return evaluate(Arith(n.op, Literal(a), Literal(b)), env)
+        if isinstance(n, Neg):
+            return evaluate(Neg(Literal(number(value(n.operand, env)))), env)
         return evaluate(n, env)
 
     def compare(n: Any, env: Any) -> bool:
-        a, b = _times(value(n.left, env), value(n.right, env))
         null = Literal(None)
-        if null in (n.left, n.right) or (isinstance(n.right, ListLit) and null in n.right.items):
-            return evaluate(n, env)
+        if n.op in ("in", "not_in") and isinstance(n.right, ListLit):       # one member that is it is enough
+            found = some([lambda x=x: compare(Compare("==", n.left, x), env) for x in n.right.items], True)
+            return found if n.op == "in" else not found
+        a, b = _times(value(n.left, env), value(n.right, env))
+        if null in (n.left, n.right):
+            return evaluate(Compare(n.op, Literal(a), Literal(b)), env)
         if a is None or b is None:
             raise _CannotTell(f"{name(n)}: there is no value to compare")
-        if n.op in ("in", "not_in") and isinstance(b, (list, tuple)):
-            a, b = members(n, [a], list(b))
-            a = a[0]
+        if n.op in ("in", "not_in"):
+            if isinstance(b, (list, tuple)):
+                one, b = members(n, [a], list(b), False)
+                a = one[0]
         elif kind(a) == kind(b) == "list":
-            a, b = members(n, list(a), list(b))
+            a, b = members(n, list(a), list(b), True)
         else:
             a, b = alike(a, b), alike(b, a)
-            if n.op not in ("in", "not_in") and kind(a) != kind(b):
+            if kind(a) != kind(b):
                 raise _CannotTell(f"{name(n)}: {a!r} and {b!r} are not of the same type")
+            if n.op in ("==", "!="):
+                same_number(n, a, b)
+            elif kind(number(a)) == kind(number(b)) == "number":
+                a, b = number(a), number(b)
         return evaluate(Compare(n.op, Literal(a), Literal(b)), env)
 
     def call(n: Any, env: Any) -> Any:
         if (bound := bound_name(n)) is not None:
+            if bound in env.roots:
+                raise EvalError(f"{n.name}(): {bound!r} is already a name here; bind another")
             items = value(n.args[0], env)
             if not isinstance(items, (list, tuple)):
                 raise _CannotTell(f"{name(n.args[0])}: there is no list to look through")
@@ -998,7 +1017,7 @@ def decide_done(node: Any, roots: dict[str, Any], text_numbers: bool = False) ->
         if n.name != "exists" and any(x is None for x in args):
             raise _CannotTell(f"{name(n)}: there is no value for {n.name}()")
         if n.name in ("subset", "same") and all(isinstance(x, (list, tuple)) for x in args):
-            args = list(members(n, *(list(x) for x in args)))
+            args = list(members(n, *(list(x) for x in args), n.name == "same"))
         return evaluate(Call(n.name, tuple(Literal(x) for x in args)), env)
 
     try:
@@ -1008,75 +1027,96 @@ def decide_done(node: Any, roots: dict[str, Any], text_numbers: bool = False) ->
 
 
 def resolve_unknown(ex: Any, binding: Binding, upstream: Upstream) -> dict[str, Any]:
-    """Read back every open call whose tool names `read_back` (ADR-0062 §3, ADR-0074 §2)."""
-    from ..expr import parse
+    """Read back every open call whose tool names `read_back` (ADR-0062 §3, ADR-0074 §2). Then send
+    the calls that waited for one, and take the reactions that were held."""
     from ..handoff import EFFECT_PREFIX, OPEN, Outbox
-    report: dict[str, Any] = {"happened": [], "did_not_happen": [], "still_unknown": []}
+    box = Outbox(ex)
+    report: dict[str, Any] = {"happened": [], "did_not_happen": [], "still_unknown": [], "sent": []}
     for stream in ex.store.streams():
         if not stream.startswith(EFFECT_PREFIX):
             continue
-        evs = ex.store.read(stream)
-        if not evs or evs[-1].type not in OPEN:
+        last = ex.store.read(stream)[-1]
+        if last.type not in OPEN:
             continue
-        eid, pl = stream[len(EFFECT_PREFIX):], evs[-1].payload
-        tool, oid = str(pl.get("service") or "")[len(UPSTREAM):], pl["object"]
-        tb, reply = binding.tools.get(tool), ex.d.actions[pl["reply"]]
-        # What is known already comes first: a reply that was applied, or an answer the server gave
-        # whose reply was refused. A later look at the object cannot take either back.
-        left = Outbox(ex).applied(_open_call(ex, eid)[1])
-        known = (pl.get("result") or {}).get("ok") if pl.get("code") == "reply-refused" else None
-        if left is not None:
-            known = (left.payload.get("params") or {}).get("ok", known)
-        done, ans, found, why = known, {}, {}, ""
-        if known is None and (tb is None or not tb.read_back):
-            report["still_unknown"].append({"effect": eid, "why": f"{tool} has no `read_back`; a person decides"})
-            continue
-        if left is None and known is not False and tb is not None and tb.read_back:
-            try:
-                res = upstream.call(tb.read_back["tool"], {} if tb.target_value else {tb.new_id or tb.target: oid})
-                if getattr(res, "is_error", False):
-                    raise RuntimeError(str(answer(res).get("result")))
-                raw = answer(res)
-                text = tb.text_numbers or binding.tools[tb.read_back["tool"]].text_numbers
-                props = ex.d.objects[ex.lookup(oid)[0]].properties
-
-                def as_declared(kinds: dict[str, str | None]) -> dict[str, Any]:
-                    return {k: typed(v, kinds.get(k)) for k, v in raw.items()} if text else dict(raw)
-                ans = as_declared({**tb.result, **{k: sp.type for k, sp in props.items()}})
-                says = decide_done(parse(tb.read_back["done"]), {"answer": ans, "params": pl.get("inputs") or {}}, text)
-            except Exception as e:                                  # noqa: BLE001 - still no answer: stays unknown
-                says = f"{type(e).__name__}: {e}"
-            if says is True:                                        # `id` names what was read, not what a reply creates
-                found = {k: v for k, v in as_declared({k: sp.type for k, sp in reply.params.items()}).items()
-                         if k in reply.params or (k == "id" and reply.creates and v != oid)}
-            if known is None:
-                done, why = (says, "") if isinstance(says, bool) else (None, says)
-        if done is None:
-            report["still_unknown"].append({"effect": eid, "why": why})
-            continue
-        r = _settle(ex, eid, done, found)
-        if r["happened"] is None:
-            report["still_unknown"].append({"effect": eid, "why": f"it {'happened' if done else 'did not happen'}, but "
-                                            f"{pl['reply']} was refused: {r['reason']}"})
-            continue
-        obj_type, now = ex.lookup(oid)
-        tr = ex.d.transitions.get(obj_type)
-        if tr and tr.field in ans and ans[tr.field] == now.get(tr.field) and drift_of(ex, oid):
-            _drift_event(ex, oid, obj_type, "DriftClosed", {"stage": ans[tr.field], "effect": eid})
-        report["happened" if r["happened"] else "did_not_happen"].append(r)
-    ex.retry_held()                                                 # reactions that waited for a call to be settled
+        eid = stream[len(EFFECT_PREFIX):]
+        try:
+            r = _find_out(ex, binding, upstream, eid, last)
+        except Exception as e:                                      # noqa: BLE001 - one that fails does not stop the others
+            r = f"{type(e).__name__}: {e}"
+        if isinstance(r, str):
+            report["still_unknown"].append({"effect": eid, "why": r})
+        else:
+            report["happened" if r["happened"] else "did_not_happen"].append(r)
+    report["sent"] = box.send_waiting()
+    report["reactions"] = ex.retry_held()
     return report
 
 
+def _find_out(ex: Any, binding: Binding, upstream: Upstream, eid: str, last: Any) -> dict[str, Any] | str:
+    """Settle one open call, or say why it stays open."""
+    from ..expr import parse
+    from ..handoff import Outbox
+    pl = last.payload
+    tool, oid = str(pl.get("service") or "")[len(UPSTREAM):], pl["object"]
+    tb, reply = binding.tools.get(tool), ex.d.actions.get(pl["reply"])
+    box = Outbox(ex)
+    # What is known already comes first: the server's answer, or what an earlier settling found. A
+    # later look at the object cannot take it back; it only adds what the reply still needs.
+    known = (pl.get("result") or {}).get("ok")
+    done, ans, found = known, {}, {}
+    if known is None and (tb is None or not tb.read_back):
+        return f"{tool} has no `read_back`; a person decides"
+    if known is not False and tb is not None and tb.read_back and not box.applied(box.entry(last)):
+        try:
+            res = upstream.call(tb.read_back["tool"], {} if tb.target_value else {tb.new_id or tb.target: oid})
+            if getattr(res, "is_error", False):
+                raise RuntimeError(str(answer(res).get("result")))
+            raw = answer(res)
+            text = tb.text_numbers or binding.tools[tb.read_back["tool"]].text_numbers
+            props = ex.d.objects[ex.lookup(oid)[0]].properties
+
+            def as_declared(kinds: dict[str, str | None]) -> dict[str, Any]:
+                return {k: typed(v, kinds.get(k)) for k, v in raw.items()} if text else dict(raw)
+            ans = as_declared({**tb.result, **{k: sp.type for k, sp in props.items()}})
+            check_ = parse(tb.read_back["done"])
+            if set(raw) == {"result"} and isinstance(raw["result"], str) and "answer.result" not in {
+                    p.dotted() for p in paths_read(check_)}:
+                raise RuntimeError(fixed(f"{tb.read_back['tool']} answered with text, not an object: {raw['result'][:80]!r}",
+                                         "run `--resolve` again once it answers, or let a person decide"))
+            says = decide_done(check_, {"answer": ans, "params": pl.get("inputs") or {}}, text)
+        except Exception as e:                                      # noqa: BLE001 - still no answer: stays unknown
+            says = f"{type(e).__name__}: {e}"
+        if says is True and reply is not None:                      # never `id`: it names what was read, not what is made
+            found = {k: v for k, v in as_declared({k: sp.type for k, sp in reply.params.items()}).items()
+                     if k in reply.params and k != "ok"}
+        if known is None:
+            if isinstance(says, str):
+                return says
+            done = says
+    r = _settle(ex, eid, bool(done), found)
+    if r["happened"] is None:
+        return f"it {'happened' if done else 'did not happen'}, but {pl['reply']} was refused: {r['reason']}"
+    obj_type, now = ex.lookup(oid)
+    tr = ex.d.transitions.get(obj_type)
+    if tr and tr.field in ans and ans[tr.field] == now.get(tr.field) and drift_of(ex, oid):
+        _drift_event(ex, oid, obj_type, "DriftClosed", {"stage": ans[tr.field], "effect": eid})
+    return r
+
+
 def resolve_unknown_by_person(ex: Any, eid: str, happened: bool, caller: Any) -> dict[str, Any]:
-    """A person decides an unknown effect that cannot be read back (ADR-0062 §3)."""
-    from ..handoff import EFFECT_PREFIX, OPEN
+    """A person decides an unknown effect that cannot be read back (ADR-0062 §3), or drops a call that
+    waits and was never sent."""
+    from ..handoff import EFFECT_PREFIX, OPEN, WAITING
     if caller is None or caller.actor.kind != "person":
         raise PermissionError(fixed("only a person decides an unknown outcome (ADR-0062 §3)",
                                     "ask the person the agent acts for to decide it"))
     evs = ex.store.read(f"{EFFECT_PREFIX}{eid}")
-    if not evs or evs[-1].type not in OPEN:
+    if not evs or evs[-1].type not in {WAITING, *OPEN}:
         raise LookupError(fixed(f"{eid} is not an unknown effect", "run `toprope-proxy --resolve` to list the unknown ones"))
+    said = [e.payload for e in evs if not e.payload.get("read_back") and not e.payload.get("decided_by")]
+    if not happened and any((pl.get("result") or {}).get("ok") for pl in said):
+        raise LookupError(fixed(f"the server answered that {eid} worked; only recording it was refused",
+                                f"end the hold with `--resolve-unknown {eid} --happened yes`"))
     from ..gaps import record                 # a person had to find out what the proxy could not (ADR-0063 §1)
     record("around-gate", "proxy:unknown-without-read-back", str(evs[-1].payload.get("service") or ""))
     return _settle(ex, eid, happened, {}, person=caller.actor)

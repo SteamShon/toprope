@@ -111,6 +111,15 @@ def test_real_race_between_connections(open_store, store_kind):
     assert sorted(results) == ["conflict", "ok"] and a.version("R") == 1
 
 
+def test_asking_about_a_key_claims_nothing(open_store):
+    s, k = open_store(), ("asked",)
+    assert not s.claimed(k) and s.claim(k) is None and s.claimed(k)
+    s.release(k)
+    assert not s.claimed(k) and s.claim(k) is None
+    s.remember(k, Outcome("ok"))
+    assert s.claimed(k)
+
+
 def test_real_claim_race_between_connections(open_store, store_kind):
     if store_kind == "memory":
         pytest.skip("needs two connections to one database")

@@ -230,6 +230,19 @@ def test_text_beside_a_number_is_read_as_one_when_the_server_sends_text():
     assert isinstance(proxy.decide_done(done, roots), str)
 
 
+@pytest.mark.parametrize("done, answer, expected", [
+    ("answer.a == '10'", {"a": "10.0"}, None),              # one number, or two names
+    ("answer.a == '10'", {"a": "10"}, True),
+    ("answer.a == '10'", {"a": "11"}, False),
+    ("answer.a > '9'", {"a": "10"}, True),                  # as numbers, not as letters
+    ("answer.a + answer.b == 10", {"a": "5", "b": "5"}, True),
+])
+def test_numbers_sent_as_text_on_both_sides(done, answer, expected):
+    from toprope.expr import parse
+    says = proxy.decide_done(parse(done), {"answer": answer, "params": {}}, text_numbers=True)
+    assert (says if isinstance(says, bool) else None) is expected
+
+
 def test_a_read_back_reads_numbers_sent_as_text(tmp_path):
     g = Gate(tmp_path, shop=Shop(text=True), tools_=tools(text_numbers=True))
     g.lose("set_stock")
@@ -266,6 +279,11 @@ def test_a_value_that_cannot_be_compared_settles_nothing(tmp_path, shown):
     ("count(answer.items, i, i.qty == 5) == 1", {"items": [{"qty": 5}, {"qty": 4}]}, True),
     ("subset([5], answer.ids)", {"ids": ["5"]}, None),
     ("answer.ids == [5]", {"ids": ["5"]}, None),
+    ("answer.ids == [5, 'x']", {"ids": ["5", "x"]}, None),
+    ("answer.a in [null, 5]", {"a": "5"}, None),
+    ("answer.a in [null, 5]", {}, True),
+    ("5 in [answer.a, answer.b]", {"b": 7}, None),
+    ("5 in [answer.a, answer.b]", {"b": 5}, True),
 ])
 def test_what_done_can_tell(done, answer, expected):
     from toprope.expr import parse
@@ -362,7 +380,12 @@ def test_a_server_that_acted_with_its_reply_refused_is_not_a_success(tmp_path):
     g = Gate(tmp_path, d=domain(refuses_once))
     g.shop.products["P-1"]["stock"] = 20                    # the load reads 20: `stocked` will refuse
     status, text = g.call("set_stock", product="P-1", stock=5)
-    assert status == "error" and "The stock is not low" in text and "--resolve" in text
+    assert status == "error" and "stocked was refused" in text and "--resolve" in text
+    assert "not low" not in text and "20" not in text        # the reason is worded for the kernel, which reads everything
+    assert "The stock is not low" in g.resolve()["still_unknown"][0]["why"]
+    [eid] = unknown_effects(g.ex, "P-1")
+    with pytest.raises(LookupError, match="the server answered that .* worked"):     # also after a read-back
+        resolve_unknown_by_person(g.ex, eid, False, IDS.resolve("t-dana"))
     assert g.shop.acts == [("set", "P-1", 5)]
     status, _ = g.call("set_stock", "again", product="P-1", stock=5)
     assert status == "error" and len(g.shop.acts) == 1      # held, not sent twice
@@ -458,12 +481,15 @@ def test_a_reply_already_applied_stands_against_a_persons_no(tmp_path):
     g = Gate(tmp_path)
     stop_before_the_outcome(g, "retire", "P-1", {}, "k1")
     [eid] = unknown_effects(g.ex, "P-1")
-    out = resolve_unknown_by_person(g.ex, eid, False, IDS.resolve("t-dana"))
+    with pytest.raises(LookupError, match="the server answered that .* worked"):
+        resolve_unknown_by_person(g.ex, eid, False, IDS.resolve("t-dana"))
+    assert unknown_effects(g.ex, "P-1") == [eid]
+    out = resolve_unknown_by_person(g.ex, eid, True, IDS.resolve("t-dana"))
     assert out["happened"] is True and g.ex.state("P-1")["stage"] == "retired"
     assert g.events(eid)[-1] == "EffectSucceeded"
 
 
-@pytest.mark.parametrize("decide", ["read back", "yes", "no"])
+@pytest.mark.parametrize("decide", ["read back", "yes"])
 def test_a_call_whose_reply_the_proxy_died_in_can_be_settled(tmp_path, decide):
     g = Gate(tmp_path, store=f"sqlite:{tmp_path / 'g.db'}")
     real = g.ex._model._run
@@ -481,8 +507,7 @@ def test_a_call_whose_reply_the_proxy_died_in_can_be_settled(tmp_path, decide):
     if decide == "read back":
         assert len(g.resolve()["happened"]) == 1
     else:
-        out = resolve_unknown_by_person(g.ex, eid, decide == "yes", IDS.resolve("t-dana"))
-        assert out["happened"] is (decide == "yes")
+        assert resolve_unknown_by_person(g.ex, eid, True, IDS.resolve("t-dana"))["happened"] is True
     assert unknown_effects(g.ex, "P-1") == []
 
 
@@ -527,10 +552,10 @@ def test_a_held_reaction_waits_and_runs_once(tmp_path, why):
         g.lose("get_product", acts=False)
     before = list(g.shop.acts)
     assert g.ex.submit("t-dana", "pay", "O-1", {}, "p1").ok and g.shop.acts == before
-    [a] = [a for a in g.ex.attempts("P-1") if a.type == "ReactionHeld"]
-    assert a.payload["code"] == why
+    [a] = [a for a in g.ex.attempts("O-1") if a.type == "ReactionHeld"]
+    assert (a.payload["object"], a.payload["code"]) == ("P-1", why)
     g.ex.tick()                                             # still held: it waits, noted once
-    assert g.shop.acts == before and len([a for a in g.ex.attempts("P-1") if a.type == "ReactionHeld"]) == 1
+    assert g.shop.acts == before and len([a for a in g.ex.attempts("O-1") if a.type == "ReactionHeld"]) == 1
     g.back()
     g.resolve() if why == "unknown" else g.ex.tick()
     g.ex.tick()
@@ -552,3 +577,174 @@ def test_a_handoff_to_a_held_object_stays_pending(tmp_path):
     assert Outbox(g.ex)._handoff(p, To())["result"] == "pending"
     g.back()
     assert Outbox(g.ex)._handoff(p, To())["result"] == "HandoffDelivered" and len(g.shop.acts) == 1
+
+
+# -- the second review of #385 ------------------------------------------------------------------------------
+def killed_while_reading(g, act):
+    """The process ends while it reads the object, before the call: nothing it holds is released."""
+    g.lose("get_product", acts=False, error=KeyboardInterrupt)
+    release, g.ex.store.release = g.ex.store.release, lambda key: None
+    with pytest.raises(KeyboardInterrupt):
+        act()
+    g.ex.store.release = release
+    g.back()
+
+
+@pytest.mark.parametrize("store", ["memory", "sqlite", "jsonl"])
+def test_a_proxy_killed_while_reading_leaves_no_key_stuck(tmp_path, store):
+    g = Gate(tmp_path, d=domain(with_timer), store=store if store == "memory" else f"{store}:{tmp_path / 'g'}")
+    killed_while_reading(g, lambda: g.ex.submit("t-dana", "set_stock", "P-1", {"stock": 12}, "proxy:k1"))
+    killed_while_reading(g, g.ex.tick)
+    assert g.shop.acts == [] and g.call("set_stock", "k1", product="P-1", stock=12)[0] == "ok"
+    [r] = g.ex.tick()
+    assert r["status"] == "ok" and g.shop.acts == [("set", "P-1", 12), ("set", "P-1", 15)]
+
+
+def reply_without_ok(raw):
+    raw["actions"]["stocked"]["params"] = {}
+    raw["actions"]["retired"]["params"] = {}
+
+
+def test_an_applied_reply_without_ok_is_never_taken_for_not_happened(tmp_path):
+    g = Gate(tmp_path, d=domain(reply_without_ok))
+    stop_before_the_outcome(g, "set_stock", "P-1", {"stock": 15}, "k1")
+    [eid] = unknown_effects(g.ex, "P-1")
+    with pytest.raises(LookupError):
+        resolve_unknown_by_person(g.ex, eid, False, IDS.resolve("t-dana"))
+    g.shop.products["P-1"]["stock"] = 14                    # a later read says otherwise
+    assert [r["effect"] for r in g.resolve()["happened"]] == [eid]
+
+
+def test_a_reply_that_cannot_tell_failure_is_not_run_when_it_did_not_happen(tmp_path):
+    g = Gate(tmp_path, d=domain(reply_without_ok))
+    g.lose("retire", acts=False)
+    g.call("retire", product="P-1")
+    g.back()
+    assert len(g.resolve()["did_not_happen"]) == 1
+    assert g.ex.state("P-1")["stage"] != "retired"
+
+
+def two_calls(raw):
+    raw["actions"]["set_stock"]["effects"].insert(
+        0, {"call": "mcp:retire", "with": {"product": "target.id"}, "reply": "stocked"})
+
+
+def two_call_gate(tmp_path):
+    t = tools(load=None)
+    t["retire"] = {"action": "set_stock", "target": "product",
+                   "read_back": {"tool": "get_product", "done": "answer.stage == 'retired'"}}
+    g = Gate(tmp_path, d=domain(two_calls), tools_=t)
+    g.lose("retire")
+    g.call("set_stock", "k1", product="P-1", stock=12)
+    g.back()
+    return g
+
+
+def test_a_call_that_waits_is_sent_once_the_first_is_settled(tmp_path):
+    g = two_call_gate(tmp_path)
+    r = g.resolve()
+    assert [s["result"] for s in r["sent"]] == ["EffectSucceeded"]
+    assert g.shop.acts == [("retire", "P-1"), ("set", "P-1", 12)]
+    g.resolve()
+    g.call("set_stock", "k1", product="P-1", stock=12)
+    assert len(g.shop.acts) == 2
+
+
+def test_a_call_that_waits_holds_the_object_until_it_is_sent_or_dropped(tmp_path):
+    g = two_call_gate(tmp_path)
+    [first] = unknown_effects(g.ex, "P-1")
+    resolve_unknown_by_person(g.ex, first, True, IDS.resolve("t-dana"))     # opens no upstream: nothing is sent yet
+    status, text = g.call("set_stock", "k2", product="P-1", stock=20)       # would overtake it
+    assert status == "error" and "still has a call to send" in text and len(g.shop.acts) == 1
+    waits = text.split("(")[1].split(")")[0]
+    resolve_unknown_by_person(g.ex, waits, False, IDS.resolve("t-dana"))    # a person drops it
+    g.call("set_stock", "k2", product="P-1", stock=20)
+    assert ("set", "P-1", 12) not in g.shop.acts and ("set", "P-1", 20) in g.shop.acts
+
+
+@pytest.mark.parametrize("happened", [True, False])
+def test_a_person_can_close_a_call_whose_reply_the_declaration_dropped(tmp_path, happened):
+    g = Gate(tmp_path)
+    g.lose("set_stock")
+    g.call("set_stock", product="P-1", stock=15)
+    g.back()
+    [eid] = unknown_effects(g.ex, "P-1")
+    del g.ex.d.actions["stocked"]                           # a later version renamed it
+    if happened:
+        assert "no longer has the reply stocked" in g.resolve()["still_unknown"][0]["why"]
+    resolve_unknown_by_person(g.ex, eid, happened, IDS.resolve("t-dana"))
+    assert unknown_effects(g.ex, "P-1") == []
+
+
+def held_reaction(tmp_path, edit=pays_and_restocks):
+    g = Gate(tmp_path, d=domain(edit))
+    g.lose("get_product", acts=False)
+    assert g.ex.submit("t-dana", "pay", "O-1", {}, "p1").ok
+    return g
+
+
+def test_a_held_reaction_whose_reason_is_gone_is_dropped(tmp_path):
+    def refundable(raw):
+        pays_and_restocks(raw)
+        raw["actions"]["refund"] = {"description": "Undo it.", "actor": ["support"], "target": "Order",
+                                    "effects": [{"set": {"target.paid": "false"}}]}
+    g = held_reaction(tmp_path, refundable)
+    g.back()
+    assert g.ex.submit("t-dana", "refund", "O-1", {}, "r1").ok
+    assert [r["status"] for r in g.ex.retry_held()] == ["dropped"] and g.shop.acts == []
+    assert g.ex.submit("t-dana", "pay", "O-1", {}, "p2").ok     # paid again: once, for this payment
+    g.ex.retry_held()
+    assert g.shop.acts == [("set", "P-1", 15)]
+
+
+def test_a_reaction_held_on_an_object_the_gate_has_not_seen_still_runs(tmp_path):
+    def unseen(raw):
+        pays_and_restocks(raw)
+        raw["world"]["fixtures"][-1]["Order"]["product"] = "P-7"
+    g = held_reaction(tmp_path, unseen)
+    g.shop.products["P-7"] = {"stage": "live", "stock": 1}
+    g.back()
+    g.ex.tick()
+    assert g.shop.acts == [("set", "P-7", 15)]
+
+
+def test_a_process_without_the_upstream_leaves_a_held_reaction_alone(tmp_path):
+    g = held_reaction(tmp_path)
+    g.back()
+    other = Execution(g.d, g.ex.store, IDS)                 # `toprope-run tick` on the same store
+    assert other.tick() == []
+    g.ex.tick()
+    assert g.shop.acts == [("set", "P-1", 15)]
+
+
+def test_a_reaction_the_reply_set_off_survives_a_stop(tmp_path):
+    def logs(raw):
+        raw["objects"]["Log"] = {"description": "A log.", "properties": {"seen": {"type": "boolean"}}}
+        raw["links"] = {"log": {"from": "Product", "to": "Log", "cardinality": "many-to-one"}}
+        raw["actions"]["note"] = {"description": "Note it.", "actor": ["system"], "target": "Log",
+                                  "effects": [{"set": {"target.seen": "true"}}]}
+        raw["reactions"] = {"noted": {"on": "Product", "when": "new.stage == 'retired'", "do": "note", "to": "log"}}
+        raw["world"]["fixtures"][0]["Product"]["log"] = "L-1"
+        raw["world"]["fixtures"].insert(0, {"Log": {"id": "L-1", "seen": False}})
+    g = Gate(tmp_path, d=domain(logs))
+    react, g.ex._react = g.ex._react, lambda out: (_ for _ in ()).throw(KeyboardInterrupt()) if any(
+        e.causation and e.kind == "domain" for e in out.events) else None
+    with pytest.raises(KeyboardInterrupt):                  # stops after the reply is applied, before its reaction
+        g.ex.submit("t-dana", "retire", "P-1", {}, "k1")
+    g.ex._react = react
+    assert g.ex.state("L-1")["seen"] is False
+    g.resolve()
+    assert g.ex.state("L-1")["seen"] is True
+
+
+def test_a_page_of_text_is_not_an_answer(tmp_path):
+    t = tools(read_back={"tool": "get_product", "done": "exists(answer.stock)"})
+    g = Gate(tmp_path, tools_=t)
+    g.lose("set_stock")
+    g.call("set_stock", product="P-1", stock=15)
+
+    class Text:
+        is_error, structured_content, content = False, {"result": "Down for maintenance"}, []
+    g.up.call = lambda tool, args: Text()
+    r = g.resolve()
+    assert r["did_not_happen"] == [] and "answered with text" in r["still_unknown"][0]["why"]

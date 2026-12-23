@@ -17,7 +17,10 @@ receiver's idempotency key, so a retry after a crash never delivers twice, and i
 A call to an upstream tool (`mcp:`, ADR-0052) cannot be keyed like that: the server may do it twice.
 Its stream `effect:<effect id>` gets `EffectSent` before the call (ADR-0074 §2). While it has no
 outcome after that, or `EffectUnknown`, the call is open: it may have happened. It is never sent
-again by itself, and no other upstream call on its object is sent.
+again by itself, and no other upstream call on its object is sent. `EffectAnswered` says what the
+call turned out to be (the server's answer, a read-back, a person), written before the reply runs, so
+a process that stops in the reply loses nothing. `EffectWaiting` marks an action's later call that
+waits for an earlier one to be settled: it was not sent.
 """
 
 from __future__ import annotations
@@ -60,7 +63,8 @@ class LocalTransport(HandoffTransport):
 
 
 EFFECT_PREFIX = "effect:"
-OPEN = {"EffectSent", "EffectUnknown"}     # an upstream call's last event, when it may have happened
+OPEN = {"EffectSent", "EffectAnswered", "EffectUnknown"}   # an upstream call's last event, while it is not settled
+WAITING = "EffectWaiting"                                  # and while it is not sent yet
 
 
 @dataclass(frozen=True)
@@ -89,9 +93,18 @@ def effect_id(e: Event) -> str:
 
 def open_effects(store: EventStore, oid: str) -> list[str]:
     """The ids of the upstream calls on this object that may have happened (ADR-0074 §2)."""
+    return [i for i, last in _upstream_calls(store, oid) if last in OPEN]
+
+
+def waiting_effects(store: EventStore, oid: str) -> list[str]:
+    """The ids of the upstream calls on this object that wait for an earlier one, oldest first."""
+    return [i for i, last in _upstream_calls(store, oid) if last == WAITING]
+
+
+def _upstream_calls(store: EventStore, oid: str) -> list[tuple[str, str | None]]:
     ids = [effect_id(e) for e in store.read(oid) if e.type == "EffectRequested"
            and str(e.payload.get("service") or "").startswith(UPSTREAM)]
-    return [i for i in ids if (evs := store.read(EFFECT_PREFIX + i)) and evs[-1].type in OPEN]
+    return [(i, evs[-1].type if (evs := store.read(EFFECT_PREFIX + i)) else None) for i in ids]
 
 
 HANDOFF_STATUS = {"HandoffDelivered": "ok", "HandoffDenied": "denied", "HandoffFailed": "failed"}
@@ -156,6 +169,9 @@ class Outbox:
         reply = self.ex.d.actions.get(e.payload["reply"])
         # the service's own failure first: a failed call still replies (ADR-0028)
         entry["status"] = "failed" if result.get("ok") is False else res.payload.get("status") or res.type
+        if res.type == WAITING:
+            entry["status"] = "pending"
+            return entry
         if res.type in OPEN:
             entry["status"] = "unknown"
         if entry["status"] == "ok":               # a refused reply made nothing
@@ -184,7 +200,8 @@ class Outbox:
         """Send one entry if its channel is configured and it is still unresolved. Returns its
         report entry (None if not sent) and the events a kernel reply produced in this domain,
         whose own outbox entries come next."""
-        if self.ex.store.version(p.stream) != 0:
+        last = self.resolution(p.id, p.kind)
+        if last is not None and last.type != WAITING:
             return None, []
         if p.kind == "handoff":
             return (self._handoff(p, transport), []) if transport is not None else (None, [])
@@ -233,10 +250,16 @@ class Outbox:
         call = {"service": pl["service"], "reply": pl["reply"], "inputs": pl.get("inputs") or {}}
         if upstream and not pl.get("error"):
             held = [e for e in open_effects(self.ex.store, p.event.stream) if e not in self.ex._settling]
+            for w in waiting_effects(self.ex.store, p.event.stream):       # the calls that wait keep their order
+                if w == p.id:
+                    break
+                held.append(w)
             if held:                          # an action's second call waits for its first
+                if self.resolution(p.id, "effect") is None:
+                    self._add(p, WAITING, {**call, "for": held[0]})
                 return {"id": p.id, "result": "pending",
-                        "reason": fixed(f"{held[0]} on {p.event.stream} may have happened and is not settled",
-                                        "settle it with `toprope-proxy --resolve`, then send the same call again")}
+                        "reason": fixed(f"{held[0]} on {p.event.stream} is not settled",
+                                        "settle it with `toprope-proxy --resolve`, which then sends this one")}
             if not self._mark_sent(p, call):  # someone else sent it: theirs to settle
                 return {"id": p.id, "result": "pending",
                         "reason": fixed(f"{p.id} was already sent", "wait for its outcome")}
@@ -250,10 +273,39 @@ class Outbox:
 
     def _mark_sent(self, p: Pending, call: dict[str, Any]) -> bool:
         try:
-            self.ex.store.append(p.stream, 0, [self._event(p, "EffectSent", call)])
+            self._add(p, "EffectSent", call, {None, WAITING})
         except ConcurrencyError:
             return False
         return True
+
+    def _add(self, p: Pending, etype: str, detail: dict[str, Any], after: Any = (None,), actor: Any = None) -> None:
+        """Append to the entry's stream, if its last event is one of `after` (None: it has none)."""
+        so_far = self.ex.store.read(p.stream)
+        last = so_far[-1].type if so_far else None
+        if last not in after:
+            raise ConcurrencyError(f"{p.stream} is at {last}")
+        self.ex.store.append(p.stream, len(so_far), [self._event(p, etype, detail, actor)])
+
+    def send_waiting(self) -> list[dict[str, Any]]:
+        """Send each call that waited for an earlier one on its object, now settled."""
+        report = []
+        for stream in self.ex.store.streams():
+            if not stream.startswith(EFFECT_PREFIX):
+                continue
+            last = self.ex.store.read(stream)[-1]
+            if last.type != WAITING:
+                continue
+            p = self.entry(last)
+            rep = self.ex._dispatch_events([p.event])
+            if rep and rep[0]["result"] != "pending":
+                report.append({"effect": p.id, "object": p.event.stream, "result": self.resolution(p.id, "effect").type})
+        return report
+
+    def entry(self, e: Event) -> Pending:
+        """The outbox entry an event in an effect's stream belongs to."""
+        eid = e.stream[len(EFFECT_PREFIX):]
+        return pending_of(next(x for x in self.ex.store.read(e.payload["object"])
+                               if x.type == "EffectRequested" and effect_id(x) == eid))
 
     def settle(self, p: Pending, result: dict[str, Any], *, reopen: bool = False, close: bool = False,
                actor: Any = None, how: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -261,21 +313,31 @@ class Outbox:
         reply the domain refused, stays open: the server changed and the gate did not record it.
 
         `reopen` settles a call left open earlier, under the lock its caller holds: a reply already
-        applied stands, whatever is claimed now, and a claim a killed process left is dropped.
-        `close` (a person's decision) ends it even if the reply is refused. `how` is added to the
-        record."""
-        pl = p.event.payload
-        upstream = pl["service"].startswith(UPSTREAM)
-        key = None
-        if reopen and (ev := self.applied(p)) is not None:
-            ok = (ev.payload.get("params") or {}).get("ok", result["ok"])
-            result, o = {**result, "ok": ok}, Outcome("ok", "already-applied")
+        applied stands, with the result it was applied with, whatever is claimed now. `close` (a
+        person's decision) ends it even if the reply is refused. `how` is added to the record."""
+        pl, how = p.event.payload, how or {}
+        upstream, key, o = pl["service"].startswith(UPSTREAM), None, None
+        done = self.applied(p) if reopen else []
+        if done:
+            result = (self.resolution(p.id, "effect").payload.get("result") or result)
+            o = Outcome("ok", "already-applied", events=tuple(done))
+            self.ex._settling.add(p.id)
+            try:
+                self.ex._after(o)             # what it sets off is keyed, so nothing runs twice
+            finally:
+                self.ex._settling.discard(p.id)
         else:
+            if upstream:
+                try:
+                    self._add(p, "EffectAnswered", {"service": pl["service"], "reply": pl["reply"], "result": result,
+                                                    "inputs": pl.get("inputs") or {}, **how}, {None, WAITING, *OPEN}, actor)
+                except ConcurrencyError:      # another process settled it: its record stands
+                    return self._resolve(p, "EffectAnswered", {})
             if reopen:                        # what an earlier try stored (a refusal, a dead claim) is no answer now
                 key = f"{p.id}#{self.ex.store.version(p.stream)}"
             o = self._reply(p, result, key)
         call = {"service": pl["service"], "reply": pl["reply"], "result": result}
-        self._follow = list(o.events) if o is not None else []
+        self._follow = list(o.events) if o is not None and not done else []
         passing = o is not None and o.status == "rejected" and o.code in TRANSIENT
         if passing and not upstream:
             return {"id": p.id, "result": "pending", "reason": o.reason}
@@ -287,22 +349,31 @@ class Outbox:
         refused = result["ok"] and (o is None or not (o.ok or o.code == "late-reply"))
         if upstream and not close and (refused or passing):
             return self._resolve(p, "EffectUnknown", {**call, "inputs": pl.get("inputs") or {}, "status": "unknown",
-                                                      "code": "reply-refused", "reason": said["reason"]})
+                                                      "code": "reply-refused", "reason": said["reason"], **how})
         etype = "EffectSucceeded" if result["ok"] and (o is not None or upstream) else "EffectFailed"
-        return self._resolve(p, etype, {**call, **said, **(how or {})}, actor)
+        return self._resolve(p, etype, {**call, **said, **how}, actor)
 
-    def applied(self, p: Pending) -> Event | None:
-        """The event this call's reply left, if it was applied: the process may have died after it
+    def applied(self, p: Pending) -> list[Event]:
+        """The events this call's reply left, if it was applied: the process may have died after it
         and before the outcome was written."""
-        reply = self.ex.d.actions[p.event.payload["reply"]]
-        streams = [p.event.stream] if reply.creates is None else self.ex.store.streams_of(reply.creates)
-        return next((e for s in streams for e in self.ex.store.read(s)
-                     if e.kind == "domain" and e.causation == p.id), None)
+        reply = self.ex.d.actions.get(p.event.payload["reply"])
+        streams = [p.event.stream, *(self.ex.store.streams_of(reply.creates) if reply and reply.creates else [])]
+        for s in streams:
+            left = [e for e in self.ex.store.read(s) if e.causation == p.id]
+            if any(e.kind == "domain" for e in left):
+                return left
+        return []
 
     def _reply(self, p: Pending, result: dict[str, Any], key: str | None) -> Outcome | None:
-        """Run the call's reply action with its result; None when there is nothing to make."""
+        """Run the call's reply action with its result; None when there is nothing to do."""
         name = p.event.payload["reply"]
-        reply = self.ex.d.actions[name]
+        reply = self.ex.d.actions.get(name)
+        if reply is None:                     # a later version of the declaration dropped it
+            return Outcome("rejected", "unknown-action", fixed(
+                f"the declaration no longer has the reply {name}",
+                f"bring {name} back, or let a person end the call with `--resolve-unknown {p.id} --happened yes|no`"))
+        if p.event.payload["service"].startswith(UPSTREAM) and not result["ok"] and "ok" not in reply.params:
+            return None                       # it could not tell this from a call that worked
         params = {k: result[k] for k in reply.params if k in result}
         # A creating reply (ADR-0029) makes the object the service named; nothing to make on
         # failure, and an object that already exists (the same commit again) is not an error.
@@ -313,9 +384,6 @@ class Outbox:
             if found is not None and found[0] == reply.creates:
                 return Outcome("ok", "unchanged")
         target = p.event.stream if reply.creates is None else result["id"]
-        if key is not None:
-            from ..kernel import KERNEL
-            self.ex.store.release((KERNEL, name, target, key))
         return self.ex.receive_kernel_reply(p.id, name, target, params,
                                             p.event.version if reply.creates is None else None, key)
 
@@ -344,4 +412,4 @@ class Outbox:
 
 
 __all__ = ["EFFECT_PREFIX", "OPEN", "HandoffTransport", "LocalTransport", "Outbox", "Pending", "effect_id", "handoff_id",
-           "open_effects"]
+           "open_effects", "waiting_effects"]
