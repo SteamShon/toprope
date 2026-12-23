@@ -7,6 +7,9 @@
 - Builds on: ADR-0052 (`toprope-proxy`), ADR-0059 (domain tools stay outside the framework), ADR-0062
   (sync, unknown outcomes, `read_back`), ADR-0069 §3 (observed facts), ADR-0073 (read visibility).
   Changes no link or hypothesis.
+- Amends, for a `screen: true` binding only: ADR-0052 §3 (the call's answer is its result) and
+  ADR-0062 §3 (a false `done` means it did not happen). §2 also repairs how every binding records a
+  call.
 
 ## Context
 
@@ -31,7 +34,20 @@ truth, and a screen's answer is a guess. We ran three faults a screen makes agai
 | The click went through, then the page closed and the tool answered an error | records `EffectFailed`, and tells the agent to try again with a new key | the retry refunded the order twice, because the system still showed it as `paid` |
 | The run outlasts the proxy's 120-second wait, `--resolve` reads back before it lands | settles it as `did-not-happen` | the refund lands afterwards, and the gate says `paid`. Until it lands, the same call is allowed again |
 
-`read_back` (ADR-0062 §3) would find the first two, but it is used only when no answer came.
+`read_back` (ADR-0062 §3) is used only when no answer came. It would find the first fault. Alone it would
+not stop the second: while the system still shows `paid`, a read-back says the refund did not happen.
+
+**Reviewing this ADR found faults in the proxy as it is, for any upstream.** Each was reproduced:
+
+| Fault today | Result |
+|---|---|
+| The proxy dies during a call | nothing marks it as unknown, and the same call with the same key is sent again |
+| A timer calls a tool on an object with an unknown effect | it is sent: the hold is only in the agent's path |
+| `read_back` on a server that sends numbers as text (`text_numbers`) | `done` compares `"5"` with 5, so the call is settled as not happened and may be repeated |
+| The agent asks again while a call is held | the read records drift, which stays after the call is settled, so the object is held until a person acts |
+| `did-not-happen` on an action that moved its object to an in-between stage | no failure reply runs, and the object stays there |
+| The reply needs a field the read-back does not return | the reply is refused, yet the effect is recorded as succeeded |
+| `read_back` on a tool that creates an object | the read is called with no argument name, and never settles |
 
 ## Decision
 
@@ -51,9 +67,29 @@ agent ──MCP──▶ toprope-proxy (rules, approvals) ──allowed action�
 - **The screen comes last.** Use the system's API or MCP server if there is one, then its file import
   and export, then its screen.
 
-### 2. For a screen, only a read-back settles a call
-A binding says its upstream is a screen. Every gated tool must then have a `read_back`, or the proxy
-does not start:
+### 2. One life for every call, whoever started it
+These rules are for every `mcp:` effect, whether an agent, a timer, a reaction or an operation started
+it. They live where effects are sent, not in the agent's tool. They apply to every binding.
+
+1. **Look for an open call first.** If the object has one, the new call is refused before anything is
+   read. A sync skips the stage of such an object. So a held call never becomes drift.
+2. **Read** the object (`load`), and check for drift, as today.
+3. **Record that it is being sent** (`EffectSent`), with what `load` read (`before`), before calling. An
+   effect that was sent and has no outcome is unknown: it is held, `--resolve` sees it, and nothing sends
+   it again.
+4. **Settle it** as one of:
+   - **happened:** the reply runs with `ok: true`. If the reply is refused, the effect stays unknown. The
+     proxy does not start when a required param of the reply comes from no answer.
+   - **did not happen:** the reply runs with `ok: false`, as for any failed call (ADR-0028), so a
+     declaration can leave an in-between stage.
+   - **unknown:** the object stays held.
+5. **When a call is settled and the two stages agree**, any drift recorded for it is closed.
+
+A read-back's answer is converted to the declared types as `load`'s is (`text_numbers`). If a value `done`
+reads is missing or of another type, the call stays unknown.
+
+### 3. For a screen, only a read-back settles a call
+A binding says its upstream is a screen:
 
 ```yaml
 upstream: {command: [python, console_executor.py], screen: true}
@@ -61,39 +97,63 @@ tools:
   set_price:
     action: change_price
     target: product
-    load: get_product
-    read_back:
+    load: get_product             # required for a screen
+    read_back:                    # required for a screen
       tool: get_product
       done: answer.price == params.price
-      unchanged: [title, stock]     # new: these must read as they did before the call
-      settle_after: 2m              # new: how long the system may take to show a change
+      unchanged: [title]          # these must read as they did before the call
+      settle_after: 2m            # how long the system may take to show a change
   get_product: {read: true}
 ```
 
-- **The reply action runs only when `done` holds**, whatever the executor answered.
-- **The executor says whether it submitted.** An error with `submitted: false` is a failure and safe
-  to repeat. Any other error is unknown (`EffectUnknown`), so calls on that object are held.
-- **`done` can compare with the state before the call** (`before`, what `load` read), so a relative
-  change can be checked: `answer.stock == before.stock + params.add`.
-- **`done` is false:** the effect stays unknown until `settle_after` has passed since the run ended.
-  Only then is it `did-not-happen`.
-- **`done` holds but an `unchanged` field moved:** something else changed too. The effect stays
-  unknown and a person decides.
-- **A read-back opens the page anew** and checks that the page is the target's. It never reads the
-  form that was just filled.
+**Before sending**, `done` is checked against `before`. If it already holds, a read-back could prove
+nothing, so the call is not sent. The answer says the system already shows this.
 
-### 3. A run that outlasts the wait is still running
-- The proxy passes the effect id as the run's id, and the executor offers `run_status(run)`:
-  `running`, `ended` or `unknown`.
-- `--resolve` settles nothing as `did-not-happen` unless the run has `ended`. If the executor cannot
-  say (it restarted), a person decides.
-- The proxy's store lock covers the decision and the record, not the run. While a run is open, its
-  object is held and other objects are not. This also closes the hung-upstream item left from #235.
-- An executor runs one action at a time per account in the system.
+**After sending**, whatever the executor answered:
+
+| The read-back shows | Settled as |
+|---|---|
+| `done` holds, and every `unchanged` field is as before | happened |
+| exactly `before`, in every field `done` or `unchanged` reads, the run has ended, and `settle_after` has passed since | did not happen |
+| anything else | unknown: it is read again, and a person decides if that never settles it |
+
+- **Only the state from before counts as "did not happen".** A false `done` alone does not: someone else
+  may have changed the object after the call landed.
+- **The executor can say it never submitted.** It answers `{"submitted": false, "reason": …}` as
+  structured content, and the call is settled as `did-not-happen` at once. An error without that field, or
+  with text only, is not a failure.
+- **A run that gave no answer may still be running.** It can be settled as happened by a read-back, but
+  not as `did-not-happen` until stage 2 (below) can say the run ended. Until then a person decides.
+- **Who reads back.** The proxy reads once right after the answer. If that does not settle it, the agent is
+  told the call is not confirmed yet and is held. It is read again on the next call for that object, on each
+  `--tick-every`, and by `--resolve`.
+- **A read-back opens the page anew**, never the form that was just filled, and checks that the page is
+  the target's.
+
+**What a screen binding may not do yet.** The proxy does not start when:
+
+- **the action sets a fact itself** beside its call. The gate would record it before anything was read
+  back. Only the reply may set it;
+- **the tool creates an object.** There is nothing to read before, and a console usually chooses the id
+  itself. This needs its own design.
+
+**A change relative to a number others move cannot be confirmed** (add 5 to a stock that is also being
+sold): the total proves neither outcome. Set an absolute value, or let `done` look for a new record that
+carries the change, compared with `before` (`answer.last_adjustment != before.last_adjustment and
+answer.last_adjustment_qty == params.add`). Likewise, `unchanged` is only for fields nobody else changes.
+
+**Runs that outlast the wait (stage 2).**
+- The proxy passes the effect id as the run's id, and the executor offers `run_status(run)`: `running`,
+  `ended` or `unknown`. If it cannot say, a person decides.
+- The proxy's store lock is held to decide and to record, not while the upstream works or reads. What was
+  read is checked again under the lock. This closes the hung-upstream item left from #235.
+- An executor runs one action at a time per account in the system. Its run records and that lock are
+  kept on disk, since `--resolve` and a second proxy each start their own executor process.
 
 ### 4. The last check before submitting is the executor's
 - Just before the step that submits, it reads the filled form and compares it with the inputs and the
-  target. If they differ, it stops with `submitted: false`.
+  target. If they differ, it stops with `submitted: false`. This is the only guard against changing the
+  wrong object: a read-back of the target cannot see it.
 - It also stops with `submitted: false` on a page it does not know, a sign-in or two-factor prompt, or
   a CAPTCHA. It names what it met, and a person handles it. It never works around one.
 - **A procedure first, a model later.** The first executor follows a written procedure. A model may
@@ -119,34 +179,46 @@ tools:
 
 ### 7. A person confirms that the system allows it
 Some systems forbid automated use of their screens. The person who confirms the binding (ADR-0052 §7)
-also records that they checked this system's terms, and where. Without that record a `screen: true`
-binding does not start. Toprope does not judge the terms.
+also records that they checked this system's terms, and where. `--confirm-binding` asks for it and writes
+it in the record (`confirmed: {by, at, sha256, terms: <link or note>}`). Any change to the binding clears
+the record, so it is asked again. A `screen: true` binding without it does not start. Toprope does not
+judge the terms.
 
 ### 8. Where automation is not allowed, a person is the executor
 The same action, rules and approvals apply. Once allowed, it appears in the shell as work to do, with
-the exact values. A person does it in the console and marks it done. A read-back settles it if one is
-possible. Otherwise the event says a person reported it, and that nothing confirmed it.
+the exact values. A person does it in the console and marks it done, and a read-back settles it.
+
+**The one exception to §3** is a system that gives nothing to read back. The person's word then settles
+the call, as an event of its own (`EffectReportedByPerson`), so no rule or report takes it as confirmed.
 
 ## Consequences
 
 - **Order.** Each stage is useful without the next:
-  1. The proxy: `screen: true`, settling by read-back, `submitted: false`, `before`, `unchanged`,
-     `settle_after`, the terms record. Any upstream may use the new `read_back` fields.
-  2. Runs that outlast the wait: `run_status`, and the lock held only for the decision.
+  1. The proxy, in two parts:
+     - **1a, every binding (§2):** the open call checked first, `EffectSent`, the same path for every
+       caller, settling with its reply, drift closed, typed read-backs, and `read_back` with `new_id`.
+     - **1b, screens (§3, §7):** `screen: true`, `before`, `unchanged`, `settle_after`,
+       `submitted: false`, and the terms record.
+  2. Runs that outlast the wait (§3).
   3. An example executor (Playwright, a written procedure) in front of a stand-in console, and
      evidence.
   4. A person as the executor, in the shell.
-- **How it is judged.** The stand-in console makes these faults on purpose: a success that changed
-  nothing, an error after the submit, a run that lands late, the wrong row, a number read wrongly, a
-  changed layout, a sign-in prompt. In each, the gate must never record what the console does not
-  show, and never do the same thing twice. The three in Context fail today, so their tests fail
-  before stage 1 and 2.
+- **How it is judged.** The gate must never record what the system does not show, and never do the same
+  thing twice.
+  - 1a: the seven faults in Context's second table, each a test that fails today.
+  - 1b: a success that changed nothing, one that was already so, an error after the submit, a console that
+    shows the change late, someone else's change in between, and a run that lands after the wait (it stays
+    held).
+  - 3: also the wrong row, a number read wrongly, a changed layout and a sign-in prompt.
+- **More calls stay unknown.** When the screen proves nothing, a person decides. That is the price of not
+  guessing.
 - **Slower.** A screen call adds a read before and a read after. It suits a few consequential changes,
   not bulk edits.
 - **A misread can still pass** if the executor reads the screen wrongly in the same way twice. Reading
   the page's elements rather than its picture, where possible, makes this less likely.
-- **Unchanged.** A binding without `screen: true` behaves as before, and its `read_back` keeps its
-  meaning.
+- **Other bindings.** Without `screen: true`, an upstream's answer is still its result, and a false
+  `done` still means it did not happen. What changes for them is §2's repairs. A call that lands after
+  `--resolve` read it back can therefore still be settled wrongly there, until stage 2.
 
 ## Rejected
 
@@ -165,7 +237,8 @@ possible. Otherwise the event says a person reported it, and that nothing confir
 
 The researcher took the recommendation on each ("추천대로 하고 PR 열어줘").
 
-1. **When to build.** Stage 1 now, since it only strengthens the proxy. Stages 2–4 when a real domain has
+1. **When to build.** Stage 1 now, since it only strengthens the proxy. The review of this ADR (#384) then
+   split it: 1a repairs the proxy for every binding, 1b adds screens. Stages 2–4 when a real domain has
    a system without an API.
 2. **A model in the executor.** Not in the first one (§4).
 3. **A person as the executor (§8).** Kept in this ADR, built last. Without it, a system that forbids
