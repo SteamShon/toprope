@@ -198,7 +198,9 @@ class ReferenceModel:
         return (events[0].aggregate, project(events)) if events else None
 
     # -- commands (docs/semantics.md §2) -------------------------------------------------
-    def execute(self, cmd: Command) -> Outcome:
+    def execute(self, cmd: Command, hold: Callable[[Command], Outcome | None] | None = None) -> Outcome:
+        """Decide and record a command. `hold` is asked first, for a command not decided yet: an
+        outcome it returns is the answer, nothing is recorded, and the key can be used again."""
         if cmd.actor is None:                                                  # step 1
             return Outcome("rejected", "unauthenticated", UNKNOWN_ACTOR)
         key = None
@@ -212,6 +214,11 @@ class ReferenceModel:
             if prev is not None:
                 return prev
         try:
+            held = hold(cmd) if hold is not None else None
+            if held is not None:
+                if key is not None:
+                    self.store.release(key)
+                return held
             out = self._run(cmd)
         except BaseException:
             if key is not None:

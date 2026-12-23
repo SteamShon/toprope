@@ -41,6 +41,11 @@ class Execution:
         self.services = services          # KernelServices: runs this domain's kernel calls (ADR-0028)
         self._dispatching = False
         self._reaction_depth = 0
+        # Asked before a command whose action calls an upstream tool (ADR-0074 §2), whoever takes it:
+        # (action, target, actor) -> why it may not be sent, or None. `toprope.proxy.guard` sets it
+        # to read the object from the server and to stop at drift.
+        self.before_call: Callable[[str, str, Actor], Outcome | None] | None = None
+        self._settling: set[str] = set()  # effects whose reply is being applied now
         self._model = ReferenceModel(domain, store, clock=self.clock, seed_world=False)
         # Who may read what (ADR-0073). Stage 1: the declaration cannot say `read` yet, so this
         # lets everyone read everything; tests replace it to hide a property.
@@ -81,7 +86,27 @@ class Execution:
                                                                 "give a token or git identity the identity file lists"))
         cmd = Command(caller.actor, action, target, dict(params or {}), idempotency_key, self.clock(),
                       caller.on_behalf_of, caller.grant, thread_id, run_id)
-        return self._as_seen(self._after(self._model.execute(cmd)), target, caller)
+        return self._as_seen(self._after(self._execute(cmd)), target, caller)
+
+    def _execute(self, cmd: Command) -> Outcome:
+        """Run a command, unless its action calls an upstream tool that may not be called now."""
+        return self._model.execute(cmd, self._held)
+
+    def _held(self, cmd: Command) -> Outcome | None:
+        """Why the upstream call this command makes may not be sent (ADR-0074 §2), or None. First
+        an open call on the object, before anything is read; then `before_call`."""
+        from ..handoff import open_effects
+        from ..kernel import UPSTREAM
+        spec = self.d.actions.get(cmd.action)
+        if spec is None or cmd.target is None or not any((e.call or "").startswith(UPSTREAM) for e in spec.effects):
+            return None
+        held = [e for e in open_effects(self.store, cmd.target) if e not in self._settling]
+        if held:
+            return Outcome("denied", "unknown", fixed(
+                f"Refused: an earlier call on {cmd.target} got no answer, so it may have happened ({held[0]})",
+                "find out first: `toprope-proxy --resolve` reads it back, or a person decides with "
+                f"`--resolve-unknown {held[0]} --happened yes|no`"), held=True)
+        return self.before_call(cmd.action, cmd.target, cmd.actor) if self.before_call is not None else None
 
     def _as_seen(self, o: Outcome, oid: str, who: Caller) -> Outcome:
         """The outcome with the object's state as the caller may see it (ADR-0073 §2): an outcome
@@ -124,7 +149,7 @@ class Execution:
                    params: dict[str, Any] | None = None) -> Outcome:
         from ..semantics.model import SYSTEM
         cmd = Command(SYSTEM, action, target, dict(params or {}), key, self.clock(), causation=causation)
-        return self._after(self._model.execute(cmd))
+        return self._after(self._execute(cmd))
 
     # -- operations: one request that writes several objects in order (ADR-0060 §2) ------------
     def run_operation(self, credentials: str | None, name: str, params: dict[str, Any] | None,
@@ -183,6 +208,7 @@ class Execution:
         run as often as wanted: the key names the entry, so a fired timer never fires twice."""
         from ..semantics.model import project
         now, report = self.clock(), []
+        self.retry_held()
         for tid, t in self.d.timers.items():
             tr = self.d.transitions.get(t.on)
             if tr is None:
@@ -249,11 +275,46 @@ class Execution:
                     continue
                 for oid in self._reached(r, views["new"]):
                     self._reaction_depth += 1
+                    key = f"reaction:{rid}:{e.stream}@{e.version}:{oid}"
                     try:
-                        self._as_system(r.do, oid, f"reaction:{rid}:{e.stream}@{e.version}:{oid}",
-                                        causation=f"reaction:{rid}")
+                        o = self._as_system(r.do, oid, key, causation=f"reaction:{rid}")
                     finally:
                         self._reaction_depth -= 1
+                    if o.held:                 # its trigger will not come again: kept for `retry_held`
+                        self._keep_held(rid, r.do, oid, key, o)
+
+    def _keep_held(self, rid: str, action: str, oid: str, key: str, o: Outcome) -> None:
+        from ..semantics.model import SYSTEM
+        spec = self.d.actions[action]
+        if not any(a.type == "ReactionHeld" and a.payload.get("key") == key for a in self.store.read_attempts(oid)):
+            self.store.append_attempt(Event(
+                "ReactionHeld", oid, spec.object_type, kind="attempt", at=self.clock(), actor=SYSTEM.ref(),
+                domain_version=self.d.version, causation=f"reaction:{rid}",
+                payload={"action": action, "code": o.code, "reason": o.reason, "reaction": rid, "key": key}))
+
+    def retry_held(self) -> list[dict[str, Any]]:
+        """Take each reaction that was held (ADR-0074 §2) and is not decided yet. One already
+        decided returns its stored outcome and is not reported. `tick` and `toprope-proxy
+        --resolve` call this."""
+        from ..semantics.model import SYSTEM
+        from ..kernel import UPSTREAM
+        report = []
+        for rid, r in self.d.reactions.items():
+            spec = self.d.actions[r.do]
+            if not any((e.call or "").startswith(UPSTREAM) for e in spec.effects):
+                continue
+            for oid, _ in self._model.scan(spec.object_type):
+                for a in self.store.read_attempts(oid):
+                    if a.type != "ReactionHeld" or a.payload.get("reaction") != rid:
+                        continue
+                    key = a.payload["key"]
+                    claim = (SYSTEM.id, r.do, oid, key)
+                    if self.store.claim(claim) is not None:
+                        continue
+                    self.store.release(claim)
+                    o = self._as_system(r.do, oid, key, causation=f"reaction:{rid}")
+                    report.append({"reaction": rid, "object": oid, "action": r.do, "status": o.status, "code": o.code})
+        return report
 
     def _reached(self, r: Any, view: Any) -> list[str]:
         import re
@@ -312,12 +373,14 @@ class Execution:
         return report
 
     def receive_kernel_reply(self, effect_id: str, action: str, target: str,
-                             params: dict[str, Any], requested_at: int | None = None) -> Outcome:
+                             params: dict[str, Any], requested_at: int | None = None,
+                             key: str | None = None) -> Outcome:
         """A kernel service's result (ADR-0028): a command from `external:kernel` to the reply
         action, keyed by the effect id, so it is applied at most once. It goes through the
         domain's rules like any other command. Only the outbox calls this. `requested_at` is
         the version of the target's stream that holds the call: a reply that comes after the
-        target left the state it was called in is late, recorded and not applied."""
+        target left the state it was called in is late, recorded and not applied. `key` replaces
+        the effect id as the key, to ask again after a reply that was refused."""
         from ..kernel import KERNEL
         spec = self.d.actions.get(action)
         if spec is None:
@@ -328,9 +391,13 @@ class Execution:
         late = self._moved_since(target, requested_at) if requested_at is not None else None
         if late:
             return Outcome("denied", "late-reply", late)
-        cmd = Command(Actor(KERNEL, "system", (KERNEL,)), action, target, dict(params), effect_id, self.clock(),
-                      causation=effect_id)
-        return self._after(self._model.execute(cmd))
+        cmd = Command(Actor(KERNEL, "system", (KERNEL,)), action, target, dict(params), key or effect_id,
+                      self.clock(), causation=effect_id)
+        self._settling.add(effect_id)          # what the reply sets off is not held by its own call
+        try:
+            return self._after(self._model.execute(cmd))
+        finally:
+            self._settling.discard(effect_id)
 
     def _moved_since(self, target: str, version: int) -> str | None:
         """Why a reply is late: after the call, someone other than the kernel (a person, an
@@ -380,7 +447,7 @@ class Execution:
         principal = Actor(origin["id"], "person") if origin else None
         cmd = Command(actor, action, target, dict(params or {}), handoff_id, self.clock(),
                       on_behalf_of=principal, causation=handoff_id)
-        return self._after(self._model.execute(cmd))
+        return self._after(self._execute(cmd))
 
     def seed_world(self) -> int:
         """Load the declaration's fixtures into an empty store. Idempotent: existing ids are

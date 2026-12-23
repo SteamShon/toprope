@@ -378,6 +378,7 @@ coordinate `error:<id>` (ADR-0063 §1); `toprope gaps` lists them.
 | An idempotency key is required. | give each command a key of its own, and the same key when you send it again |
 | Late reply: {…} was {…} when the kernel was called; {…} moved it to {…} since. The reply is recorded, not applied. | take the action that calls the kernel again from {…}, if it still applies |
 | No operation named {…}. | use one the declaration's `operations` lists |
+| Refused: an earlier call on {…} got no answer, so it may have happened ({…}) | find out first: `toprope-proxy --resolve` reads it back, or a person decides with `--resolve-unknown {…} --happened yes\|no` |
 | Unknown or missing credentials. | give a token or git identity the identity file lists |
 | Unknown or missing credentials. | give a token or git identity the identity file lists |
 | another caller's refusal is hidden: it may name values you may not read | ask someone who may read the object |
@@ -426,6 +427,8 @@ coordinate `error:<id>` (ADR-0063 §1); `toprope gaps` lists them.
 |---|---|
 | mapping-error: {…} | fix the call's `with` mapping in the declaration |
 | no service {…} in this process | run it where `toprope-proxy` registers that upstream tool |
+| {…} on {…} may have happened and is not settled | settle it with `toprope-proxy --resolve`, then send the same call again |
+| {…} was already sent | wait for its outcome |
 
 ## `src/toprope/harness/attach.py`
 
@@ -641,7 +644,6 @@ coordinate `error:<id>` (ADR-0063 §1); `toprope gaps` lists them.
 | --keep {…} | keep `gate` (the gate's stage) or `server` (the server's) |
 | --tick-every must be a number of seconds above 0, not {…} | give how often to tick, e.g. `--tick-every 300` |
 | Refused by the declaration ({…}): {…} | if the declaration is wrong, a person changes it |
-| Refused: an earlier call on {…} got no answer, so it may have happened ({…}) | find out first: `toprope-proxy --resolve` reads it back, or a person decides with `--resolve-unknown {…} --happened yes\|no` |
 | Refused: {…} drifted, its stage is {…} here and {…} on the server | a person decides with `toprope-proxy --resolve-drift {…} --keep gate\|server` |
 | Unknown or missing credentials | connect with a token the proxy's identity knows |
 | cannot read the binding {…}: {…} | give the binding's YAML file |
@@ -668,11 +670,11 @@ coordinate `error:<id>` (ADR-0063 §1); `toprope gaps` lists them.
 | {…} is an agent; only a person confirms a binding (ADR-0041) | ask the person the agent acts for to run it |
 | {…} needs `{…}`, the object it acts on | call it again with `{…}` |
 | {…} was allowed but not sent | ask again; nothing was sent upstream |
-| {…}: could not read {…} with {…} ({…}: {…}) | ask again when the server answers; nothing was sent |
+| {…} was not sent: it waits for {…}, which may have happened | settle that with `toprope-proxy --resolve` or `--resolve-unknown {…}`, then send the same call again |
 | {…}: the confirmation could not be written so that it reads back | write `upstream:`, `tools:` and `sync:` as top-level keys, then confirm again |
 | {…}: the same call is still running | ask again in a moment |
+| {…}: the server answered, but {…} was refused, so the gate has not recorded it: {…} ({…}) | do not send it again: `toprope-proxy --resolve` reads it back, or a person decides with `--resolve-unknown {…} --happened yes\|no`; calls on {…} are held until then |
 | {…}: the server did not answer ({…}); it may or may not have acted. Recorded as unknown ({…}) | `toprope-proxy --resolve` reads it back, or a person decides with `--resolve-unknown {…} --happened yes\|no`; calls on {…} are held until then |
-| {…}: {…} could not read {…}: {…} | check that {…} exists on the server; nothing was sent |
 | {…}: {…} was recorded, but calls nothing upstream | check the declaration's effect for this action |
 
 ## `src/toprope/proxy/cli.py`

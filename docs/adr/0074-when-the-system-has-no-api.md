@@ -199,6 +199,16 @@ the call, as an event of its own (`EffectReportedByPerson`), so no rule or repor
        caller, settling with its reply, drift closed, typed read-backs, and `read_back` with `new_id`.
      - **1b, screens (§3, §7):** `screen: true`, `before`, `unchanged`, `settle_after`,
        `submitted: false`, and the terms record.
+     1a is built. Where it is more exact than §2, or differs:
+     - The start check on a reply's required params uses the read tool's output schema. Without one,
+       a missing param shows only when the reply is refused.
+     - A person's decision ends the hold even when the reply is refused.
+     - A late reply (someone moved the object meanwhile) is recorded and does not keep the call open,
+       as before.
+     - The read and the drift check come when the action is decided. A call that waits after that (an
+       action's second call, or one a reply makes) is sent without another check: its own action has
+       moved the object's stage by then, which would look like drift.
+     - `before` is recorded from 1b on.
   2. Runs that outlast the wait (§3).
   3. An example executor (Playwright, a written procedure) in front of a stand-in console, and
      evidence.
