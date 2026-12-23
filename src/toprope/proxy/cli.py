@@ -30,6 +30,10 @@ A call that got no answer, or that the proxy stopped in, is unknown, and calls o
 held until it is found out, whoever makes them: `--resolve` reads each one back with its tool's `read_back: {tool, done}`, and a person
 decides one that cannot be read back with `--resolve-unknown <effect> --happened yes|no`.
 
+A server that works a system's screen is bound with `upstream: {command: […], screen: true}`: what
+it answers is not taken as the result, only a read-back is, and `--confirm-binding` also asks where
+you checked that the system's terms allow it (`--terms`; ADR-0074).
+
 `--tick-every SECONDS` fires due timers while serving, in the proxy's process: a timer's action
 may call an upstream tool, and its reply records what was measured. A tool bound to an action only
 `system` takes is called that way, and is not offered to the agent:
@@ -60,6 +64,8 @@ def build_parser() -> argparse.ArgumentParser:
                     "declaration agree, as at start, and exit")
     ap.add_argument("--confirm-binding", action="store_true", help="as a person: check the binding as at start, "
                     "then record that you confirmed it as it is (who, when, its hash)")
+    ap.add_argument("--terms", metavar="NOTE", help="with --confirm-binding, for a `screen: true` server: where you "
+                    "checked that the system's terms allow automated use (a link or a note); asked if left out (ADR-0074)")
     ap.add_argument("--sync", action="store_true", help="read the objects the binding's `sync` tools list, record "
                     "what changed and what drifted, print the report, and exit (ADR-0062)")
     ap.add_argument("--tick-every", type=float, metavar="SECONDS", help="while serving, fire due timers every "
@@ -109,8 +115,11 @@ def _confirm(a, binding, domain) -> None:
             print(f"error: {p}", file=sys.stderr)
         raise SystemExit(fixed(f"{a.binding} would not start, so it was not confirmed", "fix what is listed, then "
                                "confirm it again"))
+    terms = a.terms
+    if binding.screen and not terms and sys.stdin.isatty():
+        terms = input("This server works a system's screen. Where did you check that its terms allow automated use? ")
     _confirm_on_terminal(identity, caller, "confirm-binding", a.binding, Path(a.binding).read_text())
-    h = confirm_binding(a.binding, caller)
+    h = confirm_binding(a.binding, caller, terms=terms)
     print(f"confirmed {a.binding} as {caller.actor.id} (sha256 {h[:12]}…)")
 
 
@@ -172,7 +181,7 @@ def _record(a) -> None:
     finally:
         upstream.close()
     print(json.dumps(report, indent=2, default=str))
-    if report.get("drift") or report.get("still_unknown"):
+    if report.get("drift") or report.get("still_unknown") or report.get("waiting"):
         raise SystemExit(1)
 
 

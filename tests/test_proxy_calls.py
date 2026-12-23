@@ -748,3 +748,15 @@ def test_a_page_of_text_is_not_an_answer(tmp_path):
     g.up.call = lambda tool, args: Text()
     r = g.resolve()
     assert r["did_not_happen"] == [] and "answered with text" in r["still_unknown"][0]["why"]
+
+
+def test_a_call_a_replys_reaction_makes_is_sent(tmp_path):
+    def follows(raw):
+        raw["links"] = {"twin": {"from": "Product", "to": "Product", "cardinality": "many-to-one"}}
+        raw["world"]["fixtures"] = [{"Product": {"id": "P-2", "stage": "live", "stock": 1}},
+                                    {"Product": {"id": "P-1", "stage": "live", "stock": 10, "twin": "P-2"}}]
+        raw["reactions"] = {"both": {"on": "Product", "when": "new.stage == 'retired'", "do": "restock", "to": "twin"}}
+    g = Gate(tmp_path, d=domain(follows))
+    g.shop.products["P-2"] = {"stage": "live", "stock": 1}
+    assert g.call("retire", product="P-1")[0] == "ok"
+    assert g.shop.acts == [("retire", "P-1"), ("set", "P-2", 15)]

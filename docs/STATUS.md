@@ -175,7 +175,8 @@ Not started. Plans: [`roadmap.md`](roadmap.md).
    - 1a, for every binding, is built (#385): a call is recorded as sent before it is sent, every action
      that calls upstream goes through the same hold, load and drift check, whoever takes it, and the
      seven faults the ADR's review reproduced are fixed;
-   - 1b, next, for a screen: `screen: true`, a call settled only by its read-back, and the terms record.
+   - 1b, for a screen, is built (#386): `screen: true`, a call settled only by its read-back, and the
+     terms record. No executor is shipped (stage 3).
    Stages 2–4 (runs that outlast the wait, an example executor, a person as the executor) wait for a
    domain that has such a system.
 
@@ -198,8 +199,8 @@ schema, and each still waits on M0b or an ADR.
 - `toprope-proxy` (#235, review 2026-11-10): the store lock has no timeout, so a hung upstream holds
   every proxy on the store.
 - `toprope-proxy` (#385, review 2026-12-23), all so before it:
-  - a call set off while a reply is applied (by a reaction, or after `--resolve-unknown`, which opens
-    no upstream) is recorded but not sent until a `dispatch()`, which the proxy never runs;
+  - a call a reply sets off after `--resolve-unknown`, which opens no upstream, is recorded but not sent
+    until a `dispatch()`, which the proxy never runs;
   - a process killed between claiming a command's key and storing its outcome (no server is called in
     between) leaves the key "still running" for ever. If `EffectRequested` was written, its call was
     never sent, and `--resolve` does not list it. A reaction stopped there is lost;

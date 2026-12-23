@@ -40,11 +40,21 @@ class Execution:
         self.accepts = accepts
         self.services = services          # KernelServices: runs this domain's kernel calls (ADR-0028)
         self._dispatching = False
+        self._later: list[tuple[int, Event]] = []   # upstream calls set off during a dispatch, and at what depth
         self._reaction_depth = 0
         # Asked before a command whose action calls an upstream tool (ADR-0074 §2), whoever takes it:
         # (action, target, actor) -> why it may not be sent, or None. `toprope.proxy.guard` sets it
         # to read the object from the server and to stop at drift.
         self.before_call: Callable[[str, str, Actor], Outcome | None] | None = None
+        # What `before_call` just read, by (object, read tool), for the one call it was read for.
+        self.readings: dict[tuple[str, str], Any] = {}
+        # Asked just before an upstream call is sent, with those readings: (entry, readings) ->
+        # (what to keep of the object as it is before the call, why it may not be sent or None).
+        self.before_send: Callable[[Any, dict[tuple[str, str], Any]], tuple[Any, str | None]] | None = None
+        # Called when a screen's run ended (ADR-0074 §3): (outbox, entry) -> settles it if a read-back can.
+        self.read_back: Callable[[Any, Any], None] | None = None
+        # Reads open screen calls back again: of one object, or None for all.
+        self.look_again: Callable[[str | None], dict[str, Any] | None] | None = None
         self._settling: set[str] = set()  # effects whose reply is being applied now
         self._model = ReferenceModel(domain, store, clock=self.clock, seed_world=False)
         # Who may read what (ADR-0073). Stage 1: the declaration cannot say `read` yet, so this
@@ -90,7 +100,10 @@ class Execution:
 
     def _execute(self, cmd: Command) -> Outcome:
         """Run a command, unless its action calls an upstream tool that may not be called now."""
-        return self._model.execute(cmd, self._held if self._calls_upstream(cmd.action) else None)
+        out = self._model.execute(cmd, self._held if self._calls_upstream(cmd.action) else None)
+        if not out.ok:
+            self.readings = {}                 # read for a call that is not made
+        return out
 
     def _calls_upstream(self, action: str) -> bool:
         from ..kernel import UPSTREAM
@@ -354,8 +367,12 @@ class Execution:
         """Step 12: send the outbox after the append, then issue the reactions it triggers
         (ADR-0059). Neither changes the sender's outcome."""
         self._react(out)
-        if ((self.transport is not None or self.services is not None) and not self._dispatching
+        if ((self.transport is not None or self.services is not None)
                 and any(e.kind == "outbox" for e in out.events)):
+            if self._dispatching:              # an upstream call holds its object: sent after the one it is at
+                self._later += [(self._reaction_depth, e) for e in out.events if e.type == "EffectRequested"
+                                and e.payload["service"].startswith("mcp:")]
+                return out
             try:
                 self._dispatch_events(list(out.events))
             except Exception:    # pending entries are retried by the next dispatch()
@@ -364,19 +381,27 @@ class Execution:
 
     def _dispatch_events(self, events: list[Event], limit: int = 100) -> list[dict[str, Any]]:
         """Send the outbox entries these events created, then those their kernel replies
-        create, without scanning the store (`dispatch()` does that, for retries)."""
+        create, without scanning the store (`dispatch()` does that, for retries). Each runs at the
+        reaction depth it was made at, so reactions that go through calls stop where others do."""
         from ..handoff import Outbox, pending_of
         box, report = Outbox(self), []
-        queue = [pending_of(e) for e in events if e.kind == "outbox"]
-        self._dispatching = True
+        start = self._reaction_depth
+        queue = [(start, pending_of(e)) for e in events if e.kind == "outbox"]
+        seen: set[str] = set()                 # an entry is tried once in a dispatch
+        self._dispatching, self._later = True, []
         try:
             while queue and len(report) < limit:
-                rep, follow = box.process(queue.pop(0), self.transport, self.services)
-                if rep is not None:
-                    report.append(rep)
-                queue += [pending_of(e) for e in follow if e.kind == "outbox"]
+                self._reaction_depth, p = queue.pop(0)
+                if p.id not in seen:
+                    seen.add(p.id)
+                    rep, follow = box.process(p, self.transport, self.services)
+                    if rep is not None:
+                        report.append(rep)
+                    queue += [(self._reaction_depth, pending_of(e)) for e in follow if e.kind == "outbox"]
+                later, self._later = self._later, []
+                queue += [(depth, pending_of(e)) for depth, e in later]
         finally:
-            self._dispatching = False
+            self._dispatching, self._reaction_depth = False, start
         return report
 
     def dispatch(self, rounds: int = 20) -> list[dict[str, Any]]:
