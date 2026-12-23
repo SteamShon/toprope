@@ -8,6 +8,12 @@ This page is the researcher's position, not a finding. Its examples are from the
 experience (observed, not measured; details changed). What Toprope tests is the claim chain in
 [`charter.md`](charter.md#3-the-claim-chain), not the argument below.
 
+ADR-0070 restates the problem more broadly: an organization has no base (a current state that can
+be read, compared and checked) for what exists, what is allowed and what has been decided, so each
+decision first rebuilds that state through people. "Decisions live in people's heads" is one
+consequence of it. This page keeps the narrower framing until a claim for the wider one is decided
+([ADR-0070](adr/0070-an-organization-has-no-base-for-facts-rules-and-decisions.md) §5).
+
 ## Why coding agents work
 
 Why coding is where agents work best is debated: abundant training data, outputs that can be

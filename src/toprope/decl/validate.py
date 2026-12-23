@@ -39,6 +39,14 @@ class Issue:
     message: str
     severity: str = "error"  # error | warning
 
+    def __post_init__(self) -> None:
+        """The message names its fix (`fixes.py`), once, even when an issue is passed on."""
+        from ..errors import MARK
+        from .fixes import ISSUE_FIXES
+        fix = ISSUE_FIXES.get(self.code)
+        if fix and MARK not in self.message:
+            object.__setattr__(self, "message", fixed(self.message, fix))
+
 
 def _states(d: Domain, obj: str) -> set[str] | None:
     tr = d.transitions.get(obj)
@@ -139,6 +147,20 @@ def _primitives(d: Domain, node, where: str, obj: str | None) -> list[Issue]:
     return out
 
 
+def _unknown_root(d: Domain, p: Path, src: str) -> str:
+    """A bare word that is a state or enum value was most likely quoted in YAML, which kept the
+    quotes as its own (`'budget'` reads as the path `budget`)."""
+    msg = f"unknown root '{p.root}' in {src!r}"
+    if p.attrs:
+        return msg
+    owners = [f"{o}.{n}" for o, obj in d.objects.items() for n, prop in obj.properties.items()
+              if prop.enum and p.root in prop.enum]
+    if not owners:
+        return msg
+    return fixed(f"{msg}: '{p.root}' is a value of {', '.join(owners)}, and YAML dropped its quotes",
+                 f"write it as \"'{p.root}'\", so the quotes reach the check")
+
+
 def _check_expr(d: Domain, src: str, where: str, obj: str | None, params: set[str]) -> list[Issue]:
     try:
         node = parse(src)
@@ -147,7 +169,7 @@ def _check_expr(d: Domain, src: str, where: str, obj: str | None, params: set[st
     out = _primitives(d, node, where, obj)
     for p in paths_read(node):
         if p.root not in ROOTS:
-            out.append(Issue("unknown-root", where, f"unknown root '{p.root}' in {src!r}"))
+            out.append(Issue("unknown-root", where, _unknown_root(d, p, src)))
         elif p.root in ("target", "new") and obj and p.attrs:
             msg = _resolve(d, obj, p.attrs)
             if msg:
@@ -194,6 +216,16 @@ def validate_domain(d: Domain) -> list[Issue]:
     roles = set(d.roles)
 
     issues += _rules(d)
+
+    for oname, o in d.objects.items():                       # observed facts (ADR-0069 §3)
+        for pname, prop in o.properties.items():
+            if prop.observed is None:
+                continue
+            by = d.actions.get(prop.observed.by)
+            sets = {k.split(".", 1)[1] for e in (by.effects if by else []) for k in (e.set or {}) if k.startswith("target.")}
+            if by is None or by.object_type != oname or pname not in sets:
+                add(Issue("observed-by", f"objects.{oname}.properties.{pname}.observed",
+                          f"`{prop.observed.by}` is not an action on {oname} that sets `target.{pname}`"))
 
     for name, link in d.links.items():
         for end in (link.from_, link.to):
@@ -335,7 +367,13 @@ def validate_domain(d: Domain) -> list[Issue]:
             if st.do and st.do not in d.actions:
                 add(Issue("unknown-action", f"scenarios.{sc.id}.steps[{j}]", f"unknown action '{st.do}'"))
             role = st.actor.get("role")
-            if role and roles and role not in roles:
+            if role == "system":                 # the host's step: an action `system` may take
+                if not any((r.role if isinstance(r, ActorRule) else r) == "system"
+                           for a in d.actions.values() for r in a.actor):
+                    add(Issue("unknown-role", f"scenarios.{sc.id}.steps[{j}]", fixed(
+                        "a step taken by `system`, but no action names `system` in its actor rule",
+                        "add `system` to the actor of the action the host takes, or give the step a declared role")))
+            elif role and roles and role not in roles:
                 add(Issue("unknown-role", f"scenarios.{sc.id}.steps[{j}]", f"unknown role '{role}'"))
     for name, h in d.handoffs.items():
         where = f"handoffs.{name}"

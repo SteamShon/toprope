@@ -382,8 +382,11 @@ def export(d: Domain, name: str | None = None, bound: int = BOUND) -> Export:
             tr = d.transitions.get(obj)
             if tr is not None:
                 names.add(tr.field)
-            fields = {k: value(data.get(k)) for k in sorted(names)}
-            fields["id"] = value(data["id"])
+            try:
+                fields = {k: value(data.get(k)) for k in sorted(names)}
+                fields["id"] = value(data["id"])
+            except Unsupported as e:   # the world itself cannot be modeled: nothing here is checked
+                raise Unsupported(f"the world's {obj} {data.get('id')}: {e}", e.gap) from None
             instances.setdefault(obj, []).append((data["id"], fields))
 
     # Creation: one fresh id per created type. A creating step runs only from the empty world and

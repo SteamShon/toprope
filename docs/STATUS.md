@@ -6,7 +6,7 @@ this page); plans live in [`roadmap.md`](roadmap.md) and the milestone and exper
 Every PR into `develop` or an `umbrella/*` branch fixes any line here it makes untrue, or says
 why not; each release trims it ([`AGENTS.md`](../AGENTS.md), "Progress").
 
-Updated: 2026-12-02 · Cleaned for release: `v0.3.1`
+Updated: 2026-12-23 · Cleaned for release: `v0.4.0`
 
 Legend: ✅ done · 🟡 in part · ⬜ not started
 
@@ -25,6 +25,40 @@ Legend: ✅ done · 🟡 in part · ⬜ not started
 
 No link has a verdict yet: every row of the README
 [claim-status table](../README.md#claim-status) is `untested`.
+
+## Shipped in `v0.4.0`
+
+One line per area; the PRs, ADRs and docs hold the detail.
+
+- **The shell's first slice** (ADR-0068, #325, #326): `toprope-shell` serves a declaration as plain HTML
+  over the gate (sign-in, lists, detail with each action allowed or refused, forms, approvals,
+  operation runs, a base representation), and a `shell` harness level. Docs: [`shell.md`](shell.md).
+- **Gaps the paid-media PoC showed** (#335, #332–#334): observed facts with `fresh_for` and `stale` refusals,
+  `Execution.record`, `system` scenario steps, a fix for every declaration issue, the harness
+  exploring more instances and params read off the target, `untested` and `waits-on` warnings.
+- **Each operator's policy on one shared domain** (ADR-0069, #340, #344–#346): policy files that only
+  narrow, settings with ranges and optional stages, the harness at every open bound.
+- **What the PoC rerun found** (#349): refusals quote settings as written, policy errors once with
+  their fix, `contradiction` findings, observed bounds and widened preconditions in the change check.
+- **Bindings and assembly** (ADR-0071, #355): binding files, `runs_on`, compositions pinning a shared
+  domain's major.
+- **Decision records** (ADR-0072, #360, #365, #369): decisions with their question, facts and who
+  decided, in the commit store; binding changes as decisions; `missing-source` gap signals and
+  `read_fact`; one form for coordinates.
+- **Refusals an agent can act on** (#372–#374, from the PoC's item 3, LLM agents in front of the
+  gate): a precondition's refusal says the target's current values, names another action that
+  reaches the same state, and says to ask someone else when the check is about who acts.
+- **Read visibility, stage 1** (ADR-0073, #376, #377–#382 in #378): every surface that shows a caller
+  an object, its history, a fact, its actions, a refusal or an outcome reads it through one
+  `visible`; a hidden value is named as hidden in a refusal, with the check still quoted; the
+  harness's leak check (`toprope.harness.leaks`) seeds a hidden value and reads every surface as each
+  role that may not read it. The declaration cannot say `read` yet (stage 2), so nothing is hidden;
+  tests hide a property through `Execution.may_read`.
+- **Upstream calls that survive a crash, and systems with no API** (ADR-0074 stage 1, #384–#386):
+  `toprope-proxy` records a call before sending it, holds an object whose last call is unsettled, and
+  takes every caller (timers, reactions and operations too) through the same checks. With
+  `screen: true` it settles a call only by reading the object back. No executor is shipped. Docs:
+  [`examples/proxy`](../examples/proxy/README.md).
 
 ## Shipped in `v0.3.1`
 
@@ -80,7 +114,7 @@ What is left of ADR-0049, with its targets as ADR-0053 restated them:
 | The checklist grader, validated for consistency on M1's combined run (noise 0.02 of recall, within 0.05) | ✅ | #249 |
 | The paper-trading setup: spec, preregistration frozen, held-out items sealed, `toprope-import mcp` with keys, `*` in the check language, `toprope-proxy` for Alpaca | ✅ | #261–#275 |
 | The grader frozen with M2's instruments; its validity against the expert's labels | ⬜ | |
-| **M2's domain.** The researcher is moving M2 from paper trading to a data-loading and versioning domain, declared in a separate repository that depends on a Toprope release. An ADR superseding ADR-0054 decides it; the preregistration and the held-out items are then set again for the new domain, the items by the researcher | ⬜ | |
+| **M2's domain.** ADR-0067 (accepted): M2 runs on the domain package the researcher builds at work, kept outside this repository; the data-loading domain becomes a second domain. ② is judged by people in the company (a labelled Q&A evaluation); seeds are change requests on the overlay and the package's data; the UI is Toprope's, generated from the declaration. Next: the roadmap and the M2 design rewritten, ADR-0068 for the UI's first slice (accepted; shipped in `v0.4.0`), then the researcher's preregistration | ✅ | #324 |
 
 ## M0b, M2 to M5
 
@@ -118,29 +152,40 @@ Not started. Plans: [`roadmap.md`](roadmap.md).
    - TLC does not model approvals yet (`left-out` signals); its verdict there is `checked in part`,
      which does not pass, naming each invariant those moves can change. Fan-out steps are modeled
      in `v0.3.1`. TLC also names a move it never took (`checked, but never took`, from its coverage
-     report), and a world broken as declared (`broken at the start`); neither passes;
+     report), and a world broken as declared (`broken at the start`); neither passes. A world it
+     cannot hold (a non-integer number in a fixture) is `not checked` and does not pass, where it
+     stopped with a traceback before;
    - TLC on a whole declaration does not finish: a field an effect increments has no bound, and
      the model is not cut to one invariant's cone of influence (done by hand, outside the
      repository, on 2026-12-02: each slice finished in seconds);
    - the small world grows with one person per role, so a state behind `count: 2` approvals is
-     reported unreachable from the examples (the recall's `closed`);
+     reported unreachable from the examples (the recall's `closed`), now an `untested` warning
+     that names its 6 cells;
    - identities from outside (a GitHub user to an actor).
+   - an object nobody can move (a state not final, where every person's action is refused) is now
+     a harness warning (`stuck`), judged on the small world only; TLC does not check it.
 4. ADR-0049's left items (above).
 5. Before outside contributions: the CLA's text, `cla` as a required check, and a one-line
    trademark policy (ADR-0065).
 6. When a domain is shared by several people or agents: its event log moves from git to a
    database (`--store postgres:DSN`), through a new ADR superseding decision 29A for that case
    (decided 2026-11-06).
-7. ADR-0042's follow-ups in later milestones: read visibility enforced (M0b), `confirmed_at` and
-   `review_by` warnings (M2), goals and expected outcomes (M4).
+7. ADR-0042's follow-ups in later milestones: read visibility stage 2 (ADR-0073: loading accepts
+   `read`, and the harness runs the leak check on a domain that declares it; when a domain needs
+   it, at the latest in M0b), `confirmed_at` and `review_by` warnings (M2), goals and
+   expected outcomes (M4).
 8. A probe's starting state written as conditions on objects and generated by searching the
    actions, instead of a hand-written setup per probe (an ADR; decided 2026-11-06).
+9. ADR-0074, systems without an API: stage 1 shipped in `v0.4.0`, tried only against a simulated
+   console. Stages 2–4 (runs that outlast the wait, an example executor, a person as the executor)
+   wait for a domain that has such a system.
 
 ## Left from reviews
 
 Each item names the PR it came from and the review date. The PR that resolves an item deletes
-it; each release's cleanup PR handles items older than one release. At `v0.3.0` every item below
-is still true (ADR-0066 touched none of them), so all are kept; `v0.3.1` touched none either.
+it; each release's cleanup PR handles items older than one release. At `v0.4.0` every item below
+is still true and kept: #385 and #386 changed the proxy but none of what its items name, no PR since
+`v0.3.1` changed the importers or the fixtures' schema, and each still waits on M0b or an ADR.
 
 - Examples (`world.fixtures`) carry no provenance in schema v1, so an example an agent adds from an answer is never confirmed by a person; the answer log keeps it. A schema change (provenance on fixtures, and the review listing them) needs an ADR (#220, 2026-11-10)
 - `toprope-proxy` (#240, review 2026-11-10): a binding's confirmation is a record in the binding file
@@ -153,6 +198,14 @@ is still true (ADR-0066 touched none of them), so all are kept; `v0.3.1` touched
   do better; the interview covers the gap until then.
 - `toprope-proxy` (#235, review 2026-11-10): the store lock has no timeout, so a hung upstream holds
   every proxy on the store.
+- `toprope-proxy` (#385, review 2026-12-23), all so before it:
+  - a call a reply sets off after `--resolve-unknown`, which opens no upstream, is recorded but not sent
+    until a `dispatch()`, which the proxy never runs;
+  - a process killed between claiming a command's key and storing its outcome (no server is called in
+    between) leaves the key "still running" for ever. If `EffectRequested` was written, its call was
+    never sent, and `--resolve` does not list it. A reaction stopped there is lost;
+  - after an upgrade, a call that an older proxy died in looks like one never sent, so the same key
+    sends it. The release note should say to check for them.
 - `toprope-proxy` (#230, review 2026-11-10): an upstream reached by URL (streamable HTTP) is not
   tested yet. Upstream tools are registered in one process-wide table, so `validate_domain` in a
   process that runs a proxy also knows them. The proxy serves over stdio only, with a static
@@ -164,6 +217,11 @@ is still true (ADR-0066 touched none of them), so all are kept; `v0.3.1` touched
 
 ## Open questions
 
+- ADR-0069 (accepted, #340): which way carries most differences in flow shape, a domain's
+  optional stages or a company's assembly? Decided later from the cases the PoC rerun classifies.
+- ADR-0070 (accepted): does the cost of knowing the current state (a question that takes a week
+  of meetings to answer) become a claim with its own verdict? Waits for about ten recorded cases,
+  kept outside this repository; the README leads with the restated problem only after that.
 - The README now calls brownfield the case Toprope designs for, but the first brownfield adapter
   is planned for M0b, after M1, and M2 does not require one. Make brownfield an actual priority
   (move the adapter earlier, or a brownfield M2)? That would need an ADR changing the roadmap

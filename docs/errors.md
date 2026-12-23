@@ -190,9 +190,11 @@ coordinate `error:<id>` (ADR-0063 §1); `toprope gaps` lists them.
 |---|---|
 | No object {…}. | check the id; `history` and the domain's tools take ids |
 | No object {…}. | check the id, or create the object |
+| No object {…}. | check the id; `history` and the domain's tools take ids |
 | Unknown or missing credentials. | give a token or git identity the identity file lists |
 | action {…}: param name(s) {…} are reserved tool arguments | rename those params in the declaration |
 | not a valid declaration: {…} | send a whole *.domain.yaml as text |
+| unknown source kind {…} | use one of {…} |
 | {…} has no states. | act on it with the actions `describe_domain` lists |
 
 ## `src/toprope/adapters/mcp/cli.py`
@@ -223,23 +225,37 @@ coordinate `error:<id>` (ADR-0063 §1); `toprope gaps` lists them.
 
 | Error | Fix |
 |---|---|
+| `as_of` {…} is not a time | give an ISO time, e.g. 2026-12-05T09:00:00+00:00 |
 | `main` is protected | commit to a work branch, such as `work`; approving merges it into main |
+| `recorded` is {…} | use one of {…} |
+| a change is {…} | give `kind` ({…}) and `ref`, its id |
 | a commit in this merge does not parse: {…} | fix the declaration in that commit, or merge a commit that parses |
+| a decision captured after the fact names no discussion it was left in | add `{kind: discussion, ref: <the thread's or the pull request's URL>}` to `evidence` (docs/decisions.md) |
+| a decision changed nothing | name what it changed: one of {…}, by id |
+| a decision is recorded by a person or an agent, not {…} | record it as the person who decided, or as an agent drafting it for them |
+| a decision needs its question, in the asker's words | give `question` as it was asked (docs/decisions.md) |
+| a decision needs the person who decided | give `decided_by`, a person's id |
+| a fact the decision used lacks {…} | give each fact its coordinate, its source and as of when it was read; the record links to the fact and does not copy it |
 | bad domain name {…} | use the domain's name as its declaration's `domain:` gives it, with no path separators |
 | cannot read the working copy: {…} | fix the declaration file so it parses, or restore it with `git checkout -- <file>`, then check out again |
 | cannot read {…}: {…} | fix or remove that `*.representation.yaml` next to the declaration |
+| discussion evidence {…} is not a link | give the thread's or the pull request's URL, e.g. https://github.com/o/r/pull/1 |
 | evidence needs a ref, a pointer and not prose | give a ref the kind can resolve: a source chunk, a check id, an event `<stream>@<version>` or a run URL |
+| evidence {…} is not a pointer of a known kind | use one of {…}, with a ref that resolves |
 | main with {…} does not parse: {…} | fix the working copy so it parses, commit, check and approve the new commit |
 | main with {…} does not validate: {…} | fix the errors listed in the working copy, commit, check and approve the new commit |
 | no check {…} recorded on {…} | run `check_commit` on this commit, then cite the check it records |
 | no commit {…} in {…} | use a commit id from the domain's commit log, `.toprope/commits/<domain>/log.jsonl` |
 | no commit {…} in {…} | use a commit id from the domain's commit log, `.toprope/commits/<domain>/log.jsonl` |
+| no decision {…} in {…} | use one of {…} |
 | no evidence kind {…} | use one of {…} |
 | nothing to merge: {…} has no commits | commit to the branch first, then merge |
+| only a person confirms a decision; {…} is {…} | ask a person to confirm it |
 | the working copy changed its domain while committing | keep the declaration's `domain:` unchanged while a commit is made, then commit again |
 | the working copy has changes not committed to {…} | commit the working copy with `commit_draft`, then merge |
 | {…} has changes no commit holds | commit them with `commit_draft`, or drop them with `git checkout -- <file>`, then check out again |
 | {…} is already in main at {…}, which supersedes it | approve the newer commit on the branch instead |
+| {…} is not a binding (no `binding:` key) | give the company's *.binding.yaml, or leave `binding` out |
 | {…} names no author, so its approver cannot be told apart: this domain's approver must not be the commit's author (ADR-0046) | change the draft and commit it with `commit_draft`, which records its author; then have someone else approve it |
 | {…} still holds {…} proposed element(s): {…} | confirm the proposed elements (`confirm_all_proposed`, a person only), commit, check and approve again |
 | {…} wrote {…}: this domain's approver must not be the commit's author (ADR-0046) | have an approver other than the author approve it |
@@ -256,7 +272,29 @@ coordinate `error:<id>` (ADR-0063 §1); `toprope gaps` lists them.
 | Error | Fix |
 |---|---|
 | No declared path from {…}.{…} to {…}.{…} {…}. | declare the missing transition or handoff, or aim for a state the map shows as reachable |
+| member {…}: {…} ends at {…}@{…}, but the composition was checked against {…} | check the member's policy and binding against {…}@{…}, then pin `domain: {…}@{…}` |
+| member {…}: {…} is a layer on {…}, not on {…} | point `declaration` at a layer on {…}, or pin `domain: {…}@{…}` |
 | no wiring leads there | wire a handoff toward that domain in the composition |
+
+## `src/toprope/coordinates.py`
+
+| Error | Fix |
+|---|---|
+| {…} is not a coordinate | write `Object.property` or a name as the domain declares it, or `<scheme>:<path>` for the organization's map (e.g. `map:team/growth`), with no spaces |
+
+## `src/toprope/decl/binding.py`
+
+| Error | Fix |
+|---|---|
+| a binding cannot declare {…}: a binding only names who and where (ADR-0071 §1) | put a rule that narrows in a policy, or a change to the shared rules in the domain |
+| binding {…} is for {…}, but {…} is {…}@{…} | point `from` at {…}'s file, or change `for` to {…}@{…} after checking the binding against that version |
+| binding {…} names `{…}` as observed, but {…} declares no such observed property | use `Object.property` of one it observes: {…} |
+| binding {…} names a role `{…}`, which {…} does not declare | use one of its roles: {…} |
+| binding {…} names an action `{…}`, which {…} does not declare | use one of its actions: {…} |
+| binding {…}: `from: {…}` is another binding | point `from` at the domain or the policy both bind; a company keeps one binding per layer |
+| binding {…}: `runs_on.{…}` lists no running part | list the parts that carry it, or leave the unit out |
+| binding {…}: `runs_on` names `{…}`, which is neither an action nor an object of {…} | bind an action ({…}) or an object ({…}); a whole domain is not bound down yet |
+| binding {…}: cannot read `from: {…}` ({…}) | point `from` at the domain or policy file it binds, relative to the binding |
 
 ## `src/toprope/decl/models.py`
 
@@ -267,6 +305,7 @@ coordinate `error:<id>` (ADR-0063 §1); `toprope gaps` lists them.
 | `builds_on: {…}` is not <domain>@<version> | write it as `ads@3`, or `{domain: ads, version: 3, from: <file>}` |
 | `distinct: false` is not supported: one person approves an action once (ADR-0066 §2) | remove `distinct`, or set it to true |
 | `enforced_by` is only valid on `scope: cross` invariants | remove `enforced_by`, or make the invariant `scope: cross` |
+| `fresh_for` takes one of `days`, `hours` or `minutes` | write e.g. `{hours: 1}` |
 | `from_each` names each role once | remove the repeated role |
 | `with` and `reply` belong to a `call` effect | add `call:`, or remove `with` and `reply` |
 | `within` is one of {days: N}, {hours: N} or {minutes: N}, more than 0 | give exactly one of them |
@@ -282,6 +321,37 @@ coordinate `error:<id>` (ADR-0063 §1); `toprope gaps` lists them.
 | an action has exactly one of `target` or `creates` | give the action `target` (it acts on an object) or `creates` (it makes one) |
 | an effect is exactly one of `set`, `create` or `call` | split the effect so each has one of `set`, `create` or `call` |
 | approvals are recorded on the object they are for, so a create action cannot have them (ADR-0066 §2) | create the object first, then give `approvals` to an action with a `target` |
+
+## `src/toprope/decl/policy.py`
+
+| Error | Fix |
+|---|---|
+| a policy cannot declare {…}: a policy only narrows the domain it builds on (ADR-0069) | add preconditions, invariants or rules here, or change the domain itself (its owner decides; record the need with `toprope-gaps`) |
+| policy {…} adds preconditions to `{…}`, which {…} does not declare | use one of {…}'s actions: {…} |
+| policy {…} is for {…}, but {…} is {…}@{…} | point `from` at {…}'s file, or change `for` to {…}@{…} after checking the policy against that version |
+| policy {…}: `from: {…}` is a binding, which only names who and where | point `from` at the domain or policy the binding is for; a binding is the top layer (ADR-0071 §1) |
+| policy {…}: `{…}` already has a precondition `{…}` | give the policy's precondition another id |
+| policy {…}: a rule `{…}` is already declared below it | give the policy's rule another id |
+| policy {…}: an invariant `{…}` is already declared below it | give the policy's invariant another id |
+| policy {…}: cannot read `from: {…}` ({…}) | point `from` at the file of the layer it builds on, relative to the policy |
+| policy {…}: its `from` chain loops or is longer than {…} | point each policy's `from` at the layer below it, ending at a domain |
+| {…} is now {…}@{…}, but these layers were checked against {…}@{…}: {…} | check each against {…}@{…} (run the harness on the top one), then change `for` in {…} to {…}@{…} (the layers above it keep theirs); a pinned composition moves its `domain` too |
+
+## `src/toprope/decl/settings.py`
+
+| Error | Fix |
+|---|---|
+| `{…}` reads `settings.{…}`, which the domain does not declare | declare it under `settings:`, or use one of: {…} |
+| policy {…} asks `{…}` for {…}..{…}, outside {…}..{…} set by {…} | a policy only narrows a setting: choose inside that range, or change the layer that set it |
+| policy {…} sets `{…}` to {…}, but {…} fixed it to {…} | leave `{…}` to {…}, or change it there |
+| policy {…} sets `{…}`, which the domain does not open | use one of its settings: {…}, or ask the domain's owner to open it (`toprope-gaps`) |
+| policy {…}: setting `{…}` is true or false, not {…} | write true or false |
+| policy {…}: setting `{…}` takes a number or `{min, max}`, not {…} | write a value in {…}..{…} |
+| setting `{…}` is boolean and has a range | drop `min` and `max` |
+| setting `{…}` needs `min` <= `max` | declare the range an operator may choose from, e.g. `{type: integer, min: 0, max: 50, default: 0}` |
+| setting `{…}`: default {…} is not true or false | write `default: false` |
+| setting `{…}`: default {…} is outside {…}..{…} | give a default inside the range |
+| {…}.{…}.{…}: `when`/`unless` names `{…}`, which is not a boolean setting | name a setting declared `{type: boolean}` |
 
 ## `src/toprope/deploy/__init__.py`
 
@@ -304,14 +374,19 @@ coordinate `error:<id>` (ADR-0063 §1); `toprope gaps` lists them.
 
 | Error | Fix |
 |---|---|
+| A record needs an idempotency key. | key it by what was seen or returned, so the same fact is recorded once |
 | An idempotency key is required. | give each command a key of its own, and the same key when you send it again |
 | Late reply: {…} was {…} when the kernel was called; {…} moved it to {…} since. The reply is recorded, not applied. | take the action that calls the kernel again from {…}, if it still applies |
 | No operation named {…}. | use one the declaration's `operations` lists |
+| Refused: an earlier action on {…} still has a call to send ({…}) | `toprope-proxy --resolve` sends it, or a person drops it with `--resolve-unknown {…} --happened no` |
+| Refused: an earlier call on {…} got no answer, so it may have happened ({…}) | find out first: `toprope-proxy --resolve` reads it back, or a person decides with `--resolve-unknown {…} --happened yes\|no` |
 | Unknown or missing credentials. | give a token or git identity the identity file lists |
 | Unknown or missing credentials. | give a token or git identity the identity file lists |
+| another caller's refusal is hidden: it may name values you may not read | ask someone who may read the object |
 | no handoff transport or kernel services configured | give the execution a transport or kernel services before dispatching |
 | step {…} of {…}: {…} | fix the step's `from` and `for_each`, or the params |
 | step {…} of {…}: {…} | fix the step's expressions, or the params |
+| {…} is not one the host may record: its actor rule does not name `system`. | add `system` to {…}'s `actor` in the declaration, or record another action |
 | {…} is started by {…}. | ask someone with one of those roles |
 | {…} needs the param {…}. | send the operation again with a value for {…} |
 
@@ -326,6 +401,7 @@ coordinate `error:<id>` (ADR-0063 §1); `toprope gaps` lists them.
 | Error | Fix |
 |---|---|
 | unknown gap kind {…} | use one of {…} |
+| unknown source kind {…} | use one of {…} |
 
 ## `src/toprope/gaps/cli.py`
 
@@ -342,6 +418,7 @@ coordinate `error:<id>` (ADR-0063 §1); `toprope gaps` lists them.
 
 | Error | Fix |
 |---|---|
+| a missing source names your own fact ({…}) and the question asked; it stays in this repository (ADR-0072 §3) | add the source to your workspace instead; nothing upstream lacks it |
 | no {…} gap {…} in the log | copy the kind and coordinate from `toprope-gaps` |
 | nothing in the declaration raises {…} | give the declaration the signal came from with --domain, or export the coordinate only |
 
@@ -351,6 +428,11 @@ coordinate `error:<id>` (ADR-0063 §1); `toprope gaps` lists them.
 |---|---|
 | mapping-error: {…} | fix the call's `with` mapping in the declaration |
 | no service {…} in this process | run it where `toprope-proxy` registers that upstream tool |
+| the declaration no longer has the reply {…} | bring {…} back, or let a person end the call with `--resolve-unknown {…} --happened yes\|no` |
+| {…} | once it can be read, the next look sends the call; or a person drops it with `toprope-proxy --resolve-unknown {…} --happened no` |
+| {…} moved on while the call waited; nothing was sent | take the action again, if it still applies |
+| {…} on {…} is not settled | settle it with `toprope-proxy --resolve`, which then sends this one |
+| {…} was already sent | wait for its outcome |
 
 ## `src/toprope/harness/attach.py`
 
@@ -378,11 +460,20 @@ coordinate `error:<id>` (ADR-0063 §1); `toprope gaps` lists them.
 |---|---|
 | Refused by a mutant. | nothing to fix here: the harness must report this seeded break |
 
+## `src/toprope/harness/run.py`
+
+| Error | Fix |
+|---|---|
+| {…} can reach {…} through declared moves, but no example leads there, so its {…} cell(s) were not tested | add an example in {…} to world.fixtures, or one from which a role can take it there |
+
 ## `src/toprope/harness/surfaces.py`
 
 | Error | Fix |
 |---|---|
 | the MCP session did not start | run the MCP adapter alone (`toprope-mcp`) to see why it does not start |
+| the shell answered {…} without an outcome | open the same form in `toprope-shell` to see what it shows |
+| the shell did not sign in {…}: {…} | run `toprope-shell` with this declaration and sign in to see why |
+| the shell's page says {…}, the gate returned {…} | make `Shell.outcome` word the gate's outcome |
 
 ## `src/toprope/identity/__init__.py`
 
@@ -557,7 +648,6 @@ coordinate `error:<id>` (ADR-0063 §1); `toprope gaps` lists them.
 | --keep {…} | keep `gate` (the gate's stage) or `server` (the server's) |
 | --tick-every must be a number of seconds above 0, not {…} | give how often to tick, e.g. `--tick-every 300` |
 | Refused by the declaration ({…}): {…} | if the declaration is wrong, a person changes it |
-| Refused: an earlier call on {…} got no answer, so it may have happened ({…}) | find out first: `toprope-proxy --resolve` reads it back, or a person decides with `--resolve-unknown {…} --happened yes\|no` |
 | Refused: {…} drifted, its stage is {…} here and {…} on the server | a person decides with `toprope-proxy --resolve-drift {…} --keep gate\|server` |
 | Unknown or missing credentials | connect with a token the proxy's identity knows |
 | cannot read the binding {…}: {…} | give the binding's YAML file |
@@ -569,26 +659,35 @@ coordinate `error:<id>` (ADR-0063 §1); `toprope gaps` lists them.
 | the binding {…}: `confirmed` is not a confirmation record | remove it, and let a person confirm with `toprope-proxy --confirm-binding` |
 | the binding {…}: `sync` maps an object type to `{list: <read tool>, id: <field>}` | give each object type the read tool that lists them and the field that holds the id |
 | the binding {…}: `upstream.pass_env` is a list of variable names, for a `command` | list the names whose values the server reads from the proxy's environment, e.g. `pass_env: [API_KEY]`; never write the values in the binding |
+| the binding {…}: `upstream.screen` is true or false | write `screen: true` for a server that works a system's screen, or leave it out |
 | the binding {…}: `upstream` has exactly one of `command` or `url` | give `command: [program, args…]` for stdio, or `url:` for streamable HTTP |
 | the binding {…}: tool {…} has unknown key(s) {…} | use only the keys {…} |
 | the binding {…}: tool {…} is either `read: true` or an `action` | bind it to a declared action, or mark it read-only |
 | the binding {…}: tool {…} names exactly one of `target` or `new_id`, or `target_value` for a tool with no object argument | name the argument that identifies the object, or with `target_value:` the one object a tool without such an argument acts on |
-| the binding {…}: tool {…}'s `read_back` is `{tool: <read tool>, done: <check>}` | name the read tool that shows whether the call happened, and the check over `answer` and `params` that says it did |
+| the binding {…}: tool {…}'s `read_back` is `{tool: <read tool>, done: <check>}` | name the read tool that shows whether the call happened, and the check over `answer` and `params` that says it did; for a screen, also `unchanged` and `settle_after` |
+| the binding {…}: tool {…}'s `settle_after` is not a time | write how long the system may take to show a change, e.g. `30s`, `2m` or `1h` |
+| the binding {…}: tool {…}'s `unchanged` is a list of fields | list the read tool's fields the call must leave as they were, e.g. `[title]` |
+| the executor submitted nothing: {…} | deal with what it names, then send the call again with a new key |
 | the upstream MCP server did not start: {…} | check the binding's `upstream` command or URL, and that the server runs on its own |
 | toprope-proxy cannot share its gate over the store {…} (gap `proxy-shared-store-lock`) | use `--store sqlite:FILE` (or `jsonl:DIR`) with a real path; a memory store forgets what was done, and several proxies on one database need a shared lock M0b brings |
 | toprope-proxy needs POSIX file locks, which this system lacks | run the proxy on Linux or macOS |
+| {…} answered with text, not an object: {…} | run `--resolve` again once it answers, or let a person decide |
 | {…} could not list {…}: {…} | check the list tool on the server, then sync again; nothing was recorded |
 | {…} did not answer with a list of {…} | make it return a list of objects, or `{items: [...]}` |
-| {…} failed upstream: {…} | to try again, call with a new `idempotency_key` |
 | {…} from {…} cannot be checked: {…} | make {…} return {…} with their declared types; nothing was sent |
 | {…} is an agent; only a person confirms a binding (ADR-0041) | ask the person the agent acts for to run it |
+| {…} is not confirmed yet: the run ended, and reading {…} back did not confirm the change ({…}) | do not send it again: calls on {…} are held while it is read back, at the next call on {…}, by `toprope-proxy --resolve` or its tick; if that never settles it, a person decides with `--resolve-unknown {…} --happened yes\|no` |
+| {…} is not sent yet: it waits for {…}, which is not settled | do not ask again with a new key: `toprope-proxy --resolve` settles that one and then sends this |
+| {…} is not sent yet: {…} could not be read just before it ({…}) | send the same call again, with the same key: it is sent once the read works. Or a person drops it with `toprope-proxy --resolve-unknown {…} --happened no` |
 | {…} needs `{…}`, the object it acts on | call it again with `{…}` |
 | {…} was allowed but not sent | ask again; nothing was sent upstream |
-| {…}: could not read {…} with {…} ({…}: {…}) | ask again when the server answers; nothing was sent |
+| {…} was asked for {…} and answered about {…} | make {…} open the page of the object it is asked for, and return its id as `{…}` (or name the field in `sync: {{…}: {id: ...}}`) |
+| {…} works a system's screen, and nothing says its terms allow that | check the system's terms, then confirm with `--terms "<link or note>"` |
+| {…} {…}: {…} | to try again, call with a new `idempotency_key` |
 | {…}: the confirmation could not be written so that it reads back | write `upstream:`, `tools:` and `sync:` as top-level keys, then confirm again |
 | {…}: the same call is still running | ask again in a moment |
+| {…}: the server answered, but {…} was refused, so the gate has not recorded it ({…}) | do not send it again: `toprope-proxy --resolve` reads it back, or a person decides with `--resolve-unknown {…} --happened yes\|no`; calls on {…} are held until then |
 | {…}: the server did not answer ({…}); it may or may not have acted. Recorded as unknown ({…}) | `toprope-proxy --resolve` reads it back, or a person decides with `--resolve-unknown {…} --happened yes\|no`; calls on {…} are held until then |
-| {…}: {…} could not read {…}: {…} | check that {…} exists on the server; nothing was sent |
 | {…}: {…} was recorded, but calls nothing upstream | check the declaration's effect for this action |
 
 ## `src/toprope/proxy/cli.py`
@@ -646,12 +745,28 @@ coordinate `error:<id>` (ADR-0063 §1); `toprope gaps` lists them.
 | Undecided. | the declaration has not decided `{…}` when the {…} is {…}: decide that cell of {…}'s transition matrix in the declaration (a person confirms it) |
 | {…} | {…} applies when the {…} is {…} for {…}: ask a person with that role to take it |
 | {…} | {…} applies when the {…} is {…}; move the {…} there first, or take an action that `allowed` (CLI) or `allowed_actions` (MCP) lists for it |
-| {…} | ask a person to take it{…} |
-| {…} | the action is allowed when `{…}` holds; change the object or the params first |
-| {…} | ask a person with {…} to take it{…} |
-| {…} | the action is allowed when {…} holds; change the object or the params first |
-| {…} | the result must keep {…} true; change the params or the object first |
 | {…} may not {…}. | ask a person with {…} to take it{…} |
+| {…}.{…} {…}, and a rule reads it | record it again with `{…}`, then retry |
+
+## `src/toprope/shell/cli.py`
+
+| Error | Fix |
+|---|---|
+| --host {…} serves the shell to other machines, with --identity {…} | on a shared host use --identity jwt behind the company's sign-in proxy; on your own machine leave --host at 127.0.0.1 |
+
+## `src/toprope/shell/representation.py`
+
+| Error | Fix |
+|---|---|
+| forms.{…}.fields names {…}, which is not a param of {…} | use one of {…} |
+| forms.{…}: no action {…} | use one of {…} |
+| is a host overlay; the shell's first slice reads a base representation only (ADR-0068 §3) | pass the base representation the overlay extends |
+| is not a mapping | write a representation file: `representation`, `version`, `targets`, `views`, `forms` |
+| targets the domain {…}, not {…} | set `targets.domain: {…}`, or pass the representation written for {…} |
+| views.{…}.detail.actions names {…}, which does not act on a {…} | use one of {…} |
+| views.{…}: no object type {…} | use one of {…} |
+| {…} names {…}, which {…} does not have | use one of {…} |
+| {…}: {…} | fix it to match schema/representation.v1.schema.json |
 
 ## `src/toprope/sources/__init__.py`
 

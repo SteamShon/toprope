@@ -103,6 +103,10 @@ class JSONLEventStore(EventStore):
             self._append("idempotency.jsonl", [{"key": json.dumps(list(key), default=str), "state": "pending"}])
             return None
 
+    def claimed(self, key) -> bool:
+        with self._lock():
+            return self._state(key) is not None
+
     def remember(self, key, outcome: Outcome) -> None:
         with self._lock():
             self._append("idempotency.jsonl", [{"key": json.dumps(list(key), default=str),

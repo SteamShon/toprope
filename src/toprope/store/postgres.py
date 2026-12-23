@@ -121,6 +121,11 @@ class PostgresEventStore(EventStore):
                 return self.claim(key)
             return "pending" if got[0] is None else outcome_from_json(got[0])
 
+    def claimed(self, key: tuple[Any, ...]) -> bool:
+        with self._lock:
+            return self._conn.execute(self._q("SELECT 1 FROM {s}.idempotency WHERE key=%s"),
+                                      (key_to_text(key),)).fetchone() is not None
+
     def remember(self, key: tuple[Any, ...], outcome: Outcome) -> None:
         with self._lock:
             self._conn.execute(self._q("UPDATE {s}.idempotency SET outcome=%s WHERE key=%s"),

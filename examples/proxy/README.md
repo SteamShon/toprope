@@ -149,12 +149,14 @@ Either way the decision is recorded with who made it. An agent cannot resolve dr
 records drift in the same way when it reads an order before a call. `--sync` runs once; a
 scheduler runs it as often as the domain needs. See `tests/test_proxy_sync.py`.
 
-## A call that got no answer (ADR-0062 §3)
+## A call that got no answer (ADR-0062 §3, ADR-0074 §2)
 
-When the payments server does not answer a refund (a timeout, a dropped connection), the refund
-may or may not have happened. The proxy records the call as **unknown**, never sends it again by
-itself, and refuses further gated calls on that order: a second refund could pay twice. A tool
-can say how to find out:
+When the payments server does not answer a refund (a timeout, a dropped connection), or the proxy
+stops during the call, the refund may or may not have happened. The proxy records each call as sent
+before it sends it, so the call is then **unknown**. It never sends it again by itself, and
+refuses further calls on that order, a timer's included: a second refund could pay twice. While
+the order is held its stage is not compared with the server's, so the call is not taken for
+drift. A tool can say how to find out:
 
 ```yaml
 tools:
@@ -170,12 +172,108 @@ uv run toprope-proxy --resolve --domain shop.domain.yaml --binding binding.yaml 
 
 `--resolve` reads back each unknown call:
 - **It happened:** its reply takes the read-back answer, and the order moves.
-- **It did not:** the call is failed, and the same refund can be sent again with a new key.
-- **The read fails too:** it stays unknown, and the command exits 1.
+- **It did not:** the call is failed, its reply runs with `ok: false`, and the same refund can be
+  sent again with a new key.
+- **The read cannot tell:** it fails, or a value `done` compares is missing or of another type. The
+  call stays unknown, and the command exits 1.
+- **It happened, but the reply is refused** (it needs a field the read does not return, or a rule
+  denies it): it stays unknown. The server changed and the gate has not recorded it. The next
+  `--resolve` tries the reply again. What the server already answered is kept, so a later read
+  never turns it into "did not happen".
 
 A tool without `read_back` waits for a person:
 `--resolve-unknown <effect> --happened yes|no`, with `--identity`. `toprope-run` lists the
-call's status as `unknown`. See `tests/test_proxy_unknown.py`.
+call's status as `unknown`. A person's decision ends the hold, even if the reply is refused. When the
+server itself answered that the call worked, only `yes` is accepted.
+
+An action's second call waits until its first is settled. It holds the object too. The next
+`--resolve` sends it, or a person drops it with `--happened no`. `--resolve-unknown` opens no upstream,
+so run `--resolve` after it. The object is read and checked for drift when the action is decided, and
+not again before a call that waited.
+
+A reaction that meets a held object is noted (`ReactionHeld`) and taken again by the next `--resolve`
+or the proxy's tick after the hold ends, if its `when` still holds. If not, it is dropped
+(`ReactionDropped`).
+
+If a reply does not take `ok`, it cannot tell a call that failed from one that worked, so it runs only
+for one that worked.
+
+See `tests/test_proxy_unknown.py` and `tests/test_proxy_calls.py`.
+
+## A system with no API: its screen (ADR-0074)
+
+Some systems offer only a console. An MCP server that works that console (an executor) can be bound
+like any other, with `screen: true`. Toprope ships no executor yet: this is what one is held to.
+
+```yaml
+upstream: {command: [python, console_executor.py], screen: true}
+tools:
+  set_price:
+    action: change_price
+    target: product
+    load: get_product                 # required: what the page shows before the call
+    result: {price: number}           # what the reply may take, from the read-back
+    read_back:                        # required: what it shows after
+      tool: get_product
+      done: answer.price == params.price
+      unchanged: [title]              # fields the call must leave alone
+      settle_after: 2m                # how long the console may take to show a change
+  get_product: {read: true}
+```
+
+**The executor's answer is not the result.** A success may have changed nothing, and an error may come
+after the submit. So the proxy reads the object before the call, keeps the fields `done` and
+`unchanged` look at, and reads it again right after:
+- **`done` holds and every `unchanged` field is as before:** it happened. The reply takes what was read.
+- **Everything is as before, the run ended, and `settle_after` has passed:** it did not happen. Without
+  `settle_after`, a person decides that.
+- **Anything else** (someone else's change, a run that gave no answer): the agent is told the call is not
+  confirmed, and calls on the object are held. It is read again at the next call on that object, at
+  each `--tick-every`, and by `--resolve`. If that never settles it, a person decides.
+
+An executor that stopped before submitting (a sign-in page, a form that does not match) answers with
+the structured content `{"submitted": false, "reason": "…"}`. Only that settles a call at once.
+
+**Not sent at all:**
+- The page already shows what `done` asks. A read-back could prove nothing.
+- `done` cannot be read before the call, because a value it compares is missing. Say what that means:
+  `exists(answer.refund_id) and …`.
+- An `unchanged` field is not on the page.
+
+If the object cannot be read just before a call (an action's second one, say), the call waits, and the
+next look sends it. `--resolve` lists it under `waiting`. If the object moves to another stage first,
+the call is not sent. A read tool should return the object's id, as `id` or as the field `sync` names:
+an answer about another object is never used.
+
+`done` may also compare with `before`, for a change that adds a record:
+`answer.last_adjustment != before.last_adjustment and answer.last_adjustment_qty == params.add`. Where
+an object may have no such record yet, begin with `exists(answer.last_adjustment) and
+(not exists(before.last_adjustment) or …)`.
+
+**The proxy does not start** when the gate could record what nobody read back. That is so when any
+action that calls a screen's tool, a timer's included:
+- sets a fact itself, or sends a handoff;
+- moves the object to a stage its reply does not move on;
+- creates an object;
+- has a reply that records something without a precondition that needs `params.ok == true`: it also
+  runs, with `ok: false`, for a call that did not happen.
+
+A reply may set facts and then make the next call itself, since its own call is confirmed.
+
+Prefer to keep the stage while the call is open. With a stage in between, a call that did not happen
+leaves the object there, which then shows as drift for a person to resolve. A reaction or timer on such
+a stage acts before the change is confirmed.
+
+**A person records that the system allows it.** `--confirm-binding` asks where you checked the system's
+terms (or give `--terms "<link or note>"`) and keeps it in `confirmed.terms`. Without it, a screen's
+binding does not start. Toprope does not judge the terms.
+
+**What Toprope cannot stop.** An agent that can reach the console itself goes around the gate. Do not
+give an agent that works behind the gate computer use on a machine where the console or
+`toprope-run` is signed in. A run that outlasts the proxy's wait (two minutes) stays
+held until the page shows its change or a person decides.
+
+See `tests/test_proxy_screen.py`.
 
 ## Measuring on a schedule (ADR-0062 §4)
 
@@ -220,7 +318,9 @@ TOPROPE_TOKEN=t-sam uv run toprope-proxy --domain shop.domain.yaml --binding bin
   gated call does, and is written to the audit log.
 - A timer fires once per entry into its state (ADR-0059). A measurement taken again needs a
   stage to leave and re-enter, for example `measured` → `due` on a later timer.
-- A measuring call with no answer is recorded as unknown, as any call is (§3 above).
+- With `load:`, the object is read before a timer's call too, and drift stops it. A call that is
+  held does not use up the timer: it fires at the next tick after the hold ends.
+- A measuring call with no answer is recorded as unknown, as any call is (above).
 
 **2. A scheduler outside Toprope** (cron, a workflow engine). It reads the server itself, then
 calls a gated tool, or `toprope-run`, with its own identity. A declared action records the

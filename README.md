@@ -182,8 +182,8 @@ Toprope's own repository holds the framework; your declarations, bindings and to
 (ADR-0063's layers). Pin a release tag:
 
 ```bash
-uv add "toprope @ git+https://github.com/steamshon/toprope@v0.3.1"            # or pip install "toprope @ git+…"
-uv add "toprope[ontology] @ git+https://github.com/steamshon/toprope@v0.3.1"  # with SHACL import (rdflib)
+uv add "toprope @ git+https://github.com/steamshon/toprope@v0.4.0"            # or pip install "toprope @ git+…"
+uv add "toprope[ontology] @ git+https://github.com/steamshon/toprope@v0.4.0"  # with SHACL import (rdflib)
 ```
 
 Then `toprope-verify`, `toprope-harness`, `toprope-import`, `toprope-server` and the other
@@ -261,6 +261,7 @@ between people get faster ([`docs/charter.md`](docs/charter.md#3-the-claim-chain
 | ③ works as built | H-Factory | M2 (dogfood use) | untested |
 | ④ shared language | H-Shared | M3 | untested |
 | ⑤ evolves | H-Evolve | M4 | untested |
+| ⑤ evolves | H-Layer (ADR-0069) | a domain shared by operators who are not its builder; the paid-media PoC rerun is a pilot only | untested |
 | ⑥ org productivity | H-Handoff (partial) | M1 (self handoff, partial), M5 | untested |
 
 Status values: `untested` · `supported` · `weakened` · `refuted`. The `Status` column
@@ -291,7 +292,7 @@ changes only in a PR that reports a preregistered experiment verdict.
 | the problem, at length | [`docs/problem.md`](docs/problem.md) |
 | the design and its claims | [`docs/charter.md`](docs/charter.md), [`docs/architecture.md`](docs/architecture.md) |
 | declare your own workflow | [`docs/interview.md`](docs/interview.md): `toprope-interview` |
-| use it | [`docs/workflow.md`](docs/workflow.md), [`docs/kernel-commands.md`](docs/kernel-commands.md), [`docs/server.md`](docs/server.md) |
+| use it | [`docs/workflow.md`](docs/workflow.md), [`docs/kernel-commands.md`](docs/kernel-commands.md), [`docs/server.md`](docs/server.md), [`docs/shell.md`](docs/shell.md) |
 | write a declaration | [`docs/domain-schema.md`](docs/domain-schema.md), [`docs/semantics.md`](docs/semantics.md) |
 | follow the project | [`docs/STATUS.md`](docs/STATUS.md), [`docs/roadmap.md`](docs/roadmap.md), [`docs/adr/`](docs/adr/) |
 | contribute | [`AGENTS.md`](AGENTS.md): branch from `develop`, PR into `develop`, name the link your change serves |

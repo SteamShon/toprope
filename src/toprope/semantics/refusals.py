@@ -13,10 +13,18 @@ functions, so the reasons stay one text.
 from __future__ import annotations
 
 from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Any
 
-from ..decl.models import ActorRule, ByRole, Deny, Domain, Target
+from ..decl.models import RESERVED_ACTORS, ActorRule, ByRole, Deny, Domain, Target
 from ..errors import fixed
+from ..expr import parse, paths_read
+
+@dataclass(frozen=True)
+class Hidden:
+    """A value the caller may not read (ADR-0073 §3), and the roles the declaration lets read it."""
+    roles: tuple[str, ...] | None = None
+
 
 ALLOWED = "take an action that `allowed` (CLI) or `allowed_actions` (MCP) lists for it"
 
@@ -111,34 +119,128 @@ def matrix_denied(d: Domain, obj: str, state: Any, action: str, reason: str,
                  verbatim=True)
 
 
-def rule_unmet(reason: str, requires: Any, kind: str = "person", route: str | None = None) -> str:
+def _layer(reason: str, fix: str, layer: tuple[str, str] | None) -> tuple[str, str]:
+    """A rule a policy added names its layer, and whom to ask to change it (ADR-0069)."""
+    if layer is None:
+        return reason, fix
+    policy, rid = layer
+    return f"{reason} [policy:{policy}/{rid}]", f"{fix}; the rule is policy {policy}'s, so its owner can change it"
+
+
+def rule_unmet(reason: str, requires: Any, kind: str = "person", route: str | None = None,
+               layer: tuple[str, str] | None = None, d: Domain | None = None) -> str:
     """An outcome rule (ADR-0048) the actor does not meet, in the domain's words."""
     if requires == "human":
-        return fixed(reason, f"ask a person to take it{_via(route, kind)}", verbatim=True)
-    if getattr(requires, "check", None) is not None:          # a `check` rule (ADR-0048 §1)
-        return fixed(reason, f"the action is allowed when `{requires.check}` holds; change the object or "
-                             "the params first", verbatim=True)
-    roles = list(getattr(requires, "roles", ()) or ())
-    return fixed(reason, f"ask a person with {_roles(roles)} to take it{_via(route, kind)}", verbatim=True)
+        fix = f"ask a person to take it{_via(route, kind)}"
+    elif getattr(requires, "check", None) is not None:          # a `check` rule (ADR-0048 §1)
+        fix = (f"the action is allowed when `{_declared(d, requires.check)}` holds{_here(d, requires.check)}; "
+               f"{_what_to_change(requires.check)}")
+    else:
+        fix = f"ask a person with {_roles(list(getattr(requires, 'roles', ()) or ()))} to take it{_via(route, kind)}"
+    return fixed(*_layer(reason, fix, layer), verbatim=True)
 
 
 def _check(d: Domain | None, check: str) -> str:
-    """The check, quoted, so the caller sees what must hold.
-    TODO(M0b, read visibility): once a property can be hidden from a caller (`read`), a check that
-    reads one must not be quoted to them. Until then no property can be hidden (`read` is refused at
-    load), and this guard hides every check of a domain that declares `read` at all."""
-    if d is not None and any(p.read is not None for o in d.objects.values() for p in o.properties.values()):
-        return "its declared check"
-    return f"`{check}`"
+    """The check, quoted, so the caller sees what must hold. It is quoted even when it reads a value
+    the caller may not read: the rule is the domain's, only the value is hidden (ADR-0073 §3)."""
+    return f"`{_declared(d, check)}`"
 
 
-def precondition(reason: str, check: str, d: Domain | None = None) -> str:
-    """A precondition that does not hold, in the domain's words."""
-    return fixed(reason, f"the action is allowed when {_check(d, check)} holds; change the object or the params "
-                         "first", verbatim=True)
+def _declared(d: Domain | None, check: str) -> str:
+    """The check as the declaration wrote it, before settings were put in (ADR-0069 §2)."""
+    return (getattr(d, "_declared", None) or {}).get(check, check) if d is not None else check
 
 
-def invariant(reason: str, check: str, d: Domain | None = None) -> str:
+def _here(d: Domain | None, check: str) -> str:
+    """The value of each setting the check reads, for this operator."""
+    from ..decl.settings import REF
+    written = _declared(d, check)
+    if written == check or d is None:
+        return ""
+    names = list(dict.fromkeys(REF.findall(written)))
+    vals = ", ".join(f"settings.{n} is {_value(d.settings[n].value)}" for n in names if n in d.settings)
+    return f" (here {vals})" if vals else ""
+
+
+def _value(v: Any) -> str:
+    return ("true" if v else "false") if isinstance(v, bool) else str(v)
+
+
+def _now(d: Domain | None, values: Sequence[tuple[str, Any]]) -> str:
+    """What the target holds now, for each target path the failed check read, so the caller can
+    fix its params without guessing (item 3 round 2). A value the caller may not read is named as
+    hidden, with who may read it (ADR-0073 §3)."""
+    if not values:
+        return ""
+    return "; now " + ", ".join(_shown(p, v) for p, v in values)
+
+
+def _shown(path: str, v: Any) -> str:
+    if not isinstance(v, Hidden):
+        return f"{path} is {_value(v)}"
+    return f"{path} is hidden from you" + (f" (readable by: {', '.join(v.roles)})" if v.roles else "")
+
+
+def _what_to_change(check: str) -> str:
+    """What the caller can change so the check holds. A check about who acts (`actor.*`) is not met by
+    other params, or by the caller changing the object: it needs someone else (item 3 round 4)."""
+    roots = {p.root for p in paths_read(parse(check))}  # the loader parsed it already
+    if "actor" not in roots:
+        return "change the object or the params first"
+    ask = "ask someone for whom it holds to take it"
+    return f"change the params first, or {ask}" if "params" in roots else ask
+
+
+def _to(cell: Any) -> str | None:
+    """Where a plain matrix cell moves the object; None for a deny, `n/a`, `undecided` or a by-role cell."""
+    if isinstance(cell, Target):
+        return cell.to
+    return cell if isinstance(cell, str) and cell not in ("n/a", "undecided") else None
+
+
+def _instead(d: Domain | None, action: str, at: tuple[str, Any] | None) -> str:
+    """Other actions that move the object, from where it is, to where this action would, taken by
+    other actors: the way on when the params are not what is wrong, e.g. a person's approval for a
+    step a rule may not take (item 3 round 3). An action that keeps the object where it is names none."""
+    if d is None or at is None or at[0] not in d.transitions or action not in d.actions:
+        return ""
+    obj, state = at
+    row = d.transitions[obj].matrix.get(state, {})
+    to = _to(row.get(action))
+    if to is None or to == state:
+        return ""
+    mine = list(d.actions[action].actor)
+    alts = [(n, d.actions[n].actor) for n, c in row.items()
+            if n != action and n in d.actions and _to(c) == to and list(d.actions[n].actor) != mine
+            and any((r.role if isinstance(r, ActorRule) else r) not in RESERVED_ACTORS for r in d.actions[n].actor)]
+    return "".join(f", or have someone with {_roles(actor)} take `{n}`, which also moves the {obj} to {to}"
+                   for n, actor in alts)
+
+
+def precondition(reason: str, check: str, d: Domain | None = None, layer: tuple[str, str] | None = None,
+                 now: Sequence[tuple[str, Any]] = (), action: str = "", at: tuple[str, Any] | None = None) -> str:
+    """A precondition that does not hold, in the domain's words. `at` is the target's object type
+    and state, for naming another way to the same state."""
+    return fixed(*_layer(reason, f"the action is allowed when {_check(d, check)} holds{_here(d, check)}"
+                                 f"{_now(d, now)}; {_what_to_change(check)}{_instead(d, action, at)}",
+                         layer), verbatim=True)
+
+
+def invariant(reason: str, check: str, d: Domain | None = None, layer: tuple[str, str] | None = None) -> str:
     """An invariant the result would break, in the domain's words."""
-    return fixed(reason, f"the result must keep {_check(d, check)} true; change the params or the object first",
-                 verbatim=True)
+    return fixed(*_layer(reason, f"the result must keep {_check(d, check)} true{_here(d, check)}; change the "
+                                 "params or the object first", layer), verbatim=True)
+
+
+def stale(obj: str, prop: str, by: str, age: float | None) -> str:
+    """A rule reads an observed value that is too old to trust, or was never recorded (ADR-0069 §3)."""
+    when = "has never been recorded" if age is None else f"was recorded {_age(age)} ago, longer than it holds"
+    return fixed(f"{obj}.{prop} {when}, and a rule reads it", f"record it again with `{by}`, then retry")
+
+
+def _age(seconds: float) -> str:
+    if seconds >= 86400:
+        return f"{seconds / 86400:.1f} days"
+    if seconds >= 3600:
+        return f"{seconds / 3600:.1f} hours"
+    return f"{seconds / 60:.0f} minutes"

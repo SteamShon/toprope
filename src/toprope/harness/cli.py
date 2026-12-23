@@ -50,7 +50,7 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--composition", help="a *.composition.yaml: check members and wiring (ADR-0026), "
                                           "then run the harness on every member")
     ap.add_argument("--levels", default=None,
-                    help="comma-separated: model, execution, mcp, impl (default model,execution,mcp; "
+                    help="comma-separated: model, execution, mcp, shell, impl (default model,execution,mcp; "
                          "model,impl with --surface)")
     ap.add_argument("--surface", metavar="MODULE:FACTORY",
                     help="attach an implementation you have as the level `impl` (ADR-0060 §5)")
@@ -111,8 +111,13 @@ def main(argv: list[str] | None = None) -> None:
                 print(f"error {i.code} at {i.where}: {i.message}", file=sys.stderr)
             raise SystemExit(1)
     if args.tla:
-        from ..tla import export, write
-        e = export(d)
+        from ..tla import Unsupported, export, write
+        try:
+            e = export(d)
+        except Unsupported as x:
+            print(fixed(f"error --tla: the model cannot hold {x}",
+                        "give the world's objects values TLC can hold (whole numbers for numbers)"), file=sys.stderr)
+            raise SystemExit(1) from None
         write(e, args.tla)
         print(f"wrote {args.tla}/{e.name}.tla: {len(e.steps)} step(s); left out: "
               + (", ".join(f"{k} ({v})" for k, v in sorted(e.left_out.items())) or "nothing"))

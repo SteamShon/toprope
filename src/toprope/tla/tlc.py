@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from ..decl import Domain
+from ..errors import fixed
 from . import BOUND, export, write
 
 OK, VIOLATION = 0, 12          # TLC's exit statuses: no error; a safety (invariant) violation
@@ -86,7 +87,19 @@ def never_taken(e: Any, tlc_output: str) -> list[str]:
 def model_check(d: Domain, jar: Path, out: Path, stem: str) -> dict[str, Any]:
     """Export `d`, run TLC on it with one worker in `out/stem`, and replay a violation on the
     interpreter. `verdict` is TLC's; `judged` adds the replay's (see PASSING)."""
-    e = export(d)
+    from . import Unsupported
+    try:
+        e = export(d)
+    except Unsupported as x:           # a value of the world the model cannot hold: not checked
+        if x.gap is not None:
+            from ..gaps import record as gap_signal
+            gap_signal("gap-error", f"tla:{x.gap}", str(x))
+        verdict = fixed(f"not checked: the model cannot hold {x}",
+                        "give the world's objects values TLC can hold (whole numbers for numbers), "
+                        "or run the harness without --tlc")
+        return {"module": None, "dir": stem, "replay": None, "verdict": verdict, "judged": verdict,
+                "distinct_states": None, "broken": [], "steps": 0, "left_out": {}, "partial": {},
+                "never_taken": [], "trace": None, "gap": x.gap}
     dirp = Path(out) / stem
     write(e, dirp)
     trace = dirp / f"{e.name}.trace.json"

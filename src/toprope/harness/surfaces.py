@@ -1,16 +1,19 @@
-"""Levels the harness runs at (ADR-0010 §4): the model interpreter, Execution and an MCP client
-against the generated server. Each gives the same synchronous interface, so one test runs
+"""Levels the harness runs at (ADR-0010 §4): the model interpreter, Execution, an MCP client
+against the generated server, and a person's form posts to `toprope-shell` (ADR-0068 §4). Each gives the same synchronous interface, so one test runs
 unchanged on every level, and parity is a plain comparison of what they return."""
 
 from __future__ import annotations
 
 import asyncio
+import html
 import json
+import re
 import threading
 from abc import ABC, abstractmethod
 from collections.abc import Callable
 from datetime import datetime
 from typing import Any
+from urllib.parse import quote, unquote
 
 from ..decl.models import Domain
 from ..exec import Execution
@@ -227,6 +230,100 @@ class MCPSurface(ExecutionSurface):
             self._thread.join(5)
 
 
+class ShellSurface(ExecutionSurface):
+    """A person's form posts to `toprope-shell` (ADR-0068 §4), each person signed in with their
+    own session. What is compared is what the outcome page shows: its words (done, pending, refused
+    with the code and reason) must say what the gate returned, which the page also carries. The
+    actions a person may take are read from the detail page. Setup and state reads go to the
+    Execution behind the shell; agents and the system are not shell callers (they use MCP, or
+    run inside), so their commands go to Execution as well."""
+    name = "shell"
+
+    def __init__(self, d: Domain, clock: Callable[[], datetime], store: EventStore | None = None):
+        super().__init__(d, clock, store)
+        from starlette.testclient import TestClient
+
+        from ..shell import build_app
+        self._app = build_app(self.ex)
+        self._new = lambda: TestClient(self._app, base_url="http://127.0.0.1:8766")
+        self._people: dict[str, tuple[Any, str]] = {}          # token -> (client, form token)
+
+    def _person(self, actor: Actor) -> tuple[Any, str]:
+        tok = self.ids.add(actor)
+        if tok not in self._people:
+            c = self._new()
+            r = c.post("/login", data={"token": tok}, follow_redirects=False)
+            if r.status_code != 303:
+                raise RuntimeError(fixed(f"the shell did not sign in {actor.id}: {r.status_code}",
+                                         "run `toprope-shell` with this declaration and sign in to see why"))
+            page = c.get("/").text
+            self._people[tok] = (c, page.split('name="form_token" value="')[1].split('"')[0])
+        return self._people[tok]
+
+    @staticmethod
+    def _fields(name: str, v: Any) -> list[tuple[str, str]]:
+        """A param as a browser posts it: text, one entry per value of a list."""
+        def text(x: Any) -> str:
+            if isinstance(x, bool):
+                return "true" if x else "false"
+            return x if isinstance(x, str) else json.dumps(x)
+        if v is None:
+            return []
+        if isinstance(v, list):
+            return [(name, text(x)) for x in v] or [("_many_" + name, "1")]
+        return [(name, text(v))]
+
+    def do(self, actor, action, target, params, key):
+        if actor.kind != "person":   # the kernel, the worker and agents do not use the shell
+            return super().do(actor, action, target, params, key)
+        c, form_token = self._person(actor)
+        spec = self.ex.d.actions[action]
+        path = (f"/o/{quote(spec.creates)}/new/{quote(action)}" if spec.creates
+                else f"/o/{quote(spec.target)}/{quote(target, safe='')}/do/{quote(action)}")
+        form: dict[str, list[str]] = {"form_token": [form_token], "_key": [key]}
+        if spec.creates:
+            form["_new_id"] = [target]
+        for p, v in params.items():
+            for k, x in self._fields(p, v):
+                form.setdefault(k, []).append(x)
+        r = c.post(path, data=form)
+        raw = re.search(r"<pre id=outcome>(.*?)</pre>", r.text, re.DOTALL)
+        if r.status_code != 200 or raw is None:
+            return {"status": "error", "reason": fixed(f"the shell answered {r.status_code} without an outcome",
+                                                       "open the same form in `toprope-shell` to see what it shows")}
+        got = json.loads(html.unescape(raw.group(1)))
+        return got if self._words(r.text) == self._said(got) else {
+            "status": "error", "reason": fixed(f"the shell's page says {self._words(r.text)}, the gate returned "
+                                               f"{self._said(got)}", "make `Shell.outcome` word the gate's outcome")}
+
+    @staticmethod
+    def _said(got: dict[str, Any]) -> tuple[Any, Any, Any]:
+        """What the outcome page must say of `got`: its status, a refusal's code, and the reason."""
+        refused = got["status"] not in ("ok", "pending")
+        return (got["status"], got.get("code") if refused else None, got.get("reason") if got["status"] != "ok" else None)
+
+    @staticmethod
+    def _words(page: str) -> tuple[Any, Any, Any]:
+        """What the outcome page says in words, for a person (`Shell.outcome`)."""
+        status = re.search(r"data-status='?([a-z-]+)", page)
+        code = re.search(r"Refused \((.*?)\)\.", page)
+        why = re.search(r"<p class=why>(.*?)</p>", page, re.DOTALL)
+        return (status.group(1) if status else None, code.group(1) if code else None,
+                html.unescape(why.group(1)) if why else None)
+
+    def allowed(self, actor, oid):
+        found = self.ex.lookup(oid)
+        if actor.kind != "person" or found is None:
+            return super().allowed(actor, oid)
+        c, _ = self._person(actor)
+        page = c.get(f"/o/{quote(found[0])}/{quote(oid, safe='')}").text
+        return [unquote(m) for m in re.findall(r"/do/([^']+)'>You may</a>", page)]
+
+    def close(self):
+        for c, _ in self._people.values():
+            c.close()
+
+
 def compared(obs: Any, fields: tuple[str, ...] | None) -> Any:
     """The part of an observation a level is compared on (`Surface.compares`)."""
     if fields is None or not isinstance(obs, dict):
@@ -237,4 +334,5 @@ def compared(obs: Any, fields: tuple[str, ...] | None) -> Any:
     return out
 
 
-LEVELS: dict[str, type[Surface]] = {"model": ModelSurface, "execution": ExecutionSurface, "mcp": MCPSurface}
+LEVELS: dict[str, type[Surface]] = {"model": ModelSurface, "execution": ExecutionSurface, "mcp": MCPSurface,
+                                    "shell": ShellSurface}

@@ -27,6 +27,7 @@ def _commands() -> list[tuple[str, Callable[[], argparse.ArgumentParser], str]]:
     from ..exporters.cli import build_parser as export
     from ..gaps.cli import build_parser as gaps
     from ..verify.cli import build_parser as verify
+    from ..shell.cli import build_parser as shell
     from ..harness.cli import build_parser as harness
     from ..importers.cli import build_parser as importer
     from ..proxy.cli import build_parser as proxy
@@ -54,6 +55,7 @@ def _commands() -> list[tuple[str, Callable[[], argparse.ArgumentParser], str]]:
         ("toprope-gaps", gaps, "What Toprope lacked where you used it: docs/gaps.md."),
         ("toprope-export", export, "A declaration in another format, and what it cannot hold: docs/ontology-terms.md."),
         ("toprope-verify", verify, "The report's shape: schema/verify-report.v1.schema.json."),
+        ("toprope-shell", shell, "A declaration over the gate as plain HTML, for people: ADR-0068."),
     ]
 
 

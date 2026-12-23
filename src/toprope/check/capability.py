@@ -95,10 +95,38 @@ def capabilities(d: Domain) -> dict[str, dict[tuple[str, str], Path]]:
     return out
 
 
+def _trust(new: Domain, old: Domain) -> list[tuple[str, str, str]]:
+    """How long a rule trusts an observed fact (ADR-0069 §3). Trusting it longer, or no longer
+    asking that it be read at all, lets an action through on an older read: a widening that no
+    check notices (gap 4 of umbrella `rerun-findings`, the seeded flaw G3)."""
+    out = []
+    for obj, o in new.objects.items():
+        was = old.objects.get(obj)
+        for name, p in o.properties.items():
+            q = was.properties.get(name) if was else None
+            if q is None or q.observed is None:
+                continue
+            where = f"objects.{obj}.properties.{name}"
+            if p.observed is None:
+                out.append(("warning", where, f"{obj}.{name} is no longer observed: a rule trusts it however old it is"))
+            elif p.observed.fresh_for.seconds() > q.observed.fresh_for.seconds():
+                out.append(("warning", where, f"{obj}.{name} is now trusted for {_span(p.observed.fresh_for)} "
+                                              f"after it is read, was {_span(q.observed.fresh_for)}"))
+            elif p.observed.fresh_for.seconds() < q.observed.fresh_for.seconds():
+                out.append(("info", where, f"{obj}.{name} is trusted for a shorter time, "
+                                           f"{_span(p.observed.fresh_for)}"))
+    return out
+
+
+def _span(f: Any) -> str:
+    return ", ".join(f"{v:g} {k}" for k in ("days", "hours", "minutes") if (v := getattr(f, k, None)))
+
+
 def capability_diff(new: Domain, old: Domain) -> list[tuple[str, str, str]]:
     """(severity, where, message) for each widening (warning) and narrowing (info)."""
     before, after = capabilities(old), capabilities(new)
-    found: list[tuple[str, str, str]] = []
+    from .loosened import loosened
+    found: list[tuple[str, str, str]] = _trust(new, old) + loosened(new, old)
     for outcome in sorted(after):
         if outcome not in before:
             found.append(("info", f"outcome:{outcome}", f"a new outcome, {outcome}"))

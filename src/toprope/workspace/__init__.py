@@ -401,6 +401,8 @@ class Workspace:
             raise AuthoringError(fixed(f"no {CONFIG} in {self.root}", "check the path given by `--workspace` or by `workspace:` in toprope.yaml; it names a workspace file or its directory"))
         cfg = load_yaml(cfg_path.read_text()) or {}
         self.domain_path = self.root / cfg["domain"]
+        # the company's binding on the domain (ADR-0071): committed with it (ADR-0072 §4)
+        self.binding_path = self.root / cfg["binding"] if cfg.get("binding") else None
         self.log_path = self.root / cfg.get("interview_log", "interview/log.jsonl")
         self.usage_path = self.root / cfg.get("usage_log", "interview/sources-used.jsonl")
         self.budget_minutes = cfg.get("budget_minutes")

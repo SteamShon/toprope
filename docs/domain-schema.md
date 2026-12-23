@@ -189,6 +189,25 @@ world:                      # the expert's examples; the compiler grows a small 
     resulting state before the event is appended (ADR-0012). If the guard triggers, the
     declaration is inconsistent: its matrix allows a transition that its invariants forbid.
     It is not a normal denial.
+- **What a precondition's refusal tells the caller.** It keeps the declared `reason`, then says
+  what must hold and what the target holds now, so the caller can fix its request without guessing:
+  `the action is allowed when \`target.days_since_change >= settings.settle_days\` holds (here
+  settings.settle_days is 7); now target.days_since_change is 2; change the object or the params
+  first`. When another action, taken by other actors, moves the object from its state to where this
+  one would, the refusal names it: `..., or have someone with the role lead take \`approve\`, which also
+  moves the Change to approved`. A step a rule may not take is then shown its way on through a
+  person.
+  A check about who acts (it reads `actor.*`) ends instead with `ask someone for whom it holds to
+  take it` (`change the params first, or ...` when it also reads params): another person, not other
+  params, meets `target.proposed_by != actor.principal.id`. A `check` outcome rule ends the same way.
+  - **Everything the check reads is shown to whoever is refused**: the check itself, the value of
+    each setting it reads, and the value of each `target` path it reads, followed through links
+    (`target.account.max_daily_budget`). Toprope cannot hide a value from a caller yet: `read`
+    (ADR-0042 §3) is refused at load until M0b, and the refusal text already hides the check and
+    its values for a domain that declares it. Until then, a value that some caller must not see
+    does not belong in a check that caller can reach. Keep it out of the domain, or give the
+    action only to callers who may see it. Hiding a value in your own tool's listing does not
+    hide it in the refusal.
 - **Invariants** are checked after every step of every generated test, at every level. The
   model interpreter runs **without** the guard, so it reports the violation itself. Runtime
   levels run **with** it, so they report an `InvariantGuardTriggered` event at the same step.
@@ -289,6 +308,10 @@ scenarios:
          expect: {denied_by: has-guardrails}}
 ```
 
+A step's actor may be `{role: system}`: what the host does itself, such as recording a platform's
+current value or an outside call's result (`Execution.record`). It needs an action whose actor rule
+names `system`.
+
 `do` steps run as action calls at the Execution and MCP levels, and as form submissions at
 the UI level. `read` steps check what a declared view shows in that state, for that actor.
 
@@ -327,6 +350,158 @@ builds_on: {domain: ads, version: 3, from: ../atlas/ads.domain.yaml}   # or just
 property, a state, an action on it, an invariant over it) is an `extends-domain` gap signal: it may
 belong in the domain. What it declares on its own objects is local and raises nothing. It never
 changes behavior: the declaration runs as written, with or without `builds_on`.
+
+## An operator's policy on a domain (ADR-0069)
+
+A policy file holds one operator's own rules on a shared domain, so the domain file stays the same
+for every operator. It names the layer it builds on, and adds only what narrows:
+
+```yaml
+policy: northwind-agency
+version: 1
+for: ad-ops@2                  # the layer below: a domain (`domain@version`) or a policy (`policy@version`)
+from: ad-ops.domain.yaml       # that layer's file, relative to this one
+preconditions:                 # added after the action's own
+  propose_budget_change:
+    - id: let-it-settle
+      check: params.daily_budget <= target.daily_budget or target.days_since_change >= 7
+      reason: A raise waits a full weekly cycle after the last change.
+invariants: []                 # the operator's own, on the domain's objects
+rules: {}                      # outcome rules (ADR-0048): who must approve what
+```
+
+- Pass the policy file wherever a declaration goes (`--domain`, a composition member). Loading
+  follows `for` down to the domain and gives one declaration; every surface (gate, MCP, shell,
+  harness, TLC) sees the combination.
+- A policy may not declare objects, properties, actions, transitions, roles, or any other part of
+  the domain, and may not reuse an id the layers below declare. Narrowing only removes moves, so
+  every invariant the domain's checks proved still holds under any policy. Whether flows still end
+  is checked on the combination.
+- Policies stack: a client's policy can build on an agency's, by the same rules.
+- A refusal from a policy's element names it: `... [policy:northwind-agency/let-it-settle]`, and
+  its fix says the policy's owner can change it.
+
+### Settings: what a domain lets an operator choose (ADR-0069 §2, §2a)
+
+A domain opens a knob with a range and a default; its expressions read `settings.<name>`. A matrix
+cell may name a boolean setting with `when` (the cell is on when it is true) or `unless`; when the
+cell is off it refuses, so a stage the domain declares is optional per operator:
+
+```yaml
+settings:
+  window_days:  {type: integer, min: 1, max: 30, default: 7, says: Days after purchase a refund is allowed.}
+  review_first: {type: boolean, default: false, says: A second person reviews each refund.}
+objects:
+  Order:
+    description: A paid order.
+    properties:
+      status: {enum: [paid, in_review, refunded]}
+      days_since_purchase: {type: integer}
+actions:
+  refund_order:
+    description: Refund a paid order.
+    actor: [support]
+    target: Order
+    preconditions:
+      - {id: within-window, check: target.days_since_purchase <= settings.window_days, reason: Too late.}
+    event: OrderRefunded
+  send_to_review:
+    description: Send a refund to review.
+    actor: [support]
+    target: Order
+    event: SentToReview
+transitions:
+  Order:
+    field: status
+    matrix:
+      paid:      {refund_order: {to: refunded, unless: review_first}, send_to_review: {to: in_review, when: review_first}}
+      in_review: {refund_order: refunded, send_to_review: {deny: Already in review.}}
+      refunded:  {refund_order: {deny: Already refunded.}, send_to_review: {deny: Already refunded.}}
+```
+
+A policy sets a value, or narrows the range, and never widens it; a policy on a policy narrows
+again, and ranges that do not meet fail to load, naming both layers:
+
+```yaml
+policy: careful-shop
+for: refunds@1
+from: refunds.domain.yaml
+settings:
+  window_days: {min: 1, max: 10}     # or a value: `window_days: 3`
+  review_first: true
+```
+
+- Loading puts each setting's value into the expressions and resolves the `when`/`unless` cells, so
+  every surface runs the result unchanged. The declaration's `settings` then shows each value, the
+  range still open, and who set it.
+- The harness also runs the declaration at the bounds of every range still open (each setting's
+  `min` and `max`, both values of a boolean; at most 16 combinations). A finding there begins
+  `[settings name=value, ...]`. On a domain alone that means every value an operator may choose;
+  under a policy that fixes a value, only that value.
+
+### Observed facts: values read from outside, trusted while fresh (ADR-0069 §3)
+
+A property the host reads from another system (pacing, days since a change) says which action
+records it and how long the value may be trusted:
+
+```yaml
+objects:
+  Campaign:
+    description: A campaign whose pacing the host reads from the platform.
+    properties:
+      pacing_pct: {type: integer, observed: {by: read_pacing, fresh_for: {hours: 1}}}
+```
+
+- `by` is an action on the same object whose effects set the property; the host takes it with
+  `Execution.record` (a `system` action) when it reads the value. The gate stamps when it was read.
+- A precondition or a `check` rule that reads the property when its value is older than `fresh_for`,
+  or was never recorded, refuses with code `stale` and the fix "record it again with `<by>`".
+- Which query or API call gives the value stays the host's. The declaration says that it is read,
+  by what, and for how long it holds.
+- The harness starts every example as read just now, and adds one `stale:<action>.<property>` case
+  per observed property an action's preconditions read, with that property never recorded.
+  It does not yet move a virtual clock past `fresh_for`; TLC does not model freshness.
+
+## A company's binding on a domain (ADR-0071)
+
+A binding names who and where for one company, on a domain or on a policy. It is a separate file
+from the policy: a policy says what is allowed and is owned by whoever owns the rules; a binding
+changes with reorganizations and migrations, which are not rule changes.
+
+```yaml
+binding: shop-a-ops
+for: shop-a@1                  # the layer it fills: a domain, or a policy on it
+from: shop-a.policy.yaml
+roles:                         # who
+  support: {team: cs-tier-2}
+actions:                       # where
+  refund_order: {system: payments-api}
+observed:                      # from which source, as `Object.property`
+  Order.days_since_purchase: {source: orders-db}
+runs_on:                       # down: which running parts carry an action or an object
+  refund_order: [payments-api/refund-job, ledger-stream/refund-sink]
+  Order: [orders-db]
+```
+
+- Every key names something the layer below declares: a role, an action, an observed property.
+  Loading refuses any other, and names the ones it could be.
+- Every value is the company's own name, opaque to Toprope.
+- `runs_on` maps an action or an object to the running parts that carry it, many-to-many: a
+  unit may run on several parts and a part may carry several units (`carried_by(b)` gives the
+  other direction). Toprope checks only that the unit exists; the parts' names come from the
+  company's own map. A whole domain is not bound down yet.
+- A binding adds no precondition, invariant, rule, setting or state; loading refuses them and
+  points to a policy.
+- A binding is the top layer: a policy or another binding cannot build on it.
+- `load_domain` on a binding returns the layer it binds; `binding_of(d)` gives its names.
+- Bindings hold company names. They live in the company's repository, never in this one.
+- **A shared domain's new major (ADR-0071 §4).** When the domain at the bottom of a chain moves to a
+  new `version`, every policy and binding above it was checked against the old one. Loading
+  refuses and names each layer, with the file whose `for` to change once they are checked; a
+  pinned composition moves its `domain` too. A change that keeps the `version` (a new optional
+  stage off by default, a setting with a default, a new action) loads under the old pin and the
+  harness checks it again. Count a change as a new major when a scenario or an invariant check of
+  a layer above would no longer pass unchanged.
 
 ## Handoffs
 
@@ -381,6 +556,21 @@ Compiling a composition checks:
 - every member
 - that every handoff is wired exactly as it declares
 - each wire's contract against the receiver's published major
+
+A company's composition pins the shared domain each member was checked against (ADR-0071 §3).
+The member's `declaration` may then be the domain, or the company's policy or binding on it:
+
+```yaml
+composition: shop
+version: 1
+members:
+  refunds: {declaration: shop.binding.yaml, interface: 1, domain: refunds@1}
+```
+
+Loading follows the chain down and refuses it when it ends at another domain or another major,
+naming the version to check the member's layers against. A member running from a commit is not
+compared: its version is the commit's number. A unit the shared domain lacks is added in a
+company-local domain that `builds_on` it (ADR-0063).
 
 At runtime, a receiver accepts only the handoffs wired to each action. Any other handoff is
 `denied: actor`. The composed world map joins the members at the wires, so path questions
@@ -910,6 +1100,9 @@ reused.
 
 Layers resolve in order: schema defaults → base (domain author) → host overlay.
 
+`toprope-shell` reads a base representation's `views` (list and detail) and `forms`, and
+reports the rest as not used yet ([`shell.md`](shell.md#a-base-representation), ADR-0068 §3).
+
 ```yaml
 # experiment.representation.yaml  (base, written by the domain author)
 representation: experiment-ui
@@ -922,7 +1115,7 @@ views:
       sections:
         - {title: Design, fields: [hypothesis, primary_metric, guardrails, planned_days]}
         - {title: Result, fields: [readout]}
-      actions: [approve_experiment, launch_experiment]  # shown only when allowed now
+      actions: [approve_experiment, launch_experiment]  # which appear, in this order
     board:  {by: status}
 forms:
   approve_experiment: {fields: [note], confirm: "Approve this experiment for launch?"}

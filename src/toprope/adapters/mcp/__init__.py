@@ -128,23 +128,20 @@ def build_server(ex: Execution, credentials: Credentials, *, harness: dict[str, 
 
     def get_object(object_id: str) -> dict[str, Any]:
         """Current state of an object (a projection of its events)."""
-        caller()
-        st = ex.state(object_id)
+        st = ex.view(object_id, caller())
         return st if st is not None else {"error": fixed(f"No object {object_id}.",
                                                           "check the id; `history` and the domain's tools take ids")}
 
     def history(object_id: str) -> list[dict[str, Any]]:
         """Recorded domain and decision events for an object, oldest first."""
-        caller()
         return [{"type": e.type, "version": e.version, "at": e.at.isoformat() if e.at else None,
                  "actor": e.actor, "on_behalf_of": e.on_behalf_of, "payload": e.payload}
-                for e in ex.history(object_id)]
+                for e in ex.view_history(object_id, caller())]
 
     def attempts(object_id: str) -> list[dict[str, Any]]:
         """Denied attempts and invariant-guard alarms recorded for an object."""
-        caller()
         return [{"type": e.type, "at": e.at.isoformat() if e.at else None, "actor": e.actor,
-                 "payload": e.payload} for e in ex.attempts(object_id)]
+                 "payload": e.payload} for e in ex.view_attempts(object_id, caller())]
 
     def allowed_actions(object_id: str) -> list[str]:
         """Actions you could take on this object now (params-dependent checks apply at call time).
@@ -171,7 +168,7 @@ def build_server(ex: Execution, credentials: Credentials, *, harness: dict[str, 
         take each step, and whether you can. Preconditions are listed, checked at call time."""
         c = caller()
         found = ex.lookup(object_id)
-        if found is None:
+        if found is None or ex.view(object_id, c) is None:
             return {"reachable": False, "reason": fixed(f"No object {object_id}.", "check the id, or create the object")}
         obj, st = found
         tr = d.transitions.get(obj)
@@ -194,6 +191,50 @@ def build_server(ex: Execution, credentials: Credentials, *, harness: dict[str, 
         except AuthoringError as e:
             raise ToolError(str(e)) from None
 
+    def read_fact(object_id: str, property: str, question: str = "", source_kind: str = "unknown") -> dict[str, Any]:
+        """Read one fact about an object: its value, and where it was read from. When the base does
+        not hold it, says so: an observed fact never recorded names the action that records it; a
+        fact no source holds writes a `missing-source` gap signal (ADR-0072 §3), with
+        `source_kind` (code, lineage, chat, platform-api, document, person, or unknown) and your
+        `question`, which stay in this repository."""
+        from ... import gaps
+        from ...decl import binding_of
+        from ...semantics.interpreter import OBSERVED_AT
+        c = caller()
+        if source_kind not in gaps.SOURCE_KINDS:
+            raise ToolError(fixed(f"unknown source kind {source_kind!r}", f"use one of {', '.join(gaps.SOURCE_KINDS)}"))
+        found = ex.lookup(object_id)
+        st = ex.view(object_id, c)
+        if found is None or st is None:
+            raise ToolError(fixed(f"No object {object_id}.", "check the id; `history` and the domain's tools take ids"))
+        obj = found[0]
+        from ...coordinates import check as coordinate
+        try:
+            coord = coordinate(f"{obj}.{property}")
+        except ValueError as e:
+            raise ToolError(str(e)) from None
+        spec = d.objects[obj].properties.get(property)
+        b = binding_of(d)
+        source = ((b.observed.get(coord) or {}).get("source") if b is not None else None)
+        out: dict[str, Any] = {"coordinate": coord, "answered": False, "value": None, "recorded_at": None,
+                               "source": source, "missing_source": None, "reason": ""}
+        if spec is not None and not ex.may_read(obj, property, c):
+            # Not a gap: the base holds it, this caller may not read it (ADR-0073 §3).
+            out["reason"] = fixed(f"{coord} is hidden from you", "ask someone who may read it")
+            return out
+        observed = spec.observed if spec is not None else None
+        stamp = (st.get(OBSERVED_AT) or {}).get(property)
+        if spec is not None and observed is not None and stamp is None:
+            out["reason"] = fixed(f"{coord} has never been recorded", f"record it with `{observed.by}`, then read again")
+            return out
+        if spec is not None and st.get(property) is not None:
+            return {**out, "answered": True, "value": st[property], "recorded_at": stamp}
+        gaps.missing_source(coord, source_kind, question=question, where=object_id)
+        out["missing_source"] = coord
+        out["reason"] = fixed(f"no source in this domain holds {coord}" + ("" if spec is None else " (declared, never set)"),
+                              "ask the person who knows; the gap is logged so a source can be added (`toprope-gaps`)")
+        return out
+
     def verify(declaration: str, depth: int = 4) -> dict[str, Any]:
         """Can a declaration's rules be broken? Give a whole declaration as YAML (for example this
         domain with a proposed change). Returns the versioned report of `toprope-verify` (ADR-0064):
@@ -215,7 +256,8 @@ def build_server(ex: Execution, credentials: Credentials, *, harness: dict[str, 
         return run_verify(d, levels=("model", "execution"), tlc=os.environ.get("TOPROPE_TLC_JAR") or None,
                           depth=max(1, min(depth, 8)), source={"kind": "mcp"})
 
-    tools = [get_object, history, attempts, allowed_actions, describe_domain, world_map, how_to_reach, verify]
+    tools = [get_object, history, attempts, allowed_actions, describe_domain, world_map, how_to_reach, read_fact,
+             verify]
     if sources is not None:
         tools.append(read_source)
     for fn in tools:

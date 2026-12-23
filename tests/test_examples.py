@@ -28,7 +28,8 @@ def test_a_refund_after_day_7_is_refused_with_the_declared_reason(capsys, tmp_pa
     assert out["status"] == "denied"
     assert out["code"] == "within-window"
     assert out["reason"] == ("Refunds are allowed within 7 days of purchase. Fix: the action is allowed when "
-                             "`target.days_since_purchase <= 7` holds; change the object or the params first")
+                             "`target.days_since_purchase <= 7` holds; now target.days_since_purchase is 8; change the "
+                             "object or the params first")
 
 
 def test_a_refund_within_the_window_runs(capsys, tmp_path):
@@ -90,6 +91,19 @@ def test_paid_media_raising_the_step_limit_gets_an_impact_report():
     # The admit case (ADR-0066 §1) finds params under the step limit, so the action's effects run.
     assert r.impact["summary"] == ("changes 1 precondition(s); affects 1 admit test(s), 2 boundary test(s), "
                                    "4 cell test(s), 14 param test(s), 3 precondition test(s), exploration; replays past propose_budget_change")
+
+
+def test_paid_media_a_wider_step_limit_is_a_warning_with_a_value_it_now_lets_through():
+    # The PoC rerun's seeded flaw G4 (`* 150` written `* 1500`) passed every check: each level reads
+    # the same declaration. Now the change check evaluates the old and the new check at each one's limit.
+    r = change_check(load_domain(PM / "paid-media.step-1000.domain.yaml"), load_domain(PM / "paid-media.domain.yaml"))
+    warned = [p for p in r.checks["capability"].problems if p.severity == "warning"]
+    assert [(p.where, p.message.split(", e.g.")[0]) for p in warned] == [
+        ("actions.propose_budget_change.preconditions.step-limit",
+         "propose_budget_change: precondition step-limit now lets through what it refused")]
+    assert "with daily_budget=1501," in warned[0].message, warned[0].message
+    back = change_check(load_domain(PM / "paid-media.domain.yaml"), load_domain(PM / "paid-media.step-1000.domain.yaml"))
+    assert not [p for p in back.checks["capability"].problems if p.severity == "warning"]
 
 
 def test_paid_media_an_approval_records_the_rationale_given(capsys, tmp_path):

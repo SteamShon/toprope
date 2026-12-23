@@ -96,6 +96,10 @@ invariants exercised: 1/1
 with the current rules before anything ships:
 
 ```
-changes 1 precondition(s); affects 2 boundary test(s), 4 cell test(s), 14 param test(s), 3 precondition test(s), exploration; replays past propose_budget_change
-passes; 0 error(s), 0 warning(s)
+changes 1 precondition(s); affects 1 admit test(s), 2 boundary test(s), 4 cell test(s), 14 param test(s), 3 precondition test(s), exploration; replays past propose_budget_change
+passes; 0 error(s), 1 warning(s)
 ```
+
+The warning is the capability check's: the step limit now lets through a raise it refused before,
+for example 1000 → 1501 on `C-search`. A number mistyped in a check passes every other check,
+because every level reads the same declaration; this one compares the old and the new check.

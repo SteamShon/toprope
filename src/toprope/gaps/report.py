@@ -9,7 +9,8 @@ from ..errors import fixed
 from . import read, record, version
 
 LAYER = {"not-built": "framework", "left-out": "framework", "gap-error": "framework",
-         "around-gate": "framework", "local-patch": "framework", "extends-domain": "domain"}
+         "around-gate": "framework", "local-patch": "framework", "extends-domain": "domain",
+         "missing-source": "sources"}
 
 MEANWHILE = {
     "not-built": "leave the construct out of the declaration; it runs once Toprope builds it",
@@ -19,6 +20,7 @@ MEANWHILE = {
     "around-gate": "keep doing it outside the gate; the gate does not see it",
     "local-patch": "keep the patch, pinned to this version",
     "extends-domain": "keep it in your declaration; it goes to the domain when another company needs it too",
+    "missing-source": "ask the person who knows; add such a source to the workspace so the base can answer it next time",
 }
 
 
@@ -106,7 +108,7 @@ def report(signals: list[dict[str, Any]] | None = None, closed: dict[str, list[s
     closed = closes() if closed is None else closed
     rows: dict[tuple[str, str], dict[str, Any]] = {}
     for e in signals:
-        r = rows.setdefault((e["kind"], e["coord"]), {
+        r = rows.setdefault((e["kind"], e["coord"], e.get("source_kind", "")), {
             "kind": e["kind"], "coord": e["coord"], "layer": LAYER[e["kind"]], "runs": 0,
             "first": e.get("at"), "last": e.get("at"), "version": e.get("version"), "where": [], "_at": set()})
         r["_at"].add(e.get("at"))
@@ -115,7 +117,13 @@ def report(signals: list[dict[str, Any]] | None = None, closed: dict[str, list[s
         r["version"] = max(r["version"] or "0", e.get("version") or "0", key=_v)
         if e.get("where") and e["where"] not in r["where"]:
             r["where"].append(e["where"])
-    fixes = _gap_fixes() if any(k == "gap-error" for k, _ in rows) else {}
+        if e["kind"] == "missing-source":           # ADR-0072 §3: kept here, never exported
+            r["source_kind"] = e.get("source_kind", "")
+            r["asked"] = r.get("asked", 0) + 1     # each line is a question asked, not a run
+            q = r.setdefault("questions", [])
+            if e.get("question") and e["question"] not in q:
+                q.append(e["question"])
+    fixes = _gap_fixes() if any(k[0] == "gap-error" for k in rows) else {}
     for r in rows.values():
         r.pop("_at")
         sub = r["coord"].split(":", 1)[0]
@@ -133,8 +141,10 @@ def lines(rows: list[dict[str, Any]]) -> list[str]:
     out = []
     for r in rows:
         what = {"extends-domain": f"adds to the domain's {r['coord'].split(':', 2)[-1]}",
+                "missing-source": f"{r['coord']} from a {r.get('source_kind')} source",
                 }.get(r["kind"], r["coord"])
-        how = (f"{len(r['where'])} place(s)" if r["kind"] == "extends-domain" else f"{r['runs']} run(s)")
+        how = (f"{len(r['where'])} place(s)" if r["kind"] == "extends-domain"
+               else f"asked {r['asked']} time(s)" if r["kind"] == "missing-source" else f"{r['runs']} run(s)")
         head = f"[{r['layer']}] {r['kind']}: {what}, {how}"
         if r["closed_in"]:
             out.append(f"{head}. Closed in {r['closed_in']} (you run {version()}): remove your workaround.")

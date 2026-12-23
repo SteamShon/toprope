@@ -6,6 +6,7 @@ Link: ① ② ③ ④. The generated harness of ADR-0010, at the model, Executio
 ```bash
 uv run toprope-harness --domain my.domain.yaml                      # all levels
 uv run toprope-harness --domain my.domain.yaml --levels model --examples 500 --json report.json
+uv run toprope-harness --domain my.domain.yaml --levels model,shell   # a person's form posts (docs/shell.md)
 ```
 
 It exits 1 on any finding. From Python: `toprope.harness.run_harness(domain)` returns a
@@ -25,19 +26,23 @@ uv run toprope-harness --composition self.composition.yaml --regen-check
 
 | Part | What it checks |
 |---|---|
-| **Small world** | Grown from the fixtures by applying allowed transitions (bounded BFS). One person per role, named after `world.actors`. Matrix states never reached are reported as `unreachable`. |
+| **Small world** | Grown from the fixtures by applying allowed transitions (bounded BFS). One person per role, named after `world.actors`. Matrix states never reached are reported as `unreachable`. Every example is explored; a grown instance in a state already seen is explored too when it lets a role take an action no instance there did, so an example the next step refuses does not hide the stages after it. A state the declared moves reach but the small world does not is an `untested` warning with its cell count, and the summary's first line says so after `PASS`. The world grows with the default params and with params read off each target: for a precondition that compares a param with what the target holds (`params.v == target.v`, `params.amount <= target.limit`), the value it holds and, for a number, one step either side; all equalities at once. Growth explores at most 500 instances. |
 | **Cell tests** | Every (state, action, role) cell, from a world instance in that state. Expected outcomes come from the declared matrix, actor rules and preconditions, read directly rather than through the interpreter's decision, so these tests also check the oracle against the declaration. |
 | **Param tests** | Each allowed cell, on every instance in its state, with one param of a finite type (boolean, enum, integer) set to each other candidate value. Expected outcomes come from the declaration; an invariant guard is a finding. A cell test takes the default params only, so a move that breaks an invariant only with another value (a kernel reply with `false`) went unseen until TLC found two (ADR-0043). |
 | **Precondition tests** | For each precondition: an instance on which it is the first to fail (a boundary instance, such as `E-bare`). When no world instance is one, it is made from one by setting a single property or param the precondition reads to another value of its type, or to an actor's id, keeping every invariant. |
 | **Boundary tests** | At a precondition that compares one target property or param with a number (`target.days <= 7`), the value that just passes and the one that just fails (7 and 8), from an instance where the cell admits the action and every other precondition holds (ADR-0061 §1). A comparison of two paths or of an expression has no single threshold and gets none. |
+| **Stale reads** | For each observed property (ADR-0069 §3) an action's preconditions read: the first instance it would take with that property never recorded, and read one minute after `fresh_for` ends, both refused `stale`; and, on an instance where every check passes, read one minute before it ends, with the cell's outcome. A level that counts the age another way (whole hours, another clock) fails at the bound. How long a fact is trusted is a choice no case can judge: the change check's `capability` warns when it grows. |
 | **Create tests** | Every create action, for every role. |
 | **Invariant checks** | After every step at every level. An `invariant-guard` outcome is reported as an invariant finding: the declaration allows a transition its invariants forbid. |
+| **Contradictions** | A move its preconditions allow and an invariant refuses (`invariant-guard`) is safe, since the gate refuses it, but the declaration then says yes and no to the same step: the caller reads the invariant's sentence, not the rule, and a change a rule should allow goes to a person. From every small-world instance, each action is taken with the params at a limit (read off the target, and carried from another action's check into the action that sets what it reads), then up to two more moves follow; a state already reached is not searched again, and the search stops after 4000 commands. Each (action, invariant) met this way is a `contradiction` finding with the path that reached it, told in words. `contradictions=False` turns it off. (`harness/contradict.py`) |
 | **Parity** | Each outcome, each allowed-actions list and each stored event stream must equal the model level's. |
 | **Replay parity** | Folding an object's stored events rebuilds exactly the state the command produced. |
 | **Race tests** | Two actors on one cell at once, through Execution on a durable store. The pair of outcomes must be the outcome of one of the two serial orders, and the invariants must hold (`docs/semantics.md` §3). |
 | **Bounded exploration** | Action sequences on the model level, bounded by depth and a fixed number of derandomized examples (Hypothesis `find`), never by wall-clock time. A violation is shrunk to a **minimal flow** in domain terms (who did what, from which state). A declaration with operations or cross invariants is explored jointly and breadth-first instead (ADR-0060 §3). |
 | **Flows** | The declaration's `scenarios`, run as written at every level. A step by `{external: kernel}` states a kernel service's result. |
+| **Who can end it** | For each state that is not final, not the initial one, and not left by a timer: whether people's moves can take an object out of it (moves that keep it in place, such as an agreement recorded, are followed but are no way out), and whether it needs several roles of which none can end it alone (`waits-on`: any one of them can hold it there by not acting). "No way out" is a `stuck` warning, judged as `stuck` is (a state a non-person move may leave, a refusal reading another object, or one left through approvals is not judged). |
 | **Coverage** | Decided cells covered per level, undecided cells, cells with no instance (gaps), precondition boundaries, boundary tests, invariants exercised, flows passed, race tests, unreachable states. |
+| **Stuck states** | A warning for each state of the small world that is not final (some cell of its row is not `deny` or `n/a`) where every person's every action is refused, as the gate words it. It is not judged where `system`, a kernel service or a handoff may still act on the type, or where the refusing check reads another object, which may move. A refusal by an `undecided` cell is named as a way out. A warning, since an object may be meant to stay there (an order past its refund window). |
 
 Each case runs on its own clone of a world instance (`<id>~h<n>`), so cases never
 interfere. Setup loads clones as fixtures and is not under test. Every action and read under
@@ -94,7 +99,8 @@ from the same fixtures (`toprope.tla.replay`):
   declaration says.
 
 The `tla` job fails on a harness gap, a model mismatch, a model TLC cannot check, or a reached
-state bound. It also requires a seeded break (`tests/tla/`) to be found and reproduced, so a
+state bound. A world the model cannot hold (a non-integer number in a fixture) is `not checked`,
+with the exporter's gap as a signal, and does not pass; `--tla DIR` stops with the same error. It also requires a seeded break (`tests/tla/`) to be found and reproduced, so a
 silent pass cannot mean that TLC checks nothing: one break in a step on an existing object
 (paid-media without a precondition), one made by creation alone (Delivery creating a request
 already deployed), and one read through a link (Authoring creating an Element that cites no

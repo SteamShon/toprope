@@ -77,6 +77,23 @@ Evaluation stops at the first failure, and each failure has its own outcome:
     Kernel-service calls (ADR-0028) use the same outbox: `EffectRequested` is appended in
     step 11, the service runs after the append, and its result comes back as a command from
     `external:kernel` to the declared reply action, keyed by the effect id.
+    A call to an upstream tool (`mcp:`, ADR-0074 §2) also gets `EffectSent` before it is sent.
+    `EffectAnswered` records what it turned out to be, before its reply runs. While its last event is
+    one of these or `EffectUnknown` the call is open: it may have happened,
+    so it is not sent again, and a command whose action calls an upstream tool on the same object
+    is refused (`denied: unknown`) before step 3, whoever takes it, without using up its key. So is
+    one whose object cannot be read or has drifted (`rejected: unreadable`, `denied: drift`). A held
+    timer fires later, a held handoff stays pending, and a held reaction is recorded as a
+    `ReactionHeld` attempt on the object that set it off, and taken again by `tick` or `--resolve` if
+    its `when` still holds (`ReactionDropped` if not). An action's later call waits for an open earlier
+    one (`EffectWaiting`), holds the object too, and is sent by `--resolve` (a screen's also at the proxy's
+    next look). A call that happened but whose
+    reply is refused stays open, until it is settled; a late reply (above) does not keep it open.
+    `EffectSent` keeps the fields the binding's read-back looks at, as last read (`before`). When the
+    upstream works a screen (`screen: true`, ADR-0074 §3) its answer settles nothing, except a
+    structured `submitted: false`: the call is `EffectUnknown` (`unconfirmed`) until a read-back shows
+    the change, or shows exactly `before` after the run ended and `settle_after` passed. It is not
+    sent when `before` already shows the change or cannot be compared.
     Handoff details (ADR-0024): the outbox entry is a `HandoffRequested` event
     appended atomically in step 11; the sender event id is that entry's
     `<stream>@<version>`; the receiver's events carry it as `causation`; the sender records
@@ -108,6 +125,11 @@ Recording:
 - Timers (ADR-0015) are commands issued by the `system` actor at their due time, through
   the same order of evaluation.
 - In the harness, the clock is virtual. Tests advance it explicitly.
+- A host that wraps a service records what it read (a platform's current value) and what an
+  outside call returned (applied, failed, unknown) with `Execution.record(action, target,
+  params, idempotency_key=…)`. It is a `system` command through the same order of evaluation,
+  refused (`not-system`) for an action whose actor rule does not name `system`; the key, which
+  names what was seen or returned, records it once.
 
 ## 5. Events
 - Each event has: `type`, `aggregate`, `id`, `version`, `at`, `actor`, `on_behalf_of`,

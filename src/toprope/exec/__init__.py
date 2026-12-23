@@ -7,6 +7,9 @@ store or the interpreter directly, so every action goes through one gate.
 
 from __future__ import annotations
 
+import dataclasses
+from types import SimpleNamespace
+
 from collections.abc import Callable
 from datetime import datetime, timezone
 from typing import Any
@@ -18,6 +21,7 @@ from ..semantics.interpreter import NO_TARGET, no_action
 from ..semantics.model import ReferenceModel
 from ..types import Actor, Command, Event, Outcome
 from ..store import EventStore
+from ..visibility import MayRead, declared, hidden, visible, visible_events
 
 
 class Execution:
@@ -36,8 +40,27 @@ class Execution:
         self.accepts = accepts
         self.services = services          # KernelServices: runs this domain's kernel calls (ADR-0028)
         self._dispatching = False
+        self._later: list[tuple[int, Event]] = []   # upstream calls set off during a dispatch, and at what depth
         self._reaction_depth = 0
+        # Asked before a command whose action calls an upstream tool (ADR-0074 §2), whoever takes it:
+        # (action, target, actor) -> why it may not be sent, or None. `toprope.proxy.guard` sets it
+        # to read the object from the server and to stop at drift.
+        self.before_call: Callable[[str, str, Actor], Outcome | None] | None = None
+        # What `before_call` just read, by (object, read tool), for the one call it was read for.
+        self.readings: dict[tuple[str, str], Any] = {}
+        # Asked just before an upstream call is sent, with those readings: (entry, readings) ->
+        # (what to keep of the object as it is before the call, why it may not be sent or None).
+        self.before_send: Callable[[Any, dict[tuple[str, str], Any]], tuple[Any, str | None]] | None = None
+        # Called when a screen's run ended (ADR-0074 §3): (outbox, entry) -> settles it if a read-back can.
+        self.read_back: Callable[[Any, Any], None] | None = None
+        # Reads open screen calls back again: of one object, or None for all.
+        self.look_again: Callable[[str | None], dict[str, Any] | None] | None = None
+        self._settling: set[str] = set()  # effects whose reply is being applied now
         self._model = ReferenceModel(domain, store, clock=self.clock, seed_world=False)
+        # Who may read what (ADR-0073). Stage 1: the declaration cannot say `read` yet, so this
+        # lets everyone read everything; tests replace it to hide a property.
+        self.may_read: MayRead = declared(domain)
+        self._model.interp.may_read = self._actor_may_read     # what a refusal may show (§3)
 
     @property
     def person_route(self) -> str | None:
@@ -73,7 +96,72 @@ class Execution:
                                                                 "give a token or git identity the identity file lists"))
         cmd = Command(caller.actor, action, target, dict(params or {}), idempotency_key, self.clock(),
                       caller.on_behalf_of, caller.grant, thread_id, run_id)
-        return self._after(self._model.execute(cmd))
+        return self._as_seen(self._after(self._execute(cmd)), target, caller)
+
+    def _execute(self, cmd: Command) -> Outcome:
+        """Run a command, unless its action calls an upstream tool that may not be called now."""
+        out = self._model.execute(cmd, self._held if self._calls_upstream(cmd.action) else None)
+        if not out.ok:
+            self.readings = {}                 # read for a call that is not made
+        return out
+
+    def _calls_upstream(self, action: str) -> bool:
+        from ..kernel import UPSTREAM
+        spec = self.d.actions.get(action)
+        return spec is not None and any((e.call or "").startswith(UPSTREAM) for e in spec.effects)
+
+    def _held(self, cmd: Command) -> Outcome | None:
+        """Why the upstream call this command makes may not be sent (ADR-0074 §2), or None. First
+        an open call on the object, before anything is read; then `before_call`."""
+        from ..handoff import open_effects, waiting_effects
+        if cmd.target is None:
+            return None
+        held = [e for e in open_effects(self.store, cmd.target) if e not in self._settling]
+        if held:
+            return Outcome("denied", "unknown", fixed(
+                f"Refused: an earlier call on {cmd.target} got no answer, so it may have happened ({held[0]})",
+                "find out first: `toprope-proxy --resolve` reads it back, or a person decides with "
+                f"`--resolve-unknown {held[0]} --happened yes|no`"), held=True)
+        if (waits := waiting_effects(self.store, cmd.target)) and not self._settling:
+            return Outcome("denied", "unknown", fixed(
+                f"Refused: an earlier action on {cmd.target} still has a call to send ({waits[0]})",
+                "`toprope-proxy --resolve` sends it, or a person drops it with "
+                f"`--resolve-unknown {waits[0]} --happened no`"), held=True)
+        return self.before_call(cmd.action, cmd.target, cmd.actor) if self.before_call is not None else None
+
+    def _as_seen(self, o: Outcome, oid: str, who: Caller) -> Outcome:
+        """The outcome with the object's state as the caller may see it (ADR-0073 §2): an outcome
+        carries the state it left, and that is a read like any other."""
+        if o.state is None:
+            return o
+        found = self._model.lookup(oid)
+        if found is None:
+            return o
+        return dataclasses.replace(o, state=visible(self.d, found[0], o.state, who, self.may_read))
+
+    # -- the host records what it saw or what happened outside -----------------------------------
+    def record(self, action: str, target: str, params: dict[str, Any] | None = None, *,
+               idempotency_key: str) -> Outcome:
+        """Record, as `system`, a fact the host read (a platform's current value) or the result of
+        a call made outside (applied, failed, unknown). Only an action whose actor rule names
+        `system` can be recorded, and the same key records it once. Everything else goes through
+        the same gate as `submit`: preconditions, the transition matrix and invariants."""
+        from ..semantics.model import SYSTEM
+        spec = self.d.actions.get(action)
+        if spec is None:
+            return Outcome("rejected", "unknown-action", no_action(action))
+        if not idempotency_key:
+            return Outcome("rejected", "invalid-command", fixed(
+                "A record needs an idempotency key.",
+                "key it by what was seen or returned, so the same fact is recorded once"))
+        bad = self._model.interp.invalid_params(spec, dict(params or {}))
+        if bad:
+            return Outcome("rejected", "invalid-command", bad)
+        if not any(getattr(r, "role", r) == SYSTEM.roles[0] for r in spec.actor):
+            return Outcome("denied", "not-system", fixed(
+                f"{action} is not one the host may record: its actor rule does not name `system`.",
+                f"add `system` to {action}'s `actor` in the declaration, or record another action"))
+        return self._as_system(action, target, idempotency_key, params=params)
 
     # -- the system acts: timers and reactions (ADR-0059) ---------------------------------------
     REACTION_DEPTH = 3
@@ -82,7 +170,7 @@ class Execution:
                    params: dict[str, Any] | None = None) -> Outcome:
         from ..semantics.model import SYSTEM
         cmd = Command(SYSTEM, action, target, dict(params or {}), key, self.clock(), causation=causation)
-        return self._after(self._model.execute(cmd))
+        return self._after(self._execute(cmd))
 
     # -- operations: one request that writes several objects in order (ADR-0060 §2) ------------
     def run_operation(self, credentials: str | None, name: str, params: dict[str, Any] | None,
@@ -140,7 +228,7 @@ class Execution:
         `after` gets the timer's action, taken by `system`, once per entry into that state. Safe to
         run as often as wanted: the key names the entry, so a fired timer never fires twice."""
         from ..semantics.model import project
-        now, report = self.clock(), []
+        now, report = self.clock(), self.retry_held()
         for tid, t in self.d.timers.items():
             tr = self.d.transitions.get(t.on)
             if tr is None:
@@ -168,7 +256,6 @@ class Execution:
     def _react(self, out: Outcome) -> None:
         """Issue the reactions a successful command triggers (ADR-0059): for each changed object,
         each reaction on its type whose `when` became true, its action on every object `to` names."""
-        from ..expr import Env, EvalError, evaluate, parse
         from ..semantics.interpreter import ObjectView
         from ..semantics.model import SYSTEM, project
         if not self.d.reactions or not out.ok:
@@ -193,25 +280,80 @@ class Execution:
                 views = {n: ObjectView(self.d, r.on, st, lookup) if st is not None else None
                          for n, st in (("old", old), ("new", new))}
 
-                def holds(which: str) -> bool:
-                    if views[which] is None:
-                        return False
-                    env = Env({"new": views[which], "old": views["old"], "target": views[which],
-                               "actor": None, "params": {}}, clock=self.clock,
-                              functions={"referrers": self._model.interp._referrers(views[which])})
-                    try:
-                        return evaluate(parse(r.when), env) is True
-                    except EvalError:
-                        return False                       # fail closed: no reaction
-                if not holds("new") or holds("old"):
+                if not self._when(r, old, new, new) or self._when(r, old, new, old):
                     continue
                 for oid in self._reached(r, views["new"]):
                     self._reaction_depth += 1
+                    key = f"reaction:{rid}:{e.stream}@{e.version}:{oid}"
                     try:
-                        self._as_system(r.do, oid, f"reaction:{rid}:{e.stream}@{e.version}:{oid}",
-                                        causation=f"reaction:{rid}")
+                        o = self._as_system(r.do, oid, key, causation=f"reaction:{rid}")
                     finally:
                         self._reaction_depth -= 1
+                    if o.held:                 # its trigger will not come again: kept for `retry_held`
+                        self._note_held("ReactionHeld", rid, e.stream, oid, key, code=o.code, at=e.version)
+
+    def _when(self, r: Any, old: Any, new: Any, state: Any) -> bool:
+        """Whether a reaction's `when` holds with `state` as its target. False if it cannot be read."""
+        from ..expr import Env, EvalError, evaluate, parse
+        from ..semantics.interpreter import ObjectView
+        if state is None:
+            return False
+
+        def view(st: Any) -> Any:
+            return ObjectView(self.d, r.on, st, self._model.lookup) if st is not None else None
+        target = view(state)
+        env = Env({"new": target, "old": view(old), "target": target, "actor": None, "params": {}}, clock=self.clock,
+                  functions={"referrers": self._model.interp._referrers(target)})
+        try:
+            return evaluate(parse(r.when), env) is True
+        except EvalError:
+            return False                       # fail closed: no reaction
+
+    def _note_held(self, etype: str, rid: str, source: str, oid: str, key: str, **more: Any) -> None:
+        """Note on the object that set a reaction off that it was held, or dropped."""
+        from ..semantics.model import SYSTEM
+        if not any(a.type == etype and a.payload.get("key") == key for a in self.store.read_attempts(source)):
+            r = self.d.reactions[rid]
+            self.store.append_attempt(Event(
+                etype, source, r.on, kind="attempt", at=self.clock(), actor=SYSTEM.ref(),
+                domain_version=self.d.version, causation=f"reaction:{rid}",
+                payload={"action": r.do, "object": oid, "reaction": rid, "key": key, **more}))
+
+    def retry_held(self) -> list[dict[str, Any]]:
+        """Take each reaction that was held (ADR-0074 §2) and is not decided yet. As a timer, it
+        still needs its reason: when `when` no longer holds, or the reaction no longer reaches the
+        object, it is dropped, and noted. Only a process that can make the call takes one. `tick`
+        and `toprope-proxy --resolve` call this."""
+        from ..kernel import service
+        from ..semantics.interpreter import ObjectView
+        from ..semantics.model import SYSTEM, project
+        report: list[dict[str, Any]] = []
+        for rid, r in self.d.reactions.items():
+            calls = [e.call for e in self.d.actions[r.do].effects if e.call]
+            if not self._calls_upstream(r.do) or self.services is None or not all(service(c) for c in calls):
+                continue
+            for source, now in self._model.scan(r.on):
+                notes = self.store.read_attempts(source)
+                dropped = {a.payload["key"] for a in notes if a.type == "ReactionDropped"}
+                for a in notes:
+                    if a.type != "ReactionHeld" or a.payload.get("reaction") != rid:
+                        continue
+                    key, oid = a.payload["key"], a.payload["object"]
+                    if key in dropped or self.store.claimed((SYSTEM.id, r.do, oid, key)):
+                        continue
+                    line = {"timer": None, "reaction": rid, "object": oid, "action": r.do}
+                    try:
+                        old = project([e for e in self.store.read(source) if e.kind == "domain" and e.version < a.payload["at"]])
+                        if not (self._when(r, old, now, now)
+                                and oid in self._reached(r, ObjectView(self.d, r.on, now, self._model.lookup))):
+                            self._note_held("ReactionDropped", rid, source, oid, key)
+                            report.append({**line, "status": "dropped", "code": "no-longer-true"})
+                            continue
+                        o = self._as_system(r.do, oid, key, causation=f"reaction:{rid}")
+                        report.append({**line, "status": o.status, "code": o.code})
+                    except Exception as e:       # noqa: BLE001 - one that fails does not stop the others
+                        report.append({**line, "status": "error", "code": type(e).__name__})
+        return report
 
     def _reached(self, r: Any, view: Any) -> list[str]:
         import re
@@ -225,8 +367,12 @@ class Execution:
         """Step 12: send the outbox after the append, then issue the reactions it triggers
         (ADR-0059). Neither changes the sender's outcome."""
         self._react(out)
-        if ((self.transport is not None or self.services is not None) and not self._dispatching
+        if ((self.transport is not None or self.services is not None)
                 and any(e.kind == "outbox" for e in out.events)):
+            if self._dispatching:              # an upstream call holds its object: sent after the one it is at
+                self._later += [(self._reaction_depth, e) for e in out.events if e.type == "EffectRequested"
+                                and e.payload["service"].startswith("mcp:")]
+                return out
             try:
                 self._dispatch_events(list(out.events))
             except Exception:    # pending entries are retried by the next dispatch()
@@ -235,19 +381,27 @@ class Execution:
 
     def _dispatch_events(self, events: list[Event], limit: int = 100) -> list[dict[str, Any]]:
         """Send the outbox entries these events created, then those their kernel replies
-        create, without scanning the store (`dispatch()` does that, for retries)."""
+        create, without scanning the store (`dispatch()` does that, for retries). Each runs at the
+        reaction depth it was made at, so reactions that go through calls stop where others do."""
         from ..handoff import Outbox, pending_of
         box, report = Outbox(self), []
-        queue = [pending_of(e) for e in events if e.kind == "outbox"]
-        self._dispatching = True
+        start = self._reaction_depth
+        queue = [(start, pending_of(e)) for e in events if e.kind == "outbox"]
+        seen: set[str] = set()                 # an entry is tried once in a dispatch
+        self._dispatching, self._later = True, []
         try:
             while queue and len(report) < limit:
-                rep, follow = box.process(queue.pop(0), self.transport, self.services)
-                if rep is not None:
-                    report.append(rep)
-                queue += [pending_of(e) for e in follow if e.kind == "outbox"]
+                self._reaction_depth, p = queue.pop(0)
+                if p.id not in seen:
+                    seen.add(p.id)
+                    rep, follow = box.process(p, self.transport, self.services)
+                    if rep is not None:
+                        report.append(rep)
+                    queue += [(self._reaction_depth, pending_of(e)) for e in follow if e.kind == "outbox"]
+                later, self._later = self._later, []
+                queue += [(depth, pending_of(e)) for depth, e in later]
         finally:
-            self._dispatching = False
+            self._dispatching, self._reaction_depth = False, start
         return report
 
     def dispatch(self, rounds: int = 20) -> list[dict[str, Any]]:
@@ -270,12 +424,14 @@ class Execution:
         return report
 
     def receive_kernel_reply(self, effect_id: str, action: str, target: str,
-                             params: dict[str, Any], requested_at: int | None = None) -> Outcome:
+                             params: dict[str, Any], requested_at: int | None = None,
+                             key: str | None = None) -> Outcome:
         """A kernel service's result (ADR-0028): a command from `external:kernel` to the reply
         action, keyed by the effect id, so it is applied at most once. It goes through the
         domain's rules like any other command. Only the outbox calls this. `requested_at` is
         the version of the target's stream that holds the call: a reply that comes after the
-        target left the state it was called in is late, recorded and not applied."""
+        target left the state it was called in is late, recorded and not applied. `key` replaces
+        the effect id as the key, to ask again after a reply that was refused."""
         from ..kernel import KERNEL
         spec = self.d.actions.get(action)
         if spec is None:
@@ -286,9 +442,13 @@ class Execution:
         late = self._moved_since(target, requested_at) if requested_at is not None else None
         if late:
             return Outcome("denied", "late-reply", late)
-        cmd = Command(Actor(KERNEL, "system", (KERNEL,)), action, target, dict(params), effect_id, self.clock(),
-                      causation=effect_id)
-        return self._after(self._model.execute(cmd))
+        cmd = Command(Actor(KERNEL, "system", (KERNEL,)), action, target, dict(params), key or effect_id,
+                      self.clock(), causation=effect_id)
+        self._settling.add(effect_id)          # what the reply sets off is not held by its own call
+        try:
+            return self._after(self._model.execute(cmd))
+        finally:
+            self._settling.discard(effect_id)
 
     def _moved_since(self, target: str, version: int) -> str | None:
         """Why a reply is late: after the call, someone other than the kernel (a person, an
@@ -338,7 +498,7 @@ class Execution:
         principal = Actor(origin["id"], "person") if origin else None
         cmd = Command(actor, action, target, dict(params or {}), handoff_id, self.clock(),
                       on_behalf_of=principal, causation=handoff_id)
-        return self._after(self._model.execute(cmd))
+        return self._after(self._execute(cmd))
 
     def seed_world(self) -> int:
         """Load the declaration's fixtures into an empty store. Idempotent: existing ids are
@@ -365,13 +525,60 @@ class Execution:
     def history(self, oid: str) -> list[Event]:
         return self.store.read(oid)
 
+    def _actor_may_read(self, obj: str, prop: str, actor: Actor, principal: Actor | None) -> bool:
+        if actor.kind not in ("person", "agent"):
+            return True                   # system, the kernel and handoffs read everything
+        # A rule reads only who acts and for whom; a Caller would also demand the agent's grant.
+        who = SimpleNamespace(actor=actor, on_behalf_of=principal if actor.kind == "agent" else None)
+        return self.may_read(obj, prop, who)  # type: ignore[arg-type]
+
+    def view(self, oid: str, who: Caller) -> dict[str, Any] | None:
+        """The object as `who` may see it, or None (not found, or not readable). Every surface
+        that shows an object to a caller uses this, never `state` (ADR-0073 §2)."""
+        found = self._model.lookup(oid)
+        return None if found is None else visible(self.d, found[0], found[1], who, self.may_read)
+
+    def view_history(self, oid: str, who: Caller) -> list[Event]:
+        """The object's events as `who` may see them (ADR-0073 §2)."""
+        found = self._model.lookup(oid)
+        if found is None:
+            return []
+        return visible_events(self.d, found[0], self.store.read(oid), who, self.may_read)
+
     def attempts(self, oid: str) -> list[Event]:
         return self.store.read_attempts(oid)
+
+    def view_attempts(self, oid: str, who: Caller) -> list[Event]:
+        """The object's denied attempts as `who` may see them (ADR-0073 §2). A refusal was written
+        for the actor it refused, with the values that actor could read; when `who` may not read
+        some of the object, another actor's refusal and params are left out."""
+        found = self._model.lookup(oid)
+        if found is None or visible(self.d, found[0], found[1], who, self.may_read) is None:
+            return []
+        events = self.store.read_attempts(oid)
+        if not hidden(self.d, found[0], who, self.may_read):
+            return events
+        mine = {who.actor.id}
+        return [e if (e.actor or {}).get("id") in mine else
+                dataclasses.replace(e, payload={**e.payload, "reason": fixed("another caller's refusal is hidden: it may name values you may not read",
+                                                                "ask someone who may read the object"),
+                                                "params": "hidden"})
+                for e in events]
+
+    def action_options(self, oid: str, who: Caller) -> dict[str, tuple[str, str] | None]:
+        """Each action on `oid`, and why the caller cannot take it now (None: they can)."""
+        found = self._model.lookup(oid)
+        if found is None or visible(self.d, found[0], found[1], who, self.may_read) is None:
+            return {}                     # an object the caller may not read is not found (ADR-0073 §2)
+        return self._model.interp.action_options(found[0], found[1], who.actor, self._model.lookup,
+                                                 who.on_behalf_of, who.grant)
 
     def allowed_actions(self, oid: str, who: Actor | Caller) -> list[str]:
         """Actions the caller could take on `oid` now. Pass the resolved Caller for an agent, so
         its principal and grant are applied as they would be at submit time."""
         if isinstance(who, Caller):
+            if self.view(oid, who) is None:
+                return []                 # an object the caller may not read is not found (ADR-0073 §2)
             return self._model.allowed_actions(oid, who.actor, who.on_behalf_of, who.grant)
         return self._model.allowed_actions(oid, who)
 

@@ -85,6 +85,7 @@ def _pascal(name: str) -> str:
     return "".join(p[:1].upper() + p[1:] for p in name.split("_"))
 
 
+OBSERVED_AT = "_observed"   # when each observed property was last recorded (ADR-0069 §3)
 RESERVED_ID_PREFIXES = ("handoff:", "effect:", "drift:", "reservation:")   # the outbox's resolution streams (ADR-0024, ADR-0028); drift and reservations (ADR-0062)
 UNKNOWN_ACTOR = fixed("Unknown actor.",
                       "call with credentials the identity file lists (`whoami` shows who you are)")
@@ -127,12 +128,53 @@ class Interpreter:
         self.person_route: str | None = None
         # Every object of a type, (id, state): set by the model, read by `referrers()` (ADR-0059).
         self.scan: Callable[[str], list[tuple[str, dict[str, Any]]]] | None = None
+        # May (object type, property, actor, principal) be shown to that actor? Set by Execution
+        # (ADR-0073 §3); None: everything is shown, as in the reference model and the harness.
+        self.may_read: Callable[[str, str, Actor, Actor | None], bool] | None = None
 
     # -- helpers -------------------------------------------------------------------------
     def _expr(self, src: str):
         if src not in self._parsed:
             self._parsed[src] = parse(src)
         return self._parsed[src]
+
+    def _target_values(self, check: str, env: Env, obj: str | None = None, actor: Actor | None = None,
+                       principal: Actor | None = None) -> list[tuple[str, Any]]:
+        """The value of each `target` path the check reads, in the order written; a path that does
+        not evaluate (a missing link) is left out. A value the actor may not read is a `Hidden`
+        naming who may (ADR-0073 §3)."""
+        out: list[tuple[str, Any]] = []
+        for p in sorted((p for p in paths_read(self._expr(check)) if p.root == "target" and p.attrs),
+                        key=lambda p: check.find(p.dotted())):
+            try:
+                value = evaluate(p, env)
+            except EvalError:
+                continue
+            owner = self._owner(obj, p.attrs) if obj is not None else None
+            if (owner is not None and actor is not None and self.may_read is not None
+                    and not self.may_read(owner[0], owner[1], actor, principal)):
+                value = refusals.Hidden(self._readers(*owner))
+            out.append((p.dotted(), value))
+        return out
+
+    def _owner(self, obj: str, attrs: Sequence[str]) -> tuple[str, str]:
+        """The (object type, property) a target path ends on, following links from `obj`. A path
+        that goes on past a property (into its value) ends on that property."""
+        cur = obj
+        for i, attr in enumerate(attrs):
+            link = self.d.links.get(attr)
+            if i < len(attrs) - 1 and link is not None and link.from_ == cur:
+                cur = link.to
+                continue
+            return cur, attr
+        return cur, attrs[-1]
+
+    def _readers(self, obj: str, prop: str) -> tuple[str, ...] | None:
+        """The roles the declaration lets read it, if it names them."""
+        o = self.d.objects.get(obj)
+        p = o.properties.get(prop) if o is not None else None
+        roles = (p.read if p is not None else None) or (o.read if o is not None else None)
+        return tuple(roles) if roles else None
 
     def _env(self, target: Any, actor: Actor | None, params: dict[str, Any], new: Any = None,
              principal: Actor | None = None) -> Env:
@@ -311,9 +353,13 @@ class Interpreter:
                 return evaluate(self._expr(src), self._env(view, cmd.actor, cmd.params, principal=principal)) is True
             except EvalError:
                 return False
+        stale = self._stale(obj, current, self._reads(action, covering(d, cmd.action, frm)), at)  # ADR-0069 §3
+        if stale is not None:
+            return deny("stale", stale)
         for rid, rule in covering(d, cmd.action, frm):
             if not meets(rule, cmd.actor.kind, cmd.actor.roles, principal.roles if principal else None, rule_check):
-                return deny(rid, refusals.rule_unmet(rule.reason, rule.requires, cmd.actor.kind, self.person_route))
+                return deny(rid, refusals.rule_unmet(rule.reason, rule.requires, cmd.actor.kind, self.person_route,
+                                                     _layer_of(rule, rid), d))
 
         for pre in action.preconditions:                                                    # step 6
             try:
@@ -322,7 +368,10 @@ class Interpreter:
                 return deny(pre.id, fixed(f"{pre.reason} (could not evaluate: {e})",
                                           "give the params the check reads, or fix the check in the declaration"))
             if not passed:
-                return deny(pre.id, refusals.precondition(pre.reason, pre.check, d))
+                now = self._target_values(pre.check, self._env(view, cmd.actor, cmd.params, principal=self._principal(cmd)),
+                                          obj, cmd.actor, self._principal(cmd))
+                return deny(pre.id, refusals.precondition(pre.reason, pre.check, d, _layer_of(pre, pre.id), now,
+                                                           cmd.action, (obj, frm) if tr is not None else None))
 
         new = copy.deepcopy(current)                                                        # step 9
         changes: dict[str, Any] = {}
@@ -360,10 +409,14 @@ class Interpreter:
                     value = value.isoformat()
                 new[attr] = changes[attr] = value
 
+        seen = self._observing(cmd.action, obj, action, current, at)                        # ADR-0069 §3
+        if seen is not None:
+            new[OBSERVED_AT] = changes[OBSERVED_AT] = seen
         for inv in self.violated_invariants(obj, new, lookup, cmd.actor, cmd.params):        # step 10
             ev = Event("InvariantGuardTriggered", stream, obj, kind="attempt",
                        payload={"action": cmd.action, "invariant": inv.id, "reason": inv.reason}, **meta)
-            return Decision(Outcome("rejected", "invariant-guard", refusals.invariant(inv.reason, inv.check, d), state),
+            return Decision(Outcome("rejected", "invariant-guard", refusals.invariant(inv.reason, inv.check, d,
+                                                                                _layer_of(inv, inv.id)), state),
                             (), (ev,))
 
         approved_by: list[dict[str, Any]] = []
@@ -556,27 +609,86 @@ class Interpreter:
                                  f"give the id of a {spec.ref}, as text")
         return None
 
+    def _reads(self, action: Any, rules: Any) -> list[str]:
+        """The checks of an action's preconditions and of the `check` rules that cover it."""
+        out = [pre.check for pre in action.preconditions]
+        out += [r.requires.check for _, r in rules if getattr(r.requires, "check", None) is not None]
+        return out
+
+    def _stale(self, obj: str, current: dict[str, Any], checks: list[str], at: datetime) -> str | None:
+        """The refusal when a check reads an observed property recorded too long ago, or never
+        (ADR-0069 §3), else None."""
+        props = self.d.objects[obj].properties
+        observed = {k: p.observed for k, p in props.items() if p.observed is not None}
+        if not observed:
+            return None
+        read: set[str] = set()
+        for c in checks:
+            try:
+                read |= {x.attrs[0] for x in paths_read(self._expr(c)) if x.root == "target" and x.attrs}
+            except Exception:                                   # an unparsable check is refused by its own step
+                continue
+        stamps = current.get(OBSERVED_AT) or {}
+        for name in sorted(read & set(observed)):
+            o = observed[name]
+            ts = stamps.get(name)
+            if ts is None:
+                return refusals.stale(obj, name, o.by, None)
+            age = (at - datetime.fromisoformat(ts)).total_seconds()
+            if age > o.fresh_for.seconds():
+                return refusals.stale(obj, name, o.by, age)
+        return None
+
+    def _observing(self, name: str, obj: str, action: Any, current: dict[str, Any], at: datetime) -> dict[str, str] | None:
+        """When this action is the one that records observed properties, their new read times."""
+        props = self.d.objects[obj].properties
+        sets = {k.split(".", 1)[1] for e in action.effects for k in (e.set or {}) if k.startswith("target.")}
+        mine = [k for k, p in props.items() if p.observed is not None and p.observed.by == name and k in sets]
+        if not mine:
+            return None
+        return {**(current.get(OBSERVED_AT) or {}), **{k: at.isoformat() for k in mine}}
+
     def allowed_actions(self, obj_type: str, state: dict[str, Any], actor: Actor, lookup: Lookup,
                         on_behalf_of: Actor | None = None, grant: Grant | None = None) -> list[str]:
         """Actions this actor could take now: steps 4-6, where preconditions that read
         `params` are skipped (they depend on the input and are checked at call time). An action
         listed here can succeed with valid params; one not listed cannot succeed with any.
         An agent is checked with its principal and grant, exactly as in `decide`."""
-        out = []
+        return [n for n, why in self.action_options(obj_type, state, actor, lookup, on_behalf_of, grant).items()
+                if why is None]
+
+    def action_options(self, obj_type: str, state: dict[str, Any], actor: Actor, lookup: Lookup,
+                       on_behalf_of: Actor | None = None,
+                       grant: Grant | None = None) -> dict[str, tuple[str, str] | None]:
+        """Each action on this object type, and why this actor cannot take it now: None when it
+        can (as `allowed_actions` lists it), else (code, reason) worded as `decide` words that
+        refusal. Preconditions that read `params` are left to the call."""
+        out: dict[str, tuple[str, str] | None] = {}
         who = [actor] + ([on_behalf_of] if actor.kind == "agent" and on_behalf_of else [])
         view = ObjectView(self.d, obj_type, state, lookup)
+        tr = self.d.transitions.get(obj_type)
+        frm = state.get(tr.field) if tr else None
+        from ..decl.rules import covering, meets
         for name, a in self.d.actions.items():
             if a.target != obj_type:
                 continue
             cmd = Command(actor, name, state.get("id"), {}, at=self.clock(), on_behalf_of=on_behalf_of, grant=grant)
-            if not self.actor_allowed(a, cmd, view)[0]:
+            ok, why = self.actor_allowed(a, cmd, view)
+            if not ok:
+                out[name] = ("actor", why)
                 continue
-            tr = self.d.transitions.get(obj_type)
             if tr is not None:
-                c = self.cell(obj_type, state.get(tr.field), name, who)
-                if not isinstance(c, str) or c in ("n/a", "undecided"):
+                c = self.cell(obj_type, frm, name, who)
+                held = [w.roles for w in who]
+                if c == "n/a":
+                    out[name] = ("not-applicable", refusals.not_applicable(self.d, obj_type, frm, name, held))
                     continue
-            from ..decl.rules import covering, meets
+                if c == "undecided":
+                    out[name] = ("undecided", refusals.undecided(obj_type, frm, name))
+                    continue
+                if isinstance(c, Deny):
+                    out[name] = ("matrix", refusals.matrix_denied(self.d, obj_type, frm, name, c.deny, held))
+                    continue
 
             def rule_check(src: str) -> bool:      # a check that reads params is decided on submit
                 if any(p.root == "params" for p in paths_read(self._expr(src))):
@@ -585,19 +697,38 @@ class Interpreter:
                     return evaluate(self._expr(src), self._env(view, actor, {}, principal=on_behalf_of)) is True
                 except EvalError:
                     return False
-            if not all(meets(r, actor.kind, actor.roles, on_behalf_of.roles if on_behalf_of else None, rule_check)
-                       for _, r in covering(self.d, name, state.get(tr.field) if tr else None)):
+            unmet = next(((rid, r) for rid, r in covering(self.d, name, frm if tr else None)
+                          if not meets(r, actor.kind, actor.roles, on_behalf_of.roles if on_behalf_of else None,
+                                       rule_check)), None)
+            if unmet is not None:
+                rid, r = unmet
+                out[name] = (rid, refusals.rule_unmet(r.reason, r.requires, actor.kind, self.person_route,
+                                                      _layer_of(r, rid), self.d))
                 continue
-            ok = True
+            out[name] = None
+            stale = self._stale(obj_type, state, self._reads(a, covering(self.d, name, frm if tr else None)),
+                                self.clock())
+            if stale is not None:
+                out[name] = ("stale", stale)
+                continue
             for pre in a.preconditions:
                 if any(p.root == "params" for p in paths_read(self._expr(pre.check))):
                     continue
+                env = self._env(view, actor, {}, principal=on_behalf_of)
                 try:
-                    ok = evaluate(self._expr(pre.check), self._env(view, actor, {}, principal=on_behalf_of)) is True
+                    passed = evaluate(self._expr(pre.check), env) is True
                 except EvalError:
-                    ok = False
-                if not ok:
+                    passed = False
+                if not passed:
+                    out[name] = (pre.id, refusals.precondition(pre.reason, pre.check, self.d, _layer_of(pre, pre.id),
+                                                               self._target_values(pre.check, env, obj_type, actor,
+                                                                                   on_behalf_of), name,
+                                                               (obj_type, frm) if tr else None))
                     break
-            if ok:
-                out.append(name)
         return out
+
+
+def _layer_of(el: Any, rid: str) -> tuple[str, str] | None:
+    """(policy, id) for an element a policy added (ADR-0069), else None."""
+    src = getattr(el, "source", None)
+    return (src.ref, rid) if src is not None and src.kind == "policy" and src.ref else None

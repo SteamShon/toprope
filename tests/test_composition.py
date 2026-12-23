@@ -218,3 +218,36 @@ def test_the_commands_run_from_the_kernel_s_commits_unless_asked_for_the_working
     assert running_commits(SimpleNamespace(kernel_root=None, working_copy=False)) is None
     for ap in (_base_parser(add_help=False), build_parser()):
         assert any("--working-copy" in a.option_strings for a in ap._actions)
+
+
+def test_a_member_pins_the_shared_domain_it_was_checked_against(tmp_path):
+    # ADR-0071 §3. Before, a member named only its file and interface major: when the shared
+    # domain moved to a new major, the composition loaded it and ran rules no one had checked.
+    comp = copy.deepcopy(COMPOSITION)
+    comp["members"]["delivery"]["domain"] = f"delivery@{RECEIVER.get('version', 1)}"
+    assert load_composition(write(tmp_path, comp=comp)).domains["delivery"].domain == "delivery"
+
+    comp["members"]["delivery"]["domain"] = f"delivery@{RECEIVER.get('version', 1) + 1}"
+    with pytest.raises(ValueError) as e:
+        load_composition(write(tmp_path, comp=comp))
+    assert "but the composition was checked against delivery@" in str(e.value) and "Fix:" in str(e.value)
+
+    comp["members"]["delivery"]["domain"] = "refunds@1"
+    with pytest.raises(ValueError) as e:
+        load_composition(write(tmp_path, comp=comp))
+    assert "is a layer on delivery, not on refunds" in str(e.value)
+
+
+def test_a_member_may_be_a_companys_binding_on_the_pinned_domain(tmp_path):
+    comp = copy.deepcopy(COMPOSITION)
+    write(tmp_path)
+    roles = RECEIVER["roles"]
+    (tmp_path / "delivery.binding.yaml").write_text(
+        f"binding: ops\nfor: delivery@{RECEIVER.get('version', 1)}\nfrom: delivery.domain.yaml\n"
+        f"roles:\n  {roles[0]}: {{team: platform}}\n")
+    comp["members"]["delivery"] = {"declaration": "delivery.binding.yaml", "interface": 1,
+                                   "domain": f"delivery@{RECEIVER.get('version', 1)}"}
+    from toprope.decl import binding_of
+    c = load_composition(write(tmp_path, comp=comp))
+    assert binding_of(c.domains["delivery"]).roles == {roles[0]: {"team": "platform"}}
+    assert check_composition(c) == []

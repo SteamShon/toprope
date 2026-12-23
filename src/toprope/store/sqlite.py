@@ -107,6 +107,10 @@ class SQLiteEventStore(EventStore):
                 return self.claim(key)
             return "pending" if row[0] is None else outcome_from_json(row[0])
 
+    def claimed(self, key: tuple[Any, ...]) -> bool:
+        with self._lock:
+            return self._db.execute("SELECT 1 FROM idempotency WHERE key=?", (key_to_text(key),)).fetchone() is not None
+
     def remember(self, key: tuple[Any, ...], outcome: Outcome) -> None:
         with self._lock:
             self._db.execute("UPDATE idempotency SET outcome=? WHERE key=?", (outcome_to_json(outcome), key_to_text(key)))

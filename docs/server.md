@@ -64,6 +64,10 @@ uv run toprope-server --composition self.composition.yaml --member domain-author
   All but `describe_domain` need a resolved caller.
 - `world_map` and `how_to_reach` (see [`world-map.md`](world-map.md)). Pass
   `--harness-report` to show the harness status of each edge.
+- `read_fact` (`object_id`, `property`, optional `question` and `source_kind`): one fact, with
+  its value, when it was recorded and the binding's source for it. When the base does not hold it,
+  it says so: an observed fact never recorded names the action that records it; a fact no source
+  holds writes a `missing-source` gap signal ([`gaps.md`](gaps.md), ADR-0072 §3).
 - `read_source` (`source_id`, `offset`, `limit` up to 50), with `--kernel-root` and
   `--workspace`: a source's chunks, redacted (secrets, personal data), each with the ref a
   proposal cites. A local-only source is refused. It needs a resolved caller, and it is a read,

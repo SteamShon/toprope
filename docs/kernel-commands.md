@@ -331,6 +331,7 @@ The interview's route for a newcomer: docs/interview.md.
 | `--no-seed` | do not load the declaration's example fixtures |
 | `--check` | check that the binding, the server's tools and the declaration agree, as at start, and exit |
 | `--confirm-binding` | as a person: check the binding as at start, then record that you confirmed it as it is (who, when, its hash) |
+| `--terms` `NOTE` | with --confirm-binding, for a `screen: true` server: where you checked that the system's terms allow automated use (a link or a note); asked if left out (ADR-0074) |
 | `--sync` | read the objects the binding's `sync` tools list, record what changed and what drifted, print the report, and exit (ADR-0062) |
 | `--tick-every` `SECONDS` | while serving, fire due timers every SECONDS, in this process, so a timer's action can call the upstream tools (ADR-0062 §4) |
 | `--resolve-drift` `OBJECT` | as a person: decide an object's drift, with --keep |
@@ -347,7 +348,7 @@ The interview's route for a newcomer: docs/interview.md.
 |---|---|
 | `--domain` `DOMAIN` | one declaration (or use --composition) |
 | `--composition` `COMPOSITION` | a *.composition.yaml: check members and wiring (ADR-0026), then run the harness on every member |
-| `--levels` `LEVELS` | comma-separated: model, execution, mcp, impl (default model,execution,mcp; model,impl with --surface) |
+| `--levels` `LEVELS` | comma-separated: model, execution, mcp, shell, impl (default model,execution,mcp; model,impl with --surface) |
 | `--surface` `MODULE:FACTORY` | attach an implementation you have as the level `impl` (ADR-0060 §5) |
 | `--ci` | with --domain: harness, mutants and (with --tlc) TLC in one report (ADR-0060 §6) |
 | `--tlc` `JAR` | with --ci: model-check with this pinned tla2tools.jar |
@@ -427,6 +428,16 @@ The evidence a commit cites, with its strength (ADR-0041).
 | `DOMAIN` | the domain's name, as its declaration's `domain:` says |
 | `COMMIT` | a commit id, e.g. 4-b0c8834e25d9bbc7 |
 
+### `toprope-commits decisions`
+
+The decisions recorded, with their questions and facts (ADR-0072).
+
+| Argument | What |
+|---|---|
+| `DOMAIN` | the domain's name, as its declaration's `domain:` says |
+| `COMMIT` | only those that changed this commit |
+| `--proposed` | only drafts a person has yet to confirm (ADR-0072 §2) |
+
 ### `toprope-commits deployed`
 
 What a deploy environment runs.
@@ -446,6 +457,16 @@ What Toprope lacked where you used it: docs/gaps.md.
 | `--log` `LOG` | the gap log (default: .toprope/gaps.jsonl here or above, or $TOPROPE_GAPS) |
 | `--domain` `DECLARATION` | compare a declaration with the domain it `builds_on` first (repeatable) (default `[]`) |
 | `--json` | print the rows as JSON |
+
+### `toprope-gaps missing`
+
+Record a question no source could answer (ADR-0072 §3).
+
+| Argument | What |
+|---|---|
+| `COORD` | the fact's coordinate, e.g. Campaign.daily_cap |
+| `--source-kind` `{code,lineage,chat,platform-api,document,person,unknown}` | the kind of source that would hold it (required) |
+| `--question` `QUESTION` | the question, in the asker's words (kept locally) (default ``) |
 
 ### `toprope-gaps export`
 
@@ -490,3 +511,21 @@ The report's shape: schema/verify-report.v1.schema.json.
 | `--depth` `DEPTH` | exploration depth (default `5`) |
 | `--examples` `EXAMPLES` | exploration examples (0 disables) (default `200`) |
 | `--json` `FILE` | write the report here (default: print it) |
+
+## `toprope-shell`
+
+`toprope-shell`: serve one declaration over the gate as plain HTML (ADR-0068).
+
+A declaration over the gate as plain HTML, for people: ADR-0068.
+
+| Argument | What |
+|---|---|
+| `--domain` `DOMAIN` | the declaration to serve (required) |
+| `--store` `STORE` | memory, sqlite:FILE, jsonl:DIR or postgres:DSN (default `memory`) |
+| `--identity` `IDENTITY` | static:FILE, git (this machine), or jwt (a shared host) (required) |
+| `--host` `HOST` | the address to bind; another than this machine needs --identity jwt (default `127.0.0.1`) |
+| `--port` `PORT` | (default `8766`) |
+| `--secure-cookie` | mark the session cookie Secure (served over TLS) |
+| `--no-seed` | do not load the declaration's example objects |
+| `--representation` `REPRESENTATION` | a base representation (default: the one next to the declaration, if any) |
+| `--no-representation` | serve the views the declaration gives alone |

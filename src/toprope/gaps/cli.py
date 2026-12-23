@@ -3,11 +3,16 @@
     toprope-gaps                                   # the gaps this repository recorded
     toprope-gaps --domain billing.domain.yaml      # and what it adds to the domain it builds on
     TOPROPE_TOKEN=t-dana toprope-gaps export left-out tla:non-integer-number --identity static:ids.yaml
+    toprope-gaps missing Campaign.daily_cap --source-kind platform-api --question "What is the cap?"
 
 Toprope writes a gap signal to `.toprope/gaps.jsonl` where it refuses a construct it has not
 built, leaves an element out of a model, or raises an error it marks as its own gap. With
 `--domain`, a declaration that names `builds_on` is compared with that domain, and each addition
 to the domain's objects is recorded. Nothing is sent anywhere.
+
+`missing` records a question the base could not answer because no source holds the fact
+(ADR-0072 §3): the fact's coordinate, the kind of source that would hold it, and the question. It
+stays in this repository; the report counts them by coordinate and source kind.
 
 `export` writes one gap's proposal file, for a person to send to the layer's maintainers
 (ADR-0063 §4): the coordinate, or with `--shape --domain FILE` the smallest part of the
@@ -30,7 +35,12 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--domain", action="append", default=[], metavar="DECLARATION",
                     help="compare a declaration with the domain it `builds_on` first (repeatable)")
     ap.add_argument("--json", action="store_true", help="print the rows as JSON")
-    sub = ap.add_subparsers(dest="cmd", metavar="export")
+    sub = ap.add_subparsers(dest="cmd", metavar="{missing,export}")
+    ms = sub.add_parser("missing", help="record a question no source could answer (ADR-0072 §3)")
+    ms.add_argument("coord", help="the fact's coordinate, e.g. Campaign.daily_cap")
+    from . import SOURCE_KINDS
+    ms.add_argument("--source-kind", required=True, choices=SOURCE_KINDS, help="the kind of source that would hold it")
+    ms.add_argument("--question", default="", help="the question, in the asker's words (kept locally)")
     ex = sub.add_parser("export", help="as a person: write one gap's proposal file to send upstream")
     ex.add_argument("kind", help="the gap's kind, as `toprope-gaps` lists it")
     ex.add_argument("coord", help="the gap's coordinate, as `toprope-gaps` lists it")
@@ -91,6 +101,14 @@ def main(argv: list[str] | None = None) -> None:
     if path is None and not a.log:
         raise SystemExit(fixed("no gap log here: no `.toprope/` folder in this directory or above, and "
                                f"{ENV} is off or unset", "run it in the repository that uses Toprope, or give --log"))
+    if a.cmd == "missing":
+        from . import missing_source
+        try:
+            missing_source(a.coord, a.source_kind, question=a.question)
+        except ValueError as e:
+            raise SystemExit(f"error: {e}") from None
+        print(f"recorded missing-source: {a.coord} from a {a.source_kind} source, in {path}")
+        return
     notes = []
     for decl in a.domain:
         c = compare(Path(decl))

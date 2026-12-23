@@ -88,8 +88,9 @@ def test_a_shape_keeps_the_structure_and_the_languages_words():
     [(a, act)] = s["actions"].items()
     assert a == "a1" and act["actor"] == ["r1"] and act["target"] == "Object A" and act["description"] == "…"
     pre = act["preconditions"][0]
-    assert pre["reason"] == "…" and pre["check"] == "params.x2 <= target.p1 * N and target.p2 == '…'"
-    assert re.fullmatch(r"mcp:x\d+", act["effects"][0]["call"]) and set(act["effects"][0]["with"].values()) == {"target.p3", "params.x2"}
+    assert pre["reason"] == "…" and pre["check"] == "params.x1 <= target.p1 * N and target.p2 == '…'"
+    assert re.fullmatch(r"mcp:x\d+", act["effects"][0]["call"]) and set(act["effects"][0]["with"].values()) == {"target.p3", "params.x1"}
+    assert act["approvals"] == {"by": ["r1"]}      # `by` is the language's word (approvals, observed)
     [(o, ob)] = s["objects"].items()
     tr = s["transitions"][o]
     assert o == "Object A" and ob["properties"][tr["field"]] == {"enum": ["s1", "s2", "s3"]}

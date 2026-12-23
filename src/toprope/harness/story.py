@@ -159,4 +159,18 @@ def case_stories(d: Domain, findings: list[Any], limit: int = 5) -> list[str]:
     return out
 
 
-__all__ = ["case_action", "case_stories", "facts", "flow_story", "inductive_story"]
+def contradiction_stories(d: Domain, findings: list[Any], limit: int = 5) -> list[str]:
+    """A move the preconditions allow and an invariant refuses (`contradict.py`): the declaration
+    says yes and no to the same step."""
+    out = []
+    for f in [f for f in findings if f.kind == "contradiction"][:limit]:
+        c = f.detail
+        did = _did(d, c["action"]) if c["action"] in d.actions else c["action"]
+        out.append(f"The preconditions let someone {did} after {' → '.join(c['path'][:-1]) or 'nothing'}, "
+                   f"but an invariant refuses the result: \u201c{_one_line(c.get('reason') or '')}\u201d. The "
+                   "declaration says yes and no to the same step: make a precondition refuse it, or the "
+                   "invariant allow it.")
+    return out
+
+
+__all__ = ["case_action", "case_stories", "contradiction_stories", "facts", "flow_story", "inductive_story"]
