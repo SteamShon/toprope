@@ -40,6 +40,7 @@ class Execution:
         self.accepts = accepts
         self.services = services          # KernelServices: runs this domain's kernel calls (ADR-0028)
         self._dispatching = False
+        self._later: list[Event] = []      # what replies and their reactions set off during a dispatch
         self._reaction_depth = 0
         # Asked before a command whose action calls an upstream tool (ADR-0074 §2), whoever takes it:
         # (action, target, actor) -> why it may not be sent, or None. `toprope.proxy.guard` sets it
@@ -99,7 +100,10 @@ class Execution:
 
     def _execute(self, cmd: Command) -> Outcome:
         """Run a command, unless its action calls an upstream tool that may not be called now."""
-        return self._model.execute(cmd, self._held if self._calls_upstream(cmd.action) else None)
+        out = self._model.execute(cmd, self._held if self._calls_upstream(cmd.action) else None)
+        if not out.ok:
+            self.readings = {}                 # read for a call that is not made
+        return out
 
     def _calls_upstream(self, action: str) -> bool:
         from ..kernel import UPSTREAM
@@ -363,8 +367,11 @@ class Execution:
         """Step 12: send the outbox after the append, then issue the reactions it triggers
         (ADR-0059). Neither changes the sender's outcome."""
         self._react(out)
-        if ((self.transport is not None or self.services is not None) and not self._dispatching
+        if ((self.transport is not None or self.services is not None)
                 and any(e.kind == "outbox" for e in out.events)):
+            if self._dispatching:              # sent by the dispatch that is running, after what it is at
+                self._later += [e for e in out.events if e.kind == "outbox"]
+                return out
             try:
                 self._dispatch_events(list(out.events))
             except Exception:    # pending entries are retried by the next dispatch()
@@ -377,13 +384,19 @@ class Execution:
         from ..handoff import Outbox, pending_of
         box, report = Outbox(self), []
         queue = [pending_of(e) for e in events if e.kind == "outbox"]
-        self._dispatching = True
+        seen: set[str] = set()                 # an entry is tried once in a dispatch
+        self._dispatching, self._later = True, []
         try:
             while queue and len(report) < limit:
-                rep, follow = box.process(queue.pop(0), self.transport, self.services)
-                if rep is not None:
-                    report.append(rep)
-                queue += [pending_of(e) for e in follow if e.kind == "outbox"]
+                p = queue.pop(0)
+                if p.id not in seen:
+                    seen.add(p.id)
+                    rep, follow = box.process(p, self.transport, self.services)
+                    if rep is not None:
+                        report.append(rep)
+                    queue += [pending_of(e) for e in follow if e.kind == "outbox"]
+                later, self._later = self._later, []
+                queue += [pending_of(e) for e in later]
         finally:
             self._dispatching = False
         return report

@@ -245,7 +245,7 @@ class Outbox:
             return {"id": p.id, "result": "pending",
                     "reason": fixed(f"no service {pl['service']} in this process",
                                     "run it where `toprope-proxy` registers that upstream tool")}
-        from ..kernel.services import NoAnswer, Unconfirmed
+        from ..kernel.services import NoAnswer, NotSent, Unconfirmed
         upstream = pl["service"].startswith(UPSTREAM)
         read, self.ex.readings = self.ex.readings, {}     # for this call only: a later one is read anew
         call = {"service": pl["service"], "reply": pl["reply"], "inputs": pl.get("inputs") or {}}
@@ -261,9 +261,15 @@ class Outbox:
                 return {"id": p.id, "result": "pending",
                         "reason": fixed(f"{held[0]} on {p.event.stream} is not settled",
                                         "settle it with `toprope-proxy --resolve`, which then sends this one")}
-            keep, why = self.ex.before_send(p, read) if self.ex.before_send is not None else (None, None)
+            try:
+                keep, why = self.ex.before_send(p, read) if self.ex.before_send is not None else (None, None)
+            except NotSent as e:
+                if self.resolution(p.id, "effect") is None:
+                    self._add(p, WAITING, {**call, "for": None})
+                return {"id": p.id, "result": "pending",
+                        "reason": fixed(str(e), "`toprope-proxy --resolve`, or the next call on the object, sends it")}
             if why is not None:               # not sent: a read-back could not tell what it did
-                return self.settle(p, svc.failure(why))
+                return self.settle(p, svc.failure(why), how=keep)
             if not self._mark_sent(p, {**call, **(keep or {})}):  # someone else sent it: theirs to settle
                 return {"id": p.id, "result": "pending",
                         "reason": fixed(f"{p.id} was already sent", "wait for its outcome")}

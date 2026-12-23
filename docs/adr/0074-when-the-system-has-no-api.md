@@ -222,8 +222,14 @@ the call, as an event of its own (`EffectReportedByPerson`), so no rule or repor
      - A call that is not sent because the system already shows the change is settled as
        `did-not-happen`, with that reason. So is one whose `done` cannot be decided before the call,
        or whose page lacks an `unchanged` field.
-     - A stage counts as a fact the action sets: a screen's action may move the object only to a stage
-       its reply moves on.
+     - What may not be recorded early is checked for every action that calls the screen, not only the
+       one its tool is bound to. A stage counts as a fact the action sets: the action may move the object
+       only to a stage a reply moves on. A handoff may not leave with the action either, and a reply
+       that records the change must have a precondition on `params.ok`.
+     - If the object cannot be read just before a call, the call waits and is tried again.
+     - The proxy refuses a page whose `id` is another object's. A page that names no object is the
+       executor's to check, as §3 says.
+     - `settle_after` counts to when the read-back was asked for, since its page may be that old.
      - A page that lacks a field it showed before the call (a sign-in page, say) never means
        `did-not-happen`.
      - `settle_after` may be left out. A call is then never settled as `did-not-happen` by a read-back.

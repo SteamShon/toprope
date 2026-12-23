@@ -70,8 +70,9 @@ def console_domain(edit=None):
             row.pop("made")
         raw["actions"]["stocked"]["params"] = {"ok": {"type": "boolean"}, "stock": {"type": "integer", "optional": True}}
         raw["actions"]["stocked"]["effects"] = [{"set": {"target.stock": "params.stock"}}]
-        raw["actions"]["stocked"]["preconditions"] = [
-            {"id": "changed", "check": "params.ok == true", "reason": "The console did not change."}]
+        for reply in ("stocked", "retired"):
+            raw["actions"][reply]["preconditions"] = [
+                {"id": "changed", "check": "params.ok == true", "reason": "The console did not change."}]
         if edit:
             edit(raw)
     return domain(without_create)
@@ -138,7 +139,7 @@ def test_a_success_that_changed_nothing_is_not_recorded_as_done(g):
 
 def test_what_the_system_already_shows_is_not_sent(g):
     status, text = g.set(10)
-    assert status == "error" and "already shows this" in text
+    assert status == "error" and "already showed this" in text
     assert g.shop.runs == [] and g.open() == []
     assert g.set(15)[0] == "ok"                                         # and nothing is held
 
@@ -222,7 +223,7 @@ def test_an_api_that_answers_submitted_false_is_still_believed_as_before(tmp_pat
 # -- before the call ----------------------------------------------------------------------------------
 @pytest.mark.parametrize("edit, why", [
     (lambda p: p.pop("title"), "does not show title"),
-    (lambda p: p.pop("note", None), "cannot be read before"),
+    (lambda p: p.pop("note", None), "cannot be decided"),
 ])
 def test_a_call_a_read_back_could_not_judge_is_not_sent(tmp_path, edit, why):
     g = Screen(tmp_path, bound(done="answer.stock == params.stock and answer.note == 'x'")
@@ -271,7 +272,7 @@ def test_a_timers_call_is_settled_the_same_way(tmp_path):
 
 def test_a_refused_reply_is_not_retried_at_every_look(tmp_path):
     def low_only(raw):
-        raw["actions"]["stocked"]["preconditions"] = [{"id": "low", "check": "target.stock < 5", "reason": "Not low."}]
+        raw["actions"]["stocked"]["preconditions"] += [{"id": "low", "check": "target.stock < 5", "reason": "Not low."}]
     g = Screen(tmp_path, edit=low_only)
     g.set(15)
     [eid] = g.open()
@@ -323,9 +324,11 @@ def test_screen_words_need_a_screen(tmp_path):
     assert "settle_after, unchanged, which only a screen uses" in out and "`before` is for `screen: true`" in out
 
 
-@pytest.mark.parametrize("bad", [{"settle_after": "soon"}, {"settle_after": 2}, {"unchanged": "title"}, {"until": "x"}])
-def test_a_badly_written_read_back_is_refused(tmp_path, bad):
-    with pytest.raises(SystemExit, match="Fix:"):
+@pytest.mark.parametrize("bad, why", [({"settle_after": "soon"}, "is not a time"), ({"settle_after": 2}, "is not a time"),
+                                      ({"unchanged": "title"}, "is a list of fields")])
+def test_a_badly_written_read_back_is_refused(tmp_path, bad, why):
+    assert Binding.load(write(tmp_path / "b.yaml")).tools["set_stock"].read_back["settle_after"] == "2m"
+    with pytest.raises(SystemExit, match=why):
         Binding.load(write(tmp_path / "b.yaml", bound(**bad)))
 
 
@@ -379,3 +382,126 @@ def test_a_page_that_is_not_the_object_never_means_it_did_not_happen(tmp_path):
     assert "does not show" in g.resolve()["still_unknown"][0]["why"] and len(g.open()) == 1
     g.shop.shown = None
     assert len(g.resolve()["happened"]) == 1
+
+
+# -- the review of #386 -------------------------------------------------------------------------------
+def test_every_action_that_calls_a_screen_is_checked(tmp_path):
+    def sets(raw):                                                      # a timer's action, which no tool is bound to
+        raw["actions"]["restock"]["effects"].append({"set": {"target.stock": 15}})
+    assert "restock sets a fact itself" in problems(tmp_path, edit=sets)
+
+    def moves(raw):
+        raw["transitions"]["Product"]["matrix"]["live"]["restock"] = "retired"
+    assert "restock moves live to retired" in problems(tmp_path, edit=moves)
+
+
+@pytest.mark.parametrize("reply", ["stocked", "retired"])               # one sets a fact, one moves the stage
+def test_a_reply_must_look_at_whether_it_happened(tmp_path, reply):
+    def blind(raw):
+        raw["actions"][reply]["preconditions"] = []
+    assert f"the reply {reply} records the change even when" in problems(tmp_path, edit=blind)
+
+
+def test_a_retire_that_was_not_submitted_is_not_recorded(g):
+    g.shop.does, g.shop.says = lambda p, stock: None, lambda: {"submitted": False, "reason": "a sign-in page"}
+    assert "a sign-in page" in g.call("retire", product="P-1")[1]
+    assert g.ex.state("P-1")["stage"] != "retired" and g.open() == []
+
+
+def test_a_handoff_may_not_leave_before_the_read_back(tmp_path):
+    def tells(raw):
+        raw["handoffs"] = {"tell": {"when": {"action": "set_stock"}, "target": "target.id", "params": {},
+                                    "to": {"domain": "ads", "interface": "1.x", "action": "note"}}}
+    assert "handoff tell leaves when set_stock is taken" in problems(tmp_path, edit=tells)
+
+
+def second_call(raw):
+    raw["actions"]["set_stock"]["effects"].append(
+        {"call": "mcp:retire", "with": {"product": "target.id"}, "reply": "stocked"})
+
+
+def test_a_failed_read_before_a_call_only_delays_it(tmp_path):
+    t = bound()
+    t["retire"].update(action="set_stock")
+    g = Screen(tmp_path, t, second_call)
+    g.shop.does = lambda p, stock: p.update(stock=stock) if stock else p.update(stage="retired")
+    g.shop.late()
+    g.set(15)                                                           # the first is not shown yet: the second waits
+    g.shop.shown, reads = None, []
+
+    def second_read_fails(name, args):
+        if name == "get_product":
+            reads.append(name)
+            if len(reads) == 2:
+                raise TimeoutError("slow")
+        return g.real(name, args)
+    g.up.call = second_read_fails
+    assert len(g.resolve()["happened"]) == 1 and [r[0] for r in g.shop.runs] == ["set"]
+    assert len(g.resolve()["sent"]) == 1 and [r[0] for r in g.shop.runs] == ["set", "retire"]
+
+
+def test_another_objects_page_settles_nothing(g):
+    g.shop.does = lambda p, stock: g.shop.__setattr__("shown", {"P-1": {"id": "P-2", "stage": "live", "stock": 15, "title": "Tent"}})
+    assert "not confirmed" in g.set(15)[1] and g.stock() == 10
+    assert "answered about 'P-2'" in g.resolve()["still_unknown"][0]["why"]
+
+
+def test_a_slow_read_is_as_old_as_when_it_was_asked_for(g):
+    g.shop.late()
+    g.set(15)
+    g.late_by = timedelta(seconds=10)
+
+    def slow(name, args):
+        g.late_by = timedelta(minutes=10)                               # the old page comes back long after
+        return g.real(name, args)
+    g.up.call = slow
+    assert g.resolve()["did_not_happen"] == [] and len(g.open()) == 1
+
+
+def test_the_agent_is_not_shown_values_or_told_what_was_not_read(tmp_path):
+    g = Screen(tmp_path, bound(done="answer.secret == params.stock"))
+    g.shop.products["P-1"]["secret"] = "top-secret"
+    assert "cannot be decided" in (text := g.set(15)[1]) and "top-secret" not in text
+    g = Screen(tmp_path)
+    g.shop.does = lambda p, stock: p.update(stock=stock, title="Gone")  # it does show the change
+    g.shop.says = lambda: "secret page text"
+    text = g.set(15)[1]
+    assert "does not show" not in text and "secret" not in text
+
+
+def test_a_persons_yes_does_not_blank_a_fact(g):
+    g.shop.does = lambda p, stock: p.update(stock=7)
+    g.set(15)
+    [eid] = g.open()
+    resolve_unknown_by_person(g.ex, eid, True, DANA)
+    assert g.stock() == 10 and g.open() == []                           # as the gate had it, until it is read again
+
+
+def test_a_refused_command_leaves_no_reading_behind(tmp_path):
+    def small(raw):
+        raw["actions"]["set_stock"]["preconditions"] = [{"id": "m", "check": "params.stock < 100", "reason": "Too many."}]
+    g = Screen(tmp_path, edit=small)
+    assert "Too many" in g.set(500)[1] and g.ex.readings == {}
+
+
+def test_two_calls_may_share_the_reply_that_moves_the_stage(tmp_path):
+    def shared(raw):
+        raw["actions"]["retire"]["effects"].insert(
+            0, {"call": "mcp:set_stock", "with": {"product": "target.id", "stock": "0"}, "reply": "stocked"})
+        raw["transitions"]["Product"]["matrix"]["retiring"]["stocked"] = "retiring"
+    t = bound()
+    t["set_stock"]["action"] = "retire"                                 # its own reply leaves the stage; `retired` moves it
+    assert "moves live to retiring" not in problems(tmp_path, t, edit=shared)
+
+
+def test_what_a_confirmed_change_sets_off_is_sent_too(tmp_path):
+    def follows(raw):
+        raw["links"] = {"twin": {"from": "Product", "to": "Product", "cardinality": "many-to-one"}}
+        raw["world"]["fixtures"] = [{"Product": {"id": "P-2", "stage": "live", "stock": 1}},
+                                    {"Product": {"id": "P-1", "stage": "live", "stock": 10, "twin": "P-2"}}]
+        raw["reactions"] = {"both": {"on": "Product", "when": "new.stock == 12", "do": "restock", "to": "twin"}}
+    g = Screen(tmp_path, edit=follows)
+    assert g.problems == []
+    g.shop.products["P-2"] = {"stage": "live", "stock": 1, "title": "Peg"}
+    g.set(12)
+    assert g.shop.runs == [("set", "P-1", 12), ("set", "P-2", 15)] and g.ex.state("P-2")["stock"] == 15

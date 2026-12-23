@@ -36,6 +36,11 @@ class NoAnswer(Exception):
     The outbox records the effect as unknown instead of failed (ADR-0062 §3)."""
 
 
+class NotSent(Exception):
+    """An upstream call cannot be sent now, because its object could not be read before it. It
+    waits, and is tried again (ADR-0074 §3)."""
+
+
 class Unconfirmed(NoAnswer):
     """A screen's executor ended its run, and what it says is not taken as the result: only a
     read-back settles the call (ADR-0074 §3)."""

@@ -86,7 +86,8 @@ Evaluation stops at the first failure, and each failure has its own outcome:
     timer fires later, a held handoff stays pending, and a held reaction is recorded as a
     `ReactionHeld` attempt on the object that set it off, and taken again by `tick` or `--resolve` if
     its `when` still holds (`ReactionDropped` if not). An action's later call waits for an open earlier
-    one (`EffectWaiting`), holds the object too, and is sent by `--resolve`. A call that happened but whose
+    one (`EffectWaiting`), holds the object too, and is sent by `--resolve` (a screen's also at the proxy's
+    next look). A call that happened but whose
     reply is refused stays open, until it is settled; a late reply (above) does not keep it open.
     `EffectSent` keeps the fields the binding's read-back looks at, as last read (`before`). When the
     upstream works a screen (`screen: true`, ADR-0074 §3) its answer settles nothing, except a

@@ -199,8 +199,8 @@ schema, and each still waits on M0b or an ADR.
 - `toprope-proxy` (#235, review 2026-11-10): the store lock has no timeout, so a hung upstream holds
   every proxy on the store.
 - `toprope-proxy` (#385, review 2026-12-23), all so before it:
-  - a call set off while a reply is applied (by a reaction, or after `--resolve-unknown`, which opens
-    no upstream) is recorded but not sent until a `dispatch()`, which the proxy never runs;
+  - a call a reply sets off after `--resolve-unknown`, which opens no upstream, is recorded but not sent
+    until a `dispatch()`, which the proxy never runs;
   - a process killed between claiming a command's key and storing its outcome (no server is called in
     between) leaves the key "still running" for ever. If `EffectRequested` was written, its call was
     never sent, and `--resolve` does not list it. A reaction stopped there is lost;

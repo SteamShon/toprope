@@ -240,11 +240,26 @@ the structured content `{"submitted": false, "reason": "…"}`. Only that settle
   `exists(answer.refund_id) and …`.
 - An `unchanged` field is not on the page.
 
-`done` may also compare with `before`, for a change that adds a record:
-`answer.last_adjustment != before.last_adjustment and answer.last_adjustment_qty == params.add`.
+If the object cannot be read just before a call (an action's second one, say), the call waits, and the
+next look sends it. A read tool should return the object's `id`: an answer about another object is
+never used.
 
-**The proxy does not start** when a screen's action sets a fact itself, or moves the object to a stage
-its reply does not move on (the gate would record it before anyone read it back), or creates an object.
+`done` may also compare with `before`, for a change that adds a record:
+`answer.last_adjustment != before.last_adjustment and answer.last_adjustment_qty == params.add`. Where
+an object may have no such record yet, begin with `exists(answer.last_adjustment) and
+(not exists(before.last_adjustment) or …)`.
+
+**The proxy does not start** when the gate could record what nobody read back. That is so when any
+action that calls a screen's tool, a timer's included:
+- sets a fact itself, or sends a handoff;
+- moves the object to a stage its reply does not move on;
+- creates an object;
+- has a reply that records the change without a precondition on `params.ok`: it also runs, with
+  `ok: false`, for a call that did not happen.
+
+Prefer to keep the stage while the call is open. With a stage in between, a call that did not happen
+leaves the object there, which then shows as drift for a person to resolve. A reaction or timer on such
+a stage acts before the change is confirmed.
 
 **A person records that the system allows it.** `--confirm-binding` asks where you checked the system's
 terms (or give `--terms "<link or note>"`) and keeps it in `confirmed.terms`. Without it, a screen's
