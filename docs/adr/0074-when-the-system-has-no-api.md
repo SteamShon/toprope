@@ -254,7 +254,8 @@ the call, as an event of its own (`EffectReportedByPerson`), so no rule or repor
      - The id is the effect's id and a random part, kept with the call: two stores in front of one
        executor may hold an effect of the same id.
      - With `run_status`, an answer that is an error does not mean the run ended, so the proxy asks.
-     - Anything else the tool answers, or no answer, counts as `unknown`.
+     - Anything else the tool answers counts as `unknown`. When it does not answer, or answers with an
+       error, nothing is settled: it may be busy with that run. It is asked again at the next look.
   3. An example executor (Playwright, a written procedure) in front of a stand-in console, and
      evidence.
   4. A person as the executor, in the shell.

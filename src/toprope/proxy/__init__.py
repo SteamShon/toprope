@@ -1384,7 +1384,7 @@ def _screen_says(ex: Any, tb: ToolBinding, eid: str, says: bool | str, ans: dict
         return f"the page does not show {', '.join(gone)}, which it showed before the call"
     ended = next((e.at for e in evs if e.payload.get("ended")), None)
     if ended is None:
-        return "the object is as before, but the run gave no answer and may still be running; a person decides"
+        return "the object is as before, but nothing says that the run ended, so it may still be running; a person decides"
     wait = duration(tb.read_back.get("settle_after"))
     if wait is None:
         return "the object is as before, and the binding does not say how long a change may take (`settle_after`)"
@@ -1394,18 +1394,19 @@ def _screen_says(ex: Any, tb: ToolBinding, eid: str, says: bool | str, ans: dict
 
 
 def _run_state(upstream: Upstream, tool: str, rid: str) -> str | dict[str, Any]:
-    """What the executor says of a run: `running`, `ended` or `unknown`, or, when it ended without
-    submitting, the error its call is settled with. Anything it does not say plainly is `unknown`."""
+    """What the executor says of a run: `running`, `ended`, `unknown` (or anything it does not say
+    plainly), or `silent` when it did not answer. When the run ended without submitting, the error
+    its call is settled with."""
     try:
         res = upstream.call(tool, {RUN: rid})
-    except Exception:                                             # noqa: BLE001 - it could not say
-        return "unknown"
+    except Exception:                                             # noqa: BLE001 - it may be busy with the run
+        return "silent"
+    if getattr(res, "is_error", False):
+        return "silent"
     said = answer(res)                                            # this tool speaks of the run, not of a page: JSON text will do
-    if getattr(res, "is_error", False) or said.get("status") not in ("running", "ended"):
-        return "unknown"
-    if said["status"] == "ended" and said.get("submitted") is False:
+    if said.get("status") == "ended" and said.get("submitted") is False:
         return _not_submitted(said)
-    return said["status"]
+    return said["status"] if said.get("status") in ("running", "ended") else "unknown"
 
 
 def _not_submitted(said: dict[str, Any]) -> dict[str, Any]:
@@ -1432,7 +1433,9 @@ def _find_out(ex: Any, binding: Binding, upstream: Upstream, eid: str, last: Any
     if known is None and binding.run_status and rid and not any(e.payload.get("ended") for e in evs):
         run = _run_state(upstream, binding.run_status, rid)       # before the page is read: one read earlier may be too old
         if run == "running":                                      # whatever the page shows, it may do more
-            return "the run is still going"
+            return "the run is still going; if it never ends, a person decides"
+        if run == "silent":                                       # it may be running, as far as anyone knows
+            return f"{binding.run_status} did not answer, so the run may still be going; it is asked again, or a person decides"
         if isinstance(run, dict):                                 # the lost answer: nothing was submitted
             return _settle(ex, eid, False, run, box=box)
         if run == "ended":

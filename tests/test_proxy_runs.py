@@ -155,14 +155,6 @@ def test_a_run_whose_id_was_never_kept_is_for_a_person(r):
     assert "a person decides" in r.resolve()["still_unknown"][0]["why"] and "run_status" not in asked
 
 
-def test_an_error_from_run_status_says_nothing(r):
-    r.lost(status="ended")
-    real = r.up.call
-    r.up.call = lambda name, args: (CallToolResult(content=[], structured_content={"status": "ended"}, is_error=True)
-                                    if name == "run_status" else real(name, args))
-    assert "a person decides" in r.resolve()["still_unknown"][0]["why"]
-
-
 def test_a_run_that_outlasts_the_wait_is_settled_when_it_ends(r):
     r.shop.slow, r.up.wait = 1.0, 0.3
     text = r.set(15, "k")[1]
@@ -204,15 +196,23 @@ def test_a_run_the_executor_cannot_speak_for_is_for_a_person(r, state):
     assert "a person decides" in r.resolve()["still_unknown"][0]["why"] and len(r.open()) == 1
 
 
-def test_a_status_that_cannot_be_asked_does_not_stop_the_read_back(r):
+def no_answer():
+    raise TimeoutError("slow")
+
+
+@pytest.mark.parametrize("silent", [no_answer, lambda: CallToolResult(content=[], structured_content={"status": "ended"}, is_error=True)])
+def test_a_status_that_is_not_answered_settles_nothing(r, silent):
+    """The executor may be busy with that very run."""
     r.lost(acts=True, status="ended")
     real = r.up.call
+    r.up.call = lambda name, args: silent() if name == "run_status" else real(name, args)
+    assert "did not answer" in r.resolve()["still_unknown"][0]["why"] and len(r.open()) == 1
+    r.back()
+    assert len(r.resolve()["happened"]) == 1 and r.stock() == 15        # asked again
 
-    def call(name, args):
-        if name == "run_status":
-            raise TimeoutError("slow")
-        return real(name, args)
-    r.up.call = call
+
+def test_a_run_nobody_can_speak_for_can_still_be_seen_to_have_happened(r):
+    r.lost(acts=True, status="unknown")
     assert len(r.resolve()["happened"]) == 1 and r.stock() == 15
 
 

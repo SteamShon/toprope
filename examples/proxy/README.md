@@ -251,10 +251,10 @@ upstream: {command: [python, console_executor.py], screen: true, run_status: run
   do more, and would undo a later call.
 - **An error does not say that the run ended**, so the proxy asks. An answer that is not an error does.
 - **`ended` is a promise that the run can change nothing more.** Answer `unknown` when that is not sure: an
-  id the executor does not know, or a run whose process died. Record `running` as soon as the call arrives,
-  even if it has to wait its turn. A person then decides. Keep the run records
+  id the executor does not know, or a run whose process died. A person then decides. Keep the run records
   on disk, since `--resolve` starts an executor process of its own.
-- The executor must answer `run_status` while a run is going.
+- **Record `running` as soon as the call arrives**, even if it has to wait its turn, and answer
+  `run_status` while a run is going. While it does not answer, the call stays held.
 
 **Not sent at all:**
 - The page already shows what `done` asks. A read-back could prove nothing.
