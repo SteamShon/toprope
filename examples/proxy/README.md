@@ -149,12 +149,14 @@ Either way the decision is recorded with who made it. An agent cannot resolve dr
 records drift in the same way when it reads an order before a call. `--sync` runs once; a
 scheduler runs it as often as the domain needs. See `tests/test_proxy_sync.py`.
 
-## A call that got no answer (ADR-0062 §3)
+## A call that got no answer (ADR-0062 §3, ADR-0074 §2)
 
-When the payments server does not answer a refund (a timeout, a dropped connection), the refund
-may or may not have happened. The proxy records the call as **unknown**, never sends it again by
-itself, and refuses further gated calls on that order: a second refund could pay twice. A tool
-can say how to find out:
+When the payments server does not answer a refund (a timeout, a dropped connection), or the proxy
+stops during the call, the refund may or may not have happened. The proxy records each call as sent
+before it sends it, so the call is then **unknown**. It never sends it again by itself, and
+refuses further calls on that order, a timer's included: a second refund could pay twice. While
+the order is held its stage is not compared with the server's, so the call is not taken for
+drift. A tool can say how to find out:
 
 ```yaml
 tools:
@@ -170,12 +172,33 @@ uv run toprope-proxy --resolve --domain shop.domain.yaml --binding binding.yaml 
 
 `--resolve` reads back each unknown call:
 - **It happened:** its reply takes the read-back answer, and the order moves.
-- **It did not:** the call is failed, and the same refund can be sent again with a new key.
-- **The read fails too:** it stays unknown, and the command exits 1.
+- **It did not:** the call is failed, its reply runs with `ok: false`, and the same refund can be
+  sent again with a new key.
+- **The read cannot tell:** it fails, or a value `done` compares is missing or of another type. The
+  call stays unknown, and the command exits 1.
+- **It happened, but the reply is refused** (it needs a field the read does not return, or a rule
+  denies it): it stays unknown. The server changed and the gate has not recorded it. The next
+  `--resolve` tries the reply again. What the server already answered is kept, so a later read
+  never turns it into "did not happen".
 
 A tool without `read_back` waits for a person:
 `--resolve-unknown <effect> --happened yes|no`, with `--identity`. `toprope-run` lists the
-call's status as `unknown`. See `tests/test_proxy_unknown.py`.
+call's status as `unknown`. A person's decision ends the hold, even if the reply is refused. When the
+server itself answered that the call worked, only `yes` is accepted.
+
+An action's second call waits until its first is settled. It holds the object too. The next
+`--resolve` sends it, or a person drops it with `--happened no`. `--resolve-unknown` opens no upstream,
+so run `--resolve` after it. The object is read and checked for drift when the action is decided, and
+not again before a call that waited.
+
+A reaction that meets a held object is noted (`ReactionHeld`) and taken again by the next `--resolve`
+or the proxy's tick after the hold ends, if its `when` still holds. If not, it is dropped
+(`ReactionDropped`).
+
+If a reply does not take `ok`, it cannot tell a call that failed from one that worked, so it runs only
+for one that worked.
+
+See `tests/test_proxy_unknown.py` and `tests/test_proxy_calls.py`.
 
 ## Measuring on a schedule (ADR-0062 §4)
 
@@ -220,7 +243,9 @@ TOPROPE_TOKEN=t-sam uv run toprope-proxy --domain shop.domain.yaml --binding bin
   gated call does, and is written to the audit log.
 - A timer fires once per entry into its state (ADR-0059). A measurement taken again needs a
   stage to leave and re-enter, for example `measured` → `due` on a later timer.
-- A measuring call with no answer is recorded as unknown, as any call is (§3 above).
+- With `load:`, the object is read before a timer's call too, and drift stops it. A call that is
+  held does not use up the timer: it fires at the next tick after the hold ends.
+- A measuring call with no answer is recorded as unknown, as any call is (above).
 
 **2. A scheduler outside Toprope** (cron, a workflow engine). It reads the server itself, then
 calls a gated tool, or `toprope-run`, with its own identity. A declared action records the

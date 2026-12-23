@@ -76,6 +76,9 @@ class Outcome:
     reason: str | None = None
     state: dict[str, Any] | None = None
     events: tuple[Event, ...] = ()
+    # Not decided yet: an upstream call on the object is open, or the object could not be read or
+    # drifted (ADR-0074 §2). Nothing was recorded, and the same command can be sent again.
+    held: bool = False
 
     @property
     def ok(self) -> bool:

@@ -52,6 +52,11 @@ class EventStore(ABC):
         finished, "pending" if another call holds the claim, or None if this call now holds it."""
 
     @abstractmethod
+    def claimed(self, key: tuple[Any, ...]) -> bool:
+        """Whether the key is claimed or finished. It claims nothing, so a process that stops
+        after asking leaves no key stuck."""
+
+    @abstractmethod
     def remember(self, key: tuple[Any, ...], outcome: Outcome) -> None:
         """Store the final outcome for a claimed key."""
 
@@ -104,6 +109,9 @@ class MemoryEventStore(EventStore):
             return "pending" if v == "pending" else outcome_from_json(v)
         self._idem[key] = "pending"
         return None
+
+    def claimed(self, key) -> bool:
+        return key in self._idem
 
     def remember(self, key, outcome: Outcome) -> None:
         self._idem[key] = outcome_to_json(outcome)

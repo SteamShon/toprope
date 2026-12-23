@@ -23,15 +23,11 @@ gated call on that object is refused until a person decides:
     TOPROPE_TOKEN=t-dana toprope-proxy --resolve-drift O-3 --keep server --domain shop.domain.yaml \
         --binding binding.yaml --store sqlite:shop.db --identity static:tokens.yaml
 
-A call that got no answer is recorded as unknown, and calls on its object are held until it is
-found out: `--resolve` reads each one back with its tool's `read_back: {tool, done}`, and a person
-decides one that cannot be read back with `--resolve-unknown <effect> --happened yes|no`.
-
     TOPROPE_TOKEN=t-dana toprope-proxy --confirm-binding --domain shop.domain.yaml \
         --binding binding.yaml --identity static:tokens.yaml
 
-A call that got no answer is recorded as unknown, and calls on its object are held until it is
-found out: `--resolve` reads each one back with its tool's `read_back: {tool, done}`, and a person
+A call that got no answer, or that the proxy stopped in, is unknown, and calls on its object are
+held until it is found out, whoever makes them: `--resolve` reads each one back with its tool's `read_back: {tool, done}`, and a person
 decides one that cannot be read back with `--resolve-unknown <effect> --happened yes|no`.
 
 `--tick-every SECONDS` fires due timers while serving, in the proxy's process: a timer's action
@@ -125,8 +121,8 @@ def _record(a) -> None:
     from ..adapters.mcp.cli import open_identity, open_store
     from ..decl import load_domain
     from ..exec import Execution
-    from . import (Binding, StoreLock, Upstream, UpstreamServices, resolve_drift, resolve_unknown,
-                   resolve_unknown_by_person, sync)
+    from . import (Binding, StoreLock, Upstream, UpstreamServices, guard, resolve_drift,
+                   resolve_unknown, resolve_unknown_by_person, sync)
     if not a.store:
         raise SystemExit(fixed("--sync, --resolve and the person's decisions need --store",
                                "give the store the proxy serves from"))
@@ -170,6 +166,7 @@ def _record(a) -> None:
             raise SystemExit(1)
         ex = Execution(domain, open_store(a.store), open_identity(a.identity) if a.identity else None,
                        services=UpstreamServices(upstream))
+        guard(ex, binding, upstream, a.audit)      # a settled call's reply may set off another
         with lock:
             report = sync(ex, binding, upstream) if a.sync else resolve_unknown(ex, binding, upstream)
     finally:
