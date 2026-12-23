@@ -6,7 +6,7 @@ this page); plans live in [`roadmap.md`](roadmap.md) and the milestone and exper
 Every PR into `develop` or an `umbrella/*` branch fixes any line here it makes untrue, or says
 why not; each release trims it ([`AGENTS.md`](../AGENTS.md), "Progress").
 
-Updated: 2026-12-08 · Cleaned for release: `v0.4.0`
+Updated: 2026-12-23 · Cleaned for release: `v0.4.0`
 
 Legend: ✅ done · 🟡 in part · ⬜ not started
 
@@ -201,6 +201,10 @@ schema, and each still waits on M0b or an ADR.
 
 ## Open questions
 
+- ADR-0074 (proposed): systems without an API, worked through their screen by an executor behind the
+  gate. Its four open points are the researcher's. Three faults it names are reproduced on today's
+  `toprope-proxy`: a false success moves the object, an error after the act lets a retry do it twice, and a
+  run that outlasts the wait is settled as not happened.
 - ADR-0069 (accepted, #340): which way carries most differences in flow shape, a domain's
   optional stages or a company's assembly? Decided later from the cases the PoC rerun classifies.
 - ADR-0070 (accepted): does the cost of knowing the current state (a question that takes a week
