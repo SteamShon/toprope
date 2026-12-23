@@ -261,13 +261,18 @@ class Outbox:
                 return {"id": p.id, "result": "pending",
                         "reason": fixed(f"{held[0]} on {p.event.stream} is not settled",
                                         "settle it with `toprope-proxy --resolve`, which then sends this one")}
+            last = self.resolution(p.id, "effect")
+            if last is not None and self.ex._moved_since(p.event.stream, p.event.version):     # it waited, too long
+                return self.settle(p, svc.failure(fixed(f"{p.event.stream} moved on while the call waited; nothing was sent",
+                                                        "take the action again, if it still applies")))
             try:
                 keep, why = self.ex.before_send(p, read) if self.ex.before_send is not None else (None, None)
             except NotSent as e:
-                if self.resolution(p.id, "effect") is None:
+                if last is None:
                     self._add(p, WAITING, {**call, "for": None})
                 return {"id": p.id, "result": "pending",
-                        "reason": fixed(str(e), "`toprope-proxy --resolve`, or the next call on the object, sends it")}
+                        "reason": fixed(str(e), "once it can be read, the next look sends the call; or a person drops it "
+                                        f"with `toprope-proxy --resolve-unknown {p.id} --happened no`")}
             if why is not None:               # not sent: a read-back could not tell what it did
                 return self.settle(p, svc.failure(why), how=keep)
             if not self._mark_sent(p, {**call, **(keep or {})}):  # someone else sent it: theirs to settle
@@ -304,7 +309,8 @@ class Outbox:
         self.ex.store.append(p.stream, len(so_far), [self._event(p, etype, detail, actor)])
 
     def send_waiting(self, oid: str | None = None) -> list[dict[str, Any]]:
-        """Send each call that waited for an earlier one on its object (`oid`, or any), now settled."""
+        """Send each call that waited (on `oid`, or any object), if it can be sent now. A `reason`
+        says why one still waits."""
         report = []
         for stream in self.ex.store.streams():
             if not stream.startswith(EFFECT_PREFIX):
@@ -314,8 +320,9 @@ class Outbox:
                 continue
             p = self.entry(last)
             rep = self.ex._dispatch_events([p.event])
-            if rep and rep[0]["result"] != "pending":
-                report.append({"effect": p.id, "object": p.event.stream, "result": self.resolution(p.id, "effect").type})
+            if rep:
+                report.append({"effect": p.id, "object": p.event.stream, "result": self.resolution(p.id, "effect").type,
+                               **({"reason": rep[0]["reason"]} if rep[0]["result"] == "pending" else {})})
         return report
 
     def entry(self, e: Event) -> Pending:

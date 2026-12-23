@@ -225,8 +225,12 @@ the call, as an event of its own (`EffectReportedByPerson`), so no rule or repor
      - What may not be recorded early is checked for every action that calls the screen, not only the
        one its tool is bound to. A stage counts as a fact the action sets: the action may move the object
        only to a stage a reply moves on. A handoff may not leave with the action either, and a reply
-       that records the change must have a precondition on `params.ok`.
-     - If the object cannot be read just before a call, the call waits and is tried again.
+       that records something must have a precondition that fails when `params.ok` is false. A
+       reply only the kernel takes may set facts beside its next call: its own is confirmed.
+     - If the object cannot be read just before a call, the call waits and is tried again. A
+       call that waited, for this or for an earlier one, is not sent once the object has changed stage.
+     - An upstream call set off while a reply is applied is sent after it, at the reaction depth it was
+       made at (ADR-0059).
      - The proxy refuses a page whose `id` is another object's. A page that names no object is the
        executor's to check, as §3 says.
      - `settle_after` counts to when the read-back was asked for, since its page may be that old.

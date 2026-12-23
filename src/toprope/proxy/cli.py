@@ -181,7 +181,7 @@ def _record(a) -> None:
     finally:
         upstream.close()
     print(json.dumps(report, indent=2, default=str))
-    if report.get("drift") or report.get("still_unknown"):
+    if report.get("drift") or report.get("still_unknown") or report.get("waiting"):
         raise SystemExit(1)
 
 

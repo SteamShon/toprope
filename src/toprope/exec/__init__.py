@@ -40,7 +40,7 @@ class Execution:
         self.accepts = accepts
         self.services = services          # KernelServices: runs this domain's kernel calls (ADR-0028)
         self._dispatching = False
-        self._later: list[Event] = []      # what replies and their reactions set off during a dispatch
+        self._later: list[tuple[int, Event]] = []   # upstream calls set off during a dispatch, and at what depth
         self._reaction_depth = 0
         # Asked before a command whose action calls an upstream tool (ADR-0074 §2), whoever takes it:
         # (action, target, actor) -> why it may not be sent, or None. `toprope.proxy.guard` sets it
@@ -369,8 +369,9 @@ class Execution:
         self._react(out)
         if ((self.transport is not None or self.services is not None)
                 and any(e.kind == "outbox" for e in out.events)):
-            if self._dispatching:              # sent by the dispatch that is running, after what it is at
-                self._later += [e for e in out.events if e.kind == "outbox"]
+            if self._dispatching:              # an upstream call holds its object: sent after the one it is at
+                self._later += [(self._reaction_depth, e) for e in out.events if e.type == "EffectRequested"
+                                and e.payload["service"].startswith("mcp:")]
                 return out
             try:
                 self._dispatch_events(list(out.events))
@@ -380,25 +381,27 @@ class Execution:
 
     def _dispatch_events(self, events: list[Event], limit: int = 100) -> list[dict[str, Any]]:
         """Send the outbox entries these events created, then those their kernel replies
-        create, without scanning the store (`dispatch()` does that, for retries)."""
+        create, without scanning the store (`dispatch()` does that, for retries). Each runs at the
+        reaction depth it was made at, so reactions that go through calls stop where others do."""
         from ..handoff import Outbox, pending_of
         box, report = Outbox(self), []
-        queue = [pending_of(e) for e in events if e.kind == "outbox"]
+        start = self._reaction_depth
+        queue = [(start, pending_of(e)) for e in events if e.kind == "outbox"]
         seen: set[str] = set()                 # an entry is tried once in a dispatch
         self._dispatching, self._later = True, []
         try:
             while queue and len(report) < limit:
-                p = queue.pop(0)
+                self._reaction_depth, p = queue.pop(0)
                 if p.id not in seen:
                     seen.add(p.id)
                     rep, follow = box.process(p, self.transport, self.services)
                     if rep is not None:
                         report.append(rep)
-                    queue += [pending_of(e) for e in follow if e.kind == "outbox"]
+                    queue += [(self._reaction_depth, pending_of(e)) for e in follow if e.kind == "outbox"]
                 later, self._later = self._later, []
-                queue += [pending_of(e) for e in later]
+                queue += [(depth, pending_of(e)) for depth, e in later]
         finally:
-            self._dispatching = False
+            self._dispatching, self._reaction_depth = False, start
         return report
 
     def dispatch(self, rounds: int = 20) -> list[dict[str, Any]]:

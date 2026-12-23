@@ -241,8 +241,9 @@ the structured content `{"submitted": false, "reason": "…"}`. Only that settle
 - An `unchanged` field is not on the page.
 
 If the object cannot be read just before a call (an action's second one, say), the call waits, and the
-next look sends it. A read tool should return the object's `id`: an answer about another object is
-never used.
+next look sends it. `--resolve` lists it under `waiting`. If the object moves to another stage first,
+the call is not sent. A read tool should return the object's id, as `id` or as the field `sync` names:
+an answer about another object is never used.
 
 `done` may also compare with `before`, for a change that adds a record:
 `answer.last_adjustment != before.last_adjustment and answer.last_adjustment_qty == params.add`. Where
@@ -254,8 +255,10 @@ action that calls a screen's tool, a timer's included:
 - sets a fact itself, or sends a handoff;
 - moves the object to a stage its reply does not move on;
 - creates an object;
-- has a reply that records the change without a precondition on `params.ok`: it also runs, with
-  `ok: false`, for a call that did not happen.
+- has a reply that records something without a precondition that needs `params.ok == true`: it also
+  runs, with `ok: false`, for a call that did not happen.
+
+A reply may set facts and then make the next call itself, since its own call is confirmed.
 
 Prefer to keep the stage while the call is open. With a stage in between, a call that did not happen
 leaves the object there, which then shows as drift for a person to resolve. A reaction or timer on such

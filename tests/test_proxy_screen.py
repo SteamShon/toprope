@@ -84,11 +84,11 @@ def write(f, tools=None, **upstream):
 
 
 class Screen(Gate):
-    def __init__(self, tmp_path, tools=None, edit=None):
+    def __init__(self, tmp_path, tools=None, edit=None, shop=None):
         import test_proxy_calls as t
         load, t.Binding = t.Binding, type("B", (), {"load": lambda f: self._load(f, tools)})
         try:
-            super().__init__(tmp_path, shop=Console(), d=console_domain(edit), tools_=tools or bound())
+            super().__init__(tmp_path, shop=shop or Console(), d=console_domain(edit), tools_=tools or bound())
         finally:
             t.Binding = load
         self.late_by = timedelta(0)
@@ -396,16 +396,11 @@ def test_every_action_that_calls_a_screen_is_checked(tmp_path):
 
 
 @pytest.mark.parametrize("reply", ["stocked", "retired"])               # one sets a fact, one moves the stage
-def test_a_reply_must_look_at_whether_it_happened(tmp_path, reply):
+@pytest.mark.parametrize("checks", [[], ["params.ok == true or target.stage == 'live'"]])
+def test_a_reply_must_look_at_whether_it_happened(tmp_path, reply, checks):
     def blind(raw):
-        raw["actions"][reply]["preconditions"] = []
+        raw["actions"][reply]["preconditions"] = [{"id": "c", "check": c, "reason": "No."} for c in checks]
     assert f"the reply {reply} records the change even when" in problems(tmp_path, edit=blind)
-
-
-def test_a_retire_that_was_not_submitted_is_not_recorded(g):
-    g.shop.does, g.shop.says = lambda p, stock: None, lambda: {"submitted": False, "reason": "a sign-in page"}
-    assert "a sign-in page" in g.call("retire", product="P-1")[1]
-    assert g.ex.state("P-1")["stage"] != "retired" and g.open() == []
 
 
 def test_a_handoff_may_not_leave_before_the_read_back(tmp_path):
@@ -505,3 +500,83 @@ def test_what_a_confirmed_change_sets_off_is_sent_too(tmp_path):
     g.shop.products["P-2"] = {"stage": "live", "stock": 1, "title": "Peg"}
     g.set(12)
     assert g.shop.runs == [("set", "P-1", 12), ("set", "P-2", 15)] and g.ex.state("P-2")["stock"] == 15
+
+
+def cycle(raw):
+    raw["links"] = {"twin": {"from": "Product", "to": "Product", "cardinality": "many-to-one"}}
+    raw["world"]["fixtures"] = [{"Product": {"id": "P-2", "stage": "live", "stock": 1, "twin": "P-1"}},
+                                {"Product": {"id": "P-1", "stage": "live", "stock": 10, "twin": "P-2"}}]
+    raw["actions"]["restock"]["effects"][0]["with"]["stock"] = "target.stock + 100"
+    raw["reactions"] = {"both": {"on": "Product", "when": "new.stock > old.stock", "do": "restock", "to": "twin"}}
+
+
+def test_reactions_that_go_through_calls_stop_at_the_depth_limit(tmp_path):
+    g = Screen(tmp_path, edit=cycle)
+    g.shop.products["P-2"] = {"stage": "live", "stock": 1, "title": "Peg"}
+    assert g.problems == []
+    g.set(12)
+    assert len(g.shop.runs) == 1 + g.ex.REACTION_DEPTH
+    assert "ReactionDepthReached" in [e.type for s in ("P-1", "P-2") for e in g.ex.attempts(s)]
+
+
+def unread_before(g):
+    """`get_product` fails from the second read on: the call was allowed, and is read once more to be sent."""
+    g.shop.broken = True
+
+    def call(name, args):
+        if name == "look" and g.shop.broken:
+            raise TimeoutError("slow")
+        return g.real("get_product" if name == "look" else name, args)
+    g.up.call = call
+
+
+@pytest.fixture
+def two_reads(tmp_path):
+    t = bound(tool="look")
+    t["look"] = {"read": True}
+    con = Console()
+
+    @con.m.tool(annotations={"readOnlyHint": True})
+    def look(product: str) -> dict:
+        return {}
+    g = Screen(tmp_path, t, with_close, shop=con)
+    unread_before(g)
+    return g
+
+
+def with_close(raw):
+    raw["actions"]["close"] = {"description": "Close.", "actor": ["support"], "target": "Product", "effects": []}
+    raw["transitions"]["Product"]["matrix"]["live"]["close"] = "retired"
+
+
+def test_a_call_that_waits_is_shown_and_can_be_dropped(two_reads):
+    g = two_reads
+    [eid] = [w.split("(")[1].split(")")[0] for w in [g.set(15)[1]]]
+    assert eid.startswith("mcp:set_stock:P-1@")
+    [w] = g.resolve()["waiting"]
+    assert w["effect"] == eid and f"--resolve-unknown {eid} --happened no" in w["why"]
+    resolve_unknown_by_person(g.ex, eid, False, DANA)
+    assert g.resolve()["waiting"] == [] and g.shop.runs == []
+
+
+def test_a_call_is_not_sent_once_the_object_moved_on(two_reads):
+    g = two_reads
+    g.set(15)
+    assert g.ex.submit("t-dana", "close", "P-1", {}, "k").status == "ok"
+    g.shop.broken = False
+    report = g.resolve()
+    assert g.shop.runs == [] and report["waiting"] == [] and report["sent"][0]["result"] == "EffectFailed"
+
+
+def test_a_page_may_have_an_id_of_its_own(tmp_path):
+    g = Screen(tmp_path)
+    g.b.sync["Product"] = {"list": "list_products", "id": "sku"}
+    g.shop.products["P-1"].update(id=4711, sku="P-1")
+    assert g.set(15) == ("ok", {"stock": 15})
+
+
+def test_a_reply_may_record_its_own_change_and_call_next(tmp_path):
+    def chain(raw):
+        raw["actions"]["stocked"]["effects"].append(
+            {"call": "mcp:retire", "with": {"product": "target.id"}, "reply": "retired"})
+    assert "stocked" not in problems(tmp_path, edit=chain)

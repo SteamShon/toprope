@@ -429,7 +429,8 @@ coordinate `error:<id>` (ADR-0063 §1); `toprope gaps` lists them.
 | mapping-error: {…} | fix the call's `with` mapping in the declaration |
 | no service {…} in this process | run it where `toprope-proxy` registers that upstream tool |
 | the declaration no longer has the reply {…} | bring {…} back, or let a person end the call with `--resolve-unknown {…} --happened yes\|no` |
-| {…} | `toprope-proxy --resolve`, or the next call on the object, sends it |
+| {…} | once it can be read, the next look sends the call; or a person drops it with `toprope-proxy --resolve-unknown {…} --happened no` |
+| {…} moved on while the call waited; nothing was sent | take the action again, if it still applies |
 | {…} on {…} is not settled | settle it with `toprope-proxy --resolve`, which then sends this one |
 | {…} was already sent | wait for its outcome |
 
@@ -677,10 +678,10 @@ coordinate `error:<id>` (ADR-0063 §1); `toprope gaps` lists them.
 | {…} is an agent; only a person confirms a binding (ADR-0041) | ask the person the agent acts for to run it |
 | {…} is not confirmed yet: the run ended, and reading {…} back did not confirm the change ({…}) | do not send it again: calls on {…} are held while it is read back, at the next call on {…}, by `toprope-proxy --resolve` or its tick; if that never settles it, a person decides with `--resolve-unknown {…} --happened yes\|no` |
 | {…} is not sent yet: it waits for {…}, which is not settled | do not ask again with a new key: `toprope-proxy --resolve` settles that one and then sends this |
-| {…} is not sent yet: {…} could not be read just before it | send the same call again, with the same key: it is then read and sent |
+| {…} is not sent yet: {…} could not be read just before it ({…}) | send the same call again, with the same key: it is sent once the read works. Or a person drops it with `toprope-proxy --resolve-unknown {…} --happened no` |
 | {…} needs `{…}`, the object it acts on | call it again with `{…}` |
 | {…} was allowed but not sent | ask again; nothing was sent upstream |
-| {…} was asked for {…} and answered about {…} | make {…} open the page of the object it is asked for, and return its id as `{…}` |
+| {…} was asked for {…} and answered about {…} | make {…} open the page of the object it is asked for, and return its id as `{…}` (or name the field in `sync: {{…}: {id: ...}}`) |
 | {…} works a system's screen, and nothing says its terms allow that | check the system's terms, then confirm with `--terms "<link or note>"` |
 | {…} {…}: {…} | to try again, call with a new `idempotency_key` |
 | {…}: the confirmation could not be written so that it reads back | write `upstream:`, `tools:` and `sync:` as top-level keys, then confirm again |

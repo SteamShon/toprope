@@ -555,12 +555,23 @@ def _screen_problems(d: Any, binding: Binding) -> list[str]:
             return {p.dotted() for p in paths_read(parse(expr))} if isinstance(expr, str) else set()
         except Exception:                                         # noqa: BLE001 - `validate_domain` names it
             return set()
-    replies: set[str] = set()
-    for an, a in d.actions.items():                               # a timer's, a reaction's and a reply's own calls too
-        calls = {e.reply for e in a.effects if (e.call or "").startswith(UPSTREAM)}
-        if not calls or a.creates:
-            continue
-        replies |= calls
+
+    def needs_ok(check: str) -> bool:                             # false when the call did not happen, whatever else holds
+        try:
+            return decide_done(parse(check), {"params": {"ok": False}}) is False
+        except Exception:                                         # noqa: BLE001 - it asks about more than `ok`
+            return False
+    calling = {an: calls for an, a in d.actions.items()
+               if (calls := {e.reply for e in a.effects if (e.call or "").startswith(UPSTREAM)})}
+    replies = set().union(*calling.values())
+    bound = {tb.action for tb in binding.tools.values() if not tb.read}
+    for an, calls in calling.items():                             # a timer's and a reaction's calls too
+        a = d.actions[an]
+        if a.creates and an not in bound:
+            problems.append(fixed(f"action {an} creates an object and calls a screen, where there is nothing to read before it",
+                                  "create it in the system itself, or through its API or file import"))
+        if a.creates or (an in replies and an not in bound and set(a.actor) == {"external:kernel"}):
+            continue                                              # a reply records its own call, confirmed, and may call next
         if any(e.call is None for e in a.effects):
             problems.append(fixed(f"action {an} sets a fact itself beside its call to a screen, before anything is read back",
                                   "let the reply action set it"))
@@ -581,7 +592,7 @@ def _screen_problems(d: Any, binding: Binding) -> list[str]:
         moves = any(_goes_to(row.get(rn)) - {stage} for stage, row in (tr.matrix if tr else {}).items())
         sets = [v for e in r.effects for v in (e.set or {}).values()]
         blind = [v for v in sets if not reads(v) & {"params.ok", "params.error"}]
-        if "ok" in r.params and (moves or blind) and not any("params.ok" in reads(c.check) for c in r.preconditions):
+        if "ok" in r.params and (moves or blind) and not any(needs_ok(c.check) for c in r.preconditions):
             problems.append(fixed(f"the reply {rn} records the change even when the call did not happen (`ok: false`)",
                                   f"add a precondition to {rn} with the check `params.ok == true`"))
     return problems
@@ -846,7 +857,7 @@ def guard(ex: Any, binding: Binding, upstream: Upstream, audit: str | Path | Non
                          f"check that {target} exists on the server; nothing was sent")
         ex.readings[(target, tb.load)] = res
         try:
-            if binding.screen:
+            if binding.screen and not tb.target_value:
                 _is_page_of(binding, obj_type, target, answer(res), tb.load)
             r = record_from_server(ex, obj_type, target, answer(res), tb.load, tb.text_numbers)
         except ValueError as e:
@@ -923,10 +934,11 @@ def _as_declared(raw: dict[str, Any], kinds: dict[str, str | None], text: bool) 
 
 def _is_page_of(binding: Binding, obj_type: str, oid: str, raw: dict[str, Any], tool: str) -> None:
     """Raises when what a screen's read tool answered names another object."""
-    for k in {"id", (binding.sync.get(obj_type) or {}).get("id", "id")} & set(raw):
-        if str(raw[k]) != oid:
-            raise ValueError(fixed(f"{tool} was asked for {oid} and answered about {raw[k]!r}",
-                                   f"make {tool} open the page of the object it is asked for, and return its id as `{k}`"))
+    k = (binding.sync.get(obj_type) or {}).get("id", "id")
+    if k in raw and str(raw[k]) != oid:
+        raise ValueError(fixed(f"{tool} was asked for {oid} and answered about {raw[k]!r}",
+                               f"make {tool} open the page of the object it is asked for, and return its id as `{k}` "
+                               f"(or name the field in `sync: {{{obj_type}: {{id: ...}}}}`)"))
 
 
 def _reading(ex: Any, binding: Binding, tb: ToolBinding, oid: str, res: Any) -> dict[str, Any]:
@@ -940,7 +952,7 @@ def _reading(ex: Any, binding: Binding, tb: ToolBinding, oid: str, res: Any) -> 
         raise RuntimeError(fixed(f"{rb} answered with text, not an object: {raw['result'][:80]!r}",
                                  "run `--resolve` again once it answers, or let a person decide"))
     obj_type = ex.lookup(oid)[0]
-    if binding.screen:
+    if binding.screen and not tb.target_value:                    # the gate's name for one object is its own
         _is_page_of(binding, obj_type, oid, raw, rb)
     props = ex.d.objects[obj_type].properties
     return _as_declared(raw, {**tb.result, **{k: sp.type for k, sp in props.items()}},
@@ -1023,8 +1035,11 @@ def build_proxy(ex: Any, binding: Binding, upstream: Upstream, credentials: Any,
                 raw = services.last.pop(key(name, requested[0].payload.get("inputs") or {}), None)
             if res and res[-1].type == WAITING:
                 if (w := res[-1].payload.get("for")) is None:
-                    raise ToolError(fixed(f"{name} is not sent yet: {target} could not be read just before it",
-                                          "send the same call again, with the same key: it is then read and sent"))
+                    raise ToolError(fixed(f"{name} is not sent yet: {target} could not be read just before it "
+                                          f"({effect_id(requested[0])})",
+                                          "send the same call again, with the same key: it is sent once the read works. "
+                                          "Or a person drops it with `toprope-proxy --resolve-unknown "
+                                          f"{effect_id(requested[0])} --happened no`"))
                 raise ToolError(fixed(f"{name} is not sent yet: it waits for {w}, which is not settled",
                                       "do not ask again with a new key: `toprope-proxy --resolve` settles that one and "
                                       "then sends this"))
@@ -1107,7 +1122,8 @@ def _settle(ex: Any, eid: str, happened: bool, found: dict[str, Any], *, person:
         kept = {"ok": True, "error": ""} if happened else {
             **{k: empty[t] for k, t in needs.items() if t in empty},
             "ok": False, "error": fixed("it did not happen", "send the call again with a new key")}
-    if person is not None and happened and (reply := ex.d.actions.get(p.event.payload["reply"])) is not None:
+    if (person is not None and happened and (reply := ex.d.actions.get(p.event.payload["reply"])) is not None
+            and not reply.creates):
         now = (ex.lookup(p.event.stream) or (None, {}))[1]        # a person says that it happened, not with what values
         for e in reply.effects:
             for prop, v in (e.set or {}).items():
@@ -1261,9 +1277,9 @@ def resolve_unknown(ex: Any, binding: Binding, upstream: Upstream, *, oid: str |
     ADR-0074 §2). Then send the calls that waited for one, and take the reactions that were held.
     `again` is the proxy's own repeated look at a screen: it leaves alone a call known to have
     happened whose reply was refused (each try is recorded), and held reactions, which a tick takes."""
-    from ..handoff import EFFECT_PREFIX, OPEN, Outbox
+    from ..handoff import EFFECT_PREFIX, OPEN, WAITING, Outbox
     box = Outbox(ex)
-    report: dict[str, Any] = {"happened": [], "did_not_happen": [], "still_unknown": [], "sent": []}
+    report: dict[str, Any] = {"happened": [], "did_not_happen": [], "still_unknown": [], "sent": [], "waiting": []}
     for stream in ex.store.streams():
         if not stream.startswith(EFFECT_PREFIX):
             continue
@@ -1281,7 +1297,9 @@ def resolve_unknown(ex: Any, binding: Binding, upstream: Upstream, *, oid: str |
             report["still_unknown"].append({"effect": eid, "why": r})
         else:
             report["happened" if r["happened"] else "did_not_happen"].append(r)
-    report["sent"] = box.send_waiting(oid)
+    tried = box.send_waiting(oid)
+    report["sent"] = [r for r in tried if r["result"] != WAITING]
+    report["waiting"] = [{"effect": r["effect"], "why": r["reason"]} for r in tried if r["result"] == WAITING]
     if not again:
         report["reactions"] = ex.retry_held()
     return report
