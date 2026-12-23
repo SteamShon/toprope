@@ -5,9 +5,11 @@ from datetime import timedelta
 import pytest
 import yaml
 from mcp.server.mcpserver import MCPServer
+from mcp.types import CallToolResult, TextContent
 
 from test_proxy_calls import _no_leftover_tools  # noqa: F401
 from test_proxy_screen import DANA, Console, Screen, bound, console_domain, write
+from toprope import kernel
 from toprope.proxy import Binding, Ticker, Upstream, check, confirm_binding, register
 
 
@@ -75,8 +77,11 @@ class Running(Screen):
         out = self.set(stock, key)
         self.back()
         [eid] = self.open()
-        self.shop.state[eid] = state
+        self.shop.state[self.run_of(eid)] = state
         return eid, out
+
+    def run_of(self, eid):
+        return self.ex.store.read(f"effect:{eid}")[0].payload["run"]
 
 
 @pytest.fixture
@@ -86,7 +91,7 @@ def r(tmp_path):
     return g
 
 
-def test_the_run_gets_the_effects_id_and_the_agent_does_not_see_it(r):
+def test_each_run_gets_an_id_of_its_own_and_the_agent_does_not_see_it(r):
     from mcp import Client
 
     async def schema():
@@ -95,8 +100,67 @@ def test_the_run_gets_the_effects_id_and_the_agent_does_not_see_it(r):
     s = asyncio.run(schema())
     assert "run" not in s["properties"] and "run" not in s.get("required", [])
     assert r.set(15) == ("ok", {"stock": 15})
-    [rid] = r.shop.ids
-    assert r.events(rid)[0] == "EffectSent"                             # the id names the effect
+    assert r.set(20)[0] == "ok"
+    one, two = r.shop.ids
+    assert one != two and [r.run_of(i.split("#")[0]) for i in (one, two)] == [one, two]     # it names the effect
+
+
+def test_two_stores_in_front_of_one_executor_do_not_share_an_id(tmp_path):
+    ids = []
+    for name in ("a", "b"):
+        (tmp_path / name).mkdir()
+        g = Running(tmp_path / name)
+        assert g.set(15)[0] == "ok"
+        ids += g.shop.ids
+        kernel.UPSTREAM_SERVICES.clear()
+    assert ids[0].split("#")[0] == ids[1].split("#")[0] and ids[0] != ids[1]
+
+
+def test_an_error_does_not_say_that_the_run_ended(r):
+    real = r.up.call
+
+    def call(name, args):
+        if name == "set_stock":
+            r.shop.runs.append(("set", args["product"], args["stock"]))
+            r.shop.state[args["run"]] = {"status": "running"}
+            return CallToolResult(content=[TextContent(type="text", text="page timeout")], is_error=True)
+        return real(name, args)
+    r.up.call = call
+    assert "may still be going" in r.set(15, "k")[1]
+    r.late_by = timedelta(days=1)
+    assert "still going" in r.resolve()["still_unknown"][0]["why"]
+    r.shop.state[r.run_of(r.open()[0])] = {"status": "ended"}
+    r.resolve()
+    r.late_by = timedelta(days=2)
+    assert len(r.resolve()["did_not_happen"]) == 1 and len(r.shop.runs) == 1
+
+
+def test_a_run_still_going_is_held_even_if_the_page_shows_the_change(r):
+    eid, _ = r.lost(acts=True, status="running")
+    assert "still going" in r.resolve()["still_unknown"][0]["why"] and "may still be going" in r.set(15, "k")[1]
+    r.shop.state[r.run_of(eid)] = {"status": "ended"}
+    assert len(r.resolve()["happened"]) == 1 and r.stock() == 15
+
+
+def test_a_run_whose_id_was_never_kept_is_for_a_person(r):
+    """One sent before the binding named `run_status`."""
+    tool = r.b.upstream.pop("run_status")
+    r.lose("set_stock", acts=False)
+    r.set(15, "k")
+    r.back()
+    r.b.upstream["run_status"] = tool
+    asked, real = [], r.up.call
+    r.up.call = lambda name, args: (asked.append(name), real(name, args))[1]
+    r.late_by = timedelta(days=1)
+    assert "a person decides" in r.resolve()["still_unknown"][0]["why"] and "run_status" not in asked
+
+
+def test_an_error_from_run_status_says_nothing(r):
+    r.lost(status="ended")
+    real = r.up.call
+    r.up.call = lambda name, args: (CallToolResult(content=[], structured_content={"status": "ended"}, is_error=True)
+                                    if name == "run_status" else real(name, args))
+    assert "a person decides" in r.resolve()["still_unknown"][0]["why"]
 
 
 def test_a_run_that_outlasts_the_wait_is_settled_when_it_ends(r):
@@ -128,7 +192,7 @@ def test_an_earlier_time_does_not_count_for_settle_after(r):
     r.lost(status="running", submitted=False)                           # not yet: only an ended run can say so
     r.late_by = timedelta(hours=1)
     assert "still going" in r.resolve()["still_unknown"][0]["why"]
-    r.shop.state[r.open()[0]] = {"status": "ended"}
+    r.shop.state[r.run_of(r.open()[0])] = {"status": "ended"}
     assert r.resolve()["did_not_happen"] == []                          # it ended an hour after it was sent, or later
     assert len(r.open()) == 1
 
@@ -161,7 +225,7 @@ def test_a_lost_answer_that_nothing_was_submitted_is_found(r):
 
 def test_the_status_is_asked_before_the_page_is_read(r):
     """A run that ends between the two would otherwise be judged by a page from before it ended."""
-    r.lost(status="running")
+    r.lost(status="ended")
     asked = []
     real = r.up.call
     r.up.call = lambda name, args: (asked.append(name), real(name, args))[1]
@@ -192,6 +256,10 @@ def test_what_run_status_needs(tmp_path):
     t = bound()
     t["set_stock"]["params"] = {"stock": "run"}
     assert "takes its `run` from the declaration" in problems(tmp_path, Runs(), t)
+
+    def named_run(raw):
+        raw["actions"]["set_stock"]["params"]["run"] = {"type": "string"}
+    assert "takes its `run` from the declaration" in problems(tmp_path, Runs(), edit=named_run)
 
 
 @pytest.mark.parametrize("up", [{"run_status": 3}, {"run_status": ""}, {"run_status": "run_status", "screen": False}])

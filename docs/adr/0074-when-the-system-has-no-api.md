@@ -248,7 +248,12 @@ the call, as an event of its own (`EffectReportedByPerson`), so no rule or repor
      - The status is asked before the page is read, so a page is never older than the `ended` it is
        judged with. `settle_after` counts from when `ended` was first heard, which is recorded.
      - `ended` with `submitted: false` settles the call at once, as the lost answer would have.
-     - A read-back can still settle a run as happened while it is going.
+     - While the executor says `running`, nothing is settled, even if the page shows the change: the run
+       may do more, and would undo a later call. A read-back alone can still settle as happened a run
+       nobody can speak for.
+     - The id is the effect's id and a random part, kept with the call: two stores in front of one
+       executor may hold an effect of the same id.
+     - With `run_status`, an answer that is an error does not mean the run ended, so the proxy asks.
      - Anything else the tool answers, or no answer, counts as `unknown`.
   3. An example executor (Playwright, a written procedure) in front of a stand-in console, and
      evidence.

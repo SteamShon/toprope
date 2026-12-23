@@ -668,6 +668,7 @@ coordinate `error:<id>` (ADR-0063 §1); `toprope gaps` lists them.
 | the binding {…}: tool {…}'s `read_back` is `{tool: <read tool>, done: <check>}` | name the read tool that shows whether the call happened, and the check over `answer` and `params` that says it did; for a screen, also `unchanged` and `settle_after` |
 | the binding {…}: tool {…}'s `settle_after` is not a time | write how long the system may take to show a change, e.g. `30s`, `2m` or `1h` |
 | the binding {…}: tool {…}'s `unchanged` is a list of fields | list the read tool's fields the call must leave as they were, e.g. `[title]` |
+| the executor submitted nothing: {…} | deal with what it names, then send the call again with a new key |
 | the upstream MCP server did not start: {…} | check the binding's `upstream` command or URL, and that the server runs on its own |
 | toprope-proxy cannot share its gate over the store {…} (gap `proxy-shared-store-lock`) | use `--store sqlite:FILE` (or `jsonl:DIR`) with a real path; a memory store forgets what was done, and several proxies on one database need a shared lock M0b brings |
 | toprope-proxy needs POSIX file locks, which this system lacks | run the proxy on Linux or macOS |
@@ -685,7 +686,7 @@ coordinate `error:<id>` (ADR-0063 §1); `toprope gaps` lists them.
 | {…} works a system's screen, and nothing says its terms allow that | check the system's terms, then confirm with `--terms "<link or note>"` |
 | {…} {…}: {…} | to try again, call with a new `idempotency_key` |
 | {…}: the confirmation could not be written so that it reads back | write `upstream:`, `tools:` and `sync:` as top-level keys, then confirm again |
-| {…}: the run gave no answer in time and may still be going ({…}) | ask again later with the same key: whether the run ended is asked and {…} is read back first, and nothing is sent twice. If that never settles it, a person decides with `toprope-proxy --resolve-unknown {…} --happened yes\|no` |
+| {…}: the run did not say that it ended, so it may still be going ({…}) | ask again later with the same key: whether the run ended is asked and {…} is read back first, and nothing is sent twice. If that never settles it, a person decides with `toprope-proxy --resolve-unknown {…} --happened yes\|no` |
 | {…}: the same call is still running | ask again in a moment |
 | {…}: the server answered, but {…} was refused, so the gate has not recorded it ({…}) | do not send it again: `toprope-proxy --resolve` reads it back, or a person decides with `--resolve-unknown {…} --happened yes\|no`; calls on {…} are held until then |
 | {…}: the server did not answer ({…}); it may or may not have acted. Recorded as unknown ({…}) | `toprope-proxy --resolve` reads it back, or a person decides with `--resolve-unknown {…} --happened yes\|no`; calls on {…} are held until then |

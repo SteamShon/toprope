@@ -242,12 +242,17 @@ by itself. Name that tool in the binding:
 upstream: {command: [python, console_executor.py], screen: true, run_status: run_status}
 ```
 
-- **Every tool that acts takes the run's id as `run`.** The proxy fills it in, and the agent does not see it.
+- **Every tool that acts takes the run's id as `run`.** The proxy fills it in, a new one for each call,
+  and the agent does not see it.
 - **`run_status(run)`**, read-only, answers `{"status": "running" | "ended" | "unknown"}`. With `ended` it
-  may add `"submitted": false` and a `reason`, as the lost answer would have. The proxy asks it before
-  each read-back, and `settle_after` counts from when it first heard `ended`.
+  may add `"submitted": false` and a `reason`, as the lost answer would have. The proxy asks before it
+  reads the page back, until it hears `ended`. `settle_after` counts from then.
+- **While it says `running`, the call stays held**, even if the page already shows the change: the run may
+  do more, and would undo a later call.
+- **An error does not say that the run ended**, so the proxy asks. An answer that is not an error does.
 - **`ended` is a promise that the run can change nothing more.** Answer `unknown` when that is not sure: an
-  id the executor does not know, or a run whose process died. A person then decides. Keep the run records
+  id the executor does not know, or a run whose process died. Record `running` as soon as the call arrives,
+  even if it has to wait its turn. A person then decides. Keep the run records
   on disk, since `--resolve` starts an executor process of its own.
 - The executor must answer `run_status` while a run is going.
 

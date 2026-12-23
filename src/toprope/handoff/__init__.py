@@ -282,8 +282,8 @@ class Outbox:
             result = (svc.failure(fixed(f"mapping-error: {pl['error']}", "fix the call's `with` mapping in the declaration"))
                       if pl.get("error")
                       else services.call(pl["service"], pl["inputs"], caller=p.event.actor))
-        except Unconfirmed as e:              # a screen's run ended: only a read-back says what it did
-            self._resolve(p, "EffectUnknown", {**call, "status": "unknown", "code": "unconfirmed", "ended": True,
+        except Unconfirmed as e:              # a screen: only a read-back says what the run did
+            self._resolve(p, "EffectUnknown", {**call, "status": "unknown", "code": "unconfirmed", "ended": e.ended,
                                                "reason": str(e)})
             if self.ex.read_back is not None:
                 self.ex.read_back(self, p)

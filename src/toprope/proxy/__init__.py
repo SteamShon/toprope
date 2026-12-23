@@ -44,6 +44,7 @@ import json
 import os
 import re
 import threading
+import uuid
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -308,7 +309,7 @@ class UpstreamServices(KernelServices):
         self.upstream, self.fallback = upstream, fallback
         self.last: dict[str, Any] = {}
         self.screen = False                    # the server works a screen: its word is not the result
-        self.run_id: str | None = None         # the effect being sent, for a server that says whether a run ended
+        self.run_id: str | None = None         # of the call being sent, for a server that says whether a run ended
         self.text_numbers: set[str] = set()    # tools whose answers carry numbers as text (`text_numbers: true`)
 
     def run(self, service: str, inputs: dict[str, Any]) -> dict[str, Any]:
@@ -329,9 +330,10 @@ class UpstreamServices(KernelServices):
         if self.screen:                                           # ADR-0074 §3
             said = getattr(res, "structured_content", None)
             if isinstance(said, dict) and said.get("submitted") is False:
-                return {"ok": False, "error": _not_submitted(said)}
+                return {"ok": False, **_not_submitted(said)}
             from ..kernel.services import Unconfirmed
-            raise Unconfirmed(str(data.get("result") or data)[:300] if getattr(res, "is_error", False) else "")
+            failed = getattr(res, "is_error", False)              # an error may be a timeout on the executor's side
+            raise Unconfirmed(str(data.get("result") or data)[:300] if failed else "", ended=not (failed and self.run_id))
         if getattr(res, "is_error", False):
             return {"ok": False, "error": str(data.get("result") or data)}
         if tool not in self.text_numbers:
@@ -466,7 +468,7 @@ def _run_status_problems(d: Any, binding: Binding, tools: dict[str, Any]) -> lis
         if not takes_run(tools[tn]):
             problems.append(fixed(f"{tn} takes no `{RUN}`, so {name} could not say whether its run ended",
                                   f"have {tn} take the run's id as `{RUN}`, or leave `run_status` out"))
-        elif RUN in {tb.target, *tb.params.values(), *((call.with_ or {}) if call else {})}:
+        elif RUN in {tb.target, *(tb.params.get(p, p) for p in (a.params if a else [])), *((call.with_ or {}) if call else {})}:
             problems.append(fixed(f"{tn} takes its `{RUN}` from the declaration, and the proxy fills it with the run's id",
                                   "give the tool's own argument another name"))
     return problems
@@ -918,8 +920,6 @@ def guard(ex: Any, binding: Binding, upstream: Upstream, audit: str | Path | Non
         may not be sent: a read-back could not tell what it did (ADR-0074 §3)."""
         name, oid = p.event.payload["service"][len(UPSTREAM):], p.event.stream
         tb = binding.tools.get(name)
-        if binding.run_status and isinstance(ex.services, UpstreamServices):
-            ex.services.run_id = p.id
         if tb is None or not tb.read_back:
             return None, None
         rb = tb.read_back["tool"]
@@ -953,6 +953,9 @@ def guard(ex: Any, binding: Binding, upstream: Upstream, audit: str | Path | Non
             kept["cannot_tell"] = already                         # it names values: not for the agent (ADR-0073)
             return kept, fixed("`done` cannot be decided on the page as it is before the call, so a read-back could not show "
                                "what the call did; nothing was sent", "say in `done` what a missing value means, e.g. `exists(answer.x) and …`")
+        if binding.run_status and isinstance(ex.services, UpstreamServices):
+            # another store in front of the same executor may have an effect of the same name
+            kept["run"] = ex.services.run_id = f"{p.id}#{uuid.uuid4().hex[:12]}"
         return kept, None
 
     def read_back(box: Any, p: Any) -> None:
@@ -1091,7 +1094,7 @@ def build_proxy(ex: Any, binding: Binding, upstream: Upstream, credentials: Any,
                 raise ToolError(fixed(f"{name} was allowed but not sent", "ask again; nothing was sent upstream"))
             result = res[-1].payload.get("result") or {}
             eid = effect_id(requested[0])
-            if binding.screen and res[-1].payload.get("code") == "unconfirmed":
+            if binding.screen and res[-1].payload.get("code") == "unconfirmed" and res[-1].payload.get("ended"):
                 raise ToolError(fixed(f"{name} is not confirmed yet: the run ended, and reading {target} back did not "
                                       f"confirm the change ({eid})",
                                       f"do not send it again: calls on {target} are held while it is read back, at the next "
@@ -1106,7 +1109,7 @@ def build_proxy(ex: Any, binding: Binding, upstream: Upstream, credentials: Any,
                                       f"with `--resolve-unknown {eid} --happened yes|no`; calls on {target} are held "
                                       "until then"))
             if res[-1].type in OPEN and binding.run_status:
-                raise ToolError(fixed(f"{name}: the run gave no answer in time and may still be going ({eid})",
+                raise ToolError(fixed(f"{name}: the run did not say that it ended, so it may still be going ({eid})",
                                       "ask again later with the same key: whether the run ended is asked and "
                                       f"{target} is read back first, and nothing is sent twice. If that never settles it, a "
                                       f"person decides with `toprope-proxy --resolve-unknown {eid} --happened yes|no`"))
@@ -1354,12 +1357,10 @@ def resolve_unknown(ex: Any, binding: Binding, upstream: Upstream, *, oid: str |
     return report
 
 
-def _screen_says(ex: Any, tb: ToolBinding, eid: str, says: bool | str, ans: dict[str, Any], asked: Any,
-                 run: str | None = None) -> bool | str:
+def _screen_says(ex: Any, tb: ToolBinding, eid: str, says: bool | str, ans: dict[str, Any], asked: Any) -> bool | str:
     """What a screen's read-back settles a call as, or why it settles nothing (ADR-0074 §3). A false
     `done` alone is no "did not happen": someone else may have changed the object after it landed.
-    `asked` is when the read-back was asked for: the page may be as old as that. `run` is what the
-    executor said of a run that gave no answer."""
+    `asked` is when the read-back was asked for: the page may be as old as that."""
     from ..handoff import EFFECT_PREFIX
     evs = ex.store.read(f"{EFFECT_PREFIX}{eid}")
     before = next((e.payload["before"] for e in evs if "before" in e.payload), None)
@@ -1382,8 +1383,6 @@ def _screen_says(ex: Any, tb: ToolBinding, eid: str, says: bool | str, ans: dict
     if gone := [k for k in shows if k not in ans]:                 # another page: it is no sign of anything
         return f"the page does not show {', '.join(gone)}, which it showed before the call"
     ended = next((e.at for e in evs if e.payload.get("ended")), None)
-    if ended is None and run == "running":
-        return "the object is as before, and the run is still going"
     if ended is None:
         return "the object is as before, but the run gave no answer and may still be running; a person decides"
     wait = duration(tb.read_back.get("settle_after"))
@@ -1394,24 +1393,24 @@ def _screen_says(ex: Any, tb: ToolBinding, eid: str, says: bool | str, ans: dict
     return False
 
 
-def _run_state(upstream: Upstream, tool: str, eid: str) -> str | dict[str, Any]:
+def _run_state(upstream: Upstream, tool: str, rid: str) -> str | dict[str, Any]:
     """What the executor says of a run: `running`, `ended` or `unknown`, or, when it ended without
     submitting, the error its call is settled with. Anything it does not say plainly is `unknown`."""
     try:
-        res = upstream.call(tool, {RUN: eid})
+        res = upstream.call(tool, {RUN: rid})
     except Exception:                                             # noqa: BLE001 - it could not say
         return "unknown"
     said = answer(res)                                            # this tool speaks of the run, not of a page: JSON text will do
     if getattr(res, "is_error", False) or said.get("status") not in ("running", "ended"):
         return "unknown"
     if said["status"] == "ended" and said.get("submitted") is False:
-        return {"error": _not_submitted(said)}
+        return _not_submitted(said)
     return said["status"]
 
 
-def _not_submitted(said: dict[str, Any]) -> str:
-    return fixed(f"the executor submitted nothing: {said.get('reason') or 'it gave no reason'}",
-                 "deal with what it names, then send the call again with a new key")
+def _not_submitted(said: dict[str, Any]) -> dict[str, Any]:
+    return {"error": fixed(f"the executor submitted nothing: {said.get('reason') or 'it gave no reason'}",
+                           "deal with what it names, then send the call again with a new key")}
 
 
 def _find_out(ex: Any, binding: Binding, upstream: Upstream, eid: str, last: Any,
@@ -1425,11 +1424,15 @@ def _find_out(ex: Any, binding: Binding, upstream: Upstream, eid: str, last: Any
     # What is known already comes first: the server's answer, or what an earlier settling found. A
     # later look at the object cannot take it back; it only adds what the reply still needs.
     known = (pl.get("result") or {}).get("ok")
-    done, ans, found, run = known, {}, {}, None
+    done, ans, found = known, {}, {}
     if known is None and (tb is None or not tb.read_back):
         return f"{tool} has no `read_back`; a person decides"
-    if known is None and binding.run_status and not any(e.payload.get("ended") for e in ex.store.read(last.stream)):
-        run = _run_state(upstream, binding.run_status, eid)       # before the page is read: one read earlier may be too old
+    evs = ex.store.read(last.stream)
+    rid = next((e.payload["run"] for e in evs if "run" in e.payload), None)
+    if known is None and binding.run_status and rid and not any(e.payload.get("ended") for e in evs):
+        run = _run_state(upstream, binding.run_status, rid)       # before the page is read: one read earlier may be too old
+        if run == "running":                                      # whatever the page shows, it may do more
+            return "the run is still going"
         if isinstance(run, dict):                                 # the lost answer: nothing was submitted
             return _settle(ex, eid, False, run, box=box)
         if run == "ended":
@@ -1447,7 +1450,7 @@ def _find_out(ex: Any, binding: Binding, upstream: Upstream, eid: str, last: Any
                 roots["before"] = next((e.payload["before"] for e in ex.store.read(last.stream) if "before" in e.payload), {})
             says = decide_done(_done(tb), roots, text)
             if binding.screen and known is None:
-                says = _screen_says(ex, tb, eid, says, ans, asked, run)
+                says = _screen_says(ex, tb, eid, says, ans, asked)
         except Exception as e:                                      # noqa: BLE001 - still no answer: stays unknown
             says = f"{type(e).__name__}: {e}"
         if says is True and reply is not None:                      # never `id`: it names what was read, not what is made
