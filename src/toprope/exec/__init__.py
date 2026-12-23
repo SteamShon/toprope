@@ -45,6 +45,15 @@ class Execution:
         # (action, target, actor) -> why it may not be sent, or None. `toprope.proxy.guard` sets it
         # to read the object from the server and to stop at drift.
         self.before_call: Callable[[str, str, Actor], Outcome | None] | None = None
+        # What `before_call` just read, by (object, read tool), for the one call it was read for.
+        self.readings: dict[tuple[str, str], Any] = {}
+        # Asked just before an upstream call is sent, with those readings: (entry, readings) ->
+        # (what to keep of the object as it is before the call, why it may not be sent or None).
+        self.before_send: Callable[[Any, dict[tuple[str, str], Any]], tuple[Any, str | None]] | None = None
+        # Called when a screen's run ended (ADR-0074 §3): (outbox, entry) -> settles it if a read-back can.
+        self.read_back: Callable[[Any, Any], None] | None = None
+        # Reads open screen calls back again: of one object, or None for all.
+        self.look_again: Callable[[str | None], dict[str, Any] | None] | None = None
         self._settling: set[str] = set()  # effects whose reply is being applied now
         self._model = ReferenceModel(domain, store, clock=self.clock, seed_world=False)
         # Who may read what (ADR-0073). Stage 1: the declaration cannot say `read` yet, so this

@@ -214,6 +214,20 @@ the call, as an event of its own (`EffectReportedByPerson`), so no rule or repor
        moved the object's stage by then, which would look like drift. `--resolve` sends it, and it
        holds the object until then, so nothing overtakes it.
      - `before` is recorded from 1b on.
+
+     1b is built. Where it is more exact than §3, or differs:
+     - `before` holds only the fields `done` and `unchanged` read, as `load` read them. For a screen, a
+       call with no such reading (an action's second call, one that waited) is read anew just before it
+       is sent. Other bindings get no extra read.
+     - A call that is not sent because the system already shows the change is settled as
+       `did-not-happen`, with that reason. So is one whose `done` cannot be decided before the call,
+       or whose page lacks an `unchanged` field.
+     - A stage counts as a fact the action sets: a screen's action may move the object only to a stage
+       its reply moves on.
+     - A page that lacks a field it showed before the call (a sign-in page, say) never means
+       `did-not-happen`.
+     - `settle_after` may be left out. A call is then never settled as `did-not-happen` by a read-back.
+     - Repeated looks do not retry a refused reply; `--resolve` does.
   2. Runs that outlast the wait (§3).
   3. An example executor (Playwright, a written procedure) in front of a stand-in console, and
      evidence.

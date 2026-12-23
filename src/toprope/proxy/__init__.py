@@ -26,6 +26,9 @@ The binding (YAML):
         load: get_order                              # an order the gate has not seen: read it here
       get_order: {read: true}
       list_orders: {read: true}
+    # `upstream: {…, screen: true}` says the server works a screen (ADR-0074 §3): what it answers is not
+    # taken as the result, only a read-back is. `read_back` may then add `unchanged: [fields]` and
+    # `settle_after: 2m`, and `done` may compare with `before`, the object as it was before the call
     sync: {Order: {list: list_orders, id: order_id}}    # read the server's objects: `toprope-proxy --sync` (ADR-0062)
     confirmed: {by: dana, at: "2026-11-10T09:00:00+00:00", sha256: 3f…}   # written by --confirm-binding
 
@@ -39,6 +42,7 @@ import asyncio
 import hashlib
 import json
 import os
+import re
 import threading
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -67,7 +71,9 @@ class ToolBinding:
     result: dict[str, str] = field(default_factory=dict)   # answer field -> service type
     hidden: set[str] = field(default_factory=set)          # optional arguments the gate never sees: not offered
     load: str | None = None            # a read tool that returns an object the gate has not seen yet
-    read_back: dict[str, str] | None = None   # {tool, done}: how to find out an unknown outcome (ADR-0062 §3)
+    # {tool, done}: how to find out an unknown outcome (ADR-0062 §3); for a screen also `unchanged` and
+    # `settle_after` (ADR-0074 §3)
+    read_back: dict[str, Any] | None = None
 
 
 def digest(upstream: Any, tools: Any, sync: Any = None) -> str:
@@ -86,6 +92,11 @@ class Binding:
     confirmed: dict[str, Any] | None = None   # {by, at, sha256}: who confirmed which content
     sync: dict[str, dict[str, str]] = field(default_factory=dict)   # object type -> {list, id} (ADR-0062 §1)
 
+    @property
+    def screen(self) -> bool:
+        """The upstream works a system's screen: only a read-back settles its calls (ADR-0074 §3)."""
+        return self.upstream.get("screen") is True
+
     def unconfirmed(self) -> str | None:
         """Why the binding may not be served, or None when a person confirmed it as it is."""
         c = self.confirmed
@@ -93,6 +104,8 @@ class Binding:
             return "no person has confirmed the binding"
         if c.get("sha256") != self.digest:
             return f"the binding changed after {c.get('by')} confirmed it at {c.get('at')}"
+        if self.screen and not str(c.get("terms") or "").strip():
+            return "no person has recorded that this system's terms allow automated use of its screens (ADR-0074 §7)"
         return None
 
     @classmethod
@@ -114,6 +127,9 @@ class Binding:
             raise SystemExit(fixed(f"the binding {path}: `upstream.pass_env` is a list of variable names, for a `command`",
                                    "list the names whose values the server reads from the proxy's environment, "
                                    "e.g. `pass_env: [API_KEY]`; never write the values in the binding"))
+        if not isinstance(up.get("screen", False), bool):
+            raise SystemExit(fixed(f"the binding {path}: `upstream.screen` is true or false",
+                                   "write `screen: true` for a server that works a system's screen, or leave it out"))
         extra = sorted(set(map(str, data)) - {"upstream", "tools", "confirmed", "sync"})
         if extra:
             raise SystemExit(fixed(f"the binding {path} has unknown key(s) {', '.join(extra)}",
@@ -137,10 +153,19 @@ class Binding:
                 raise SystemExit(fixed(f"the binding {path}: tool {name} has unknown key(s) {', '.join(bad)}",
                                        f"use only the keys {', '.join(sorted(known))}"))
             tb = ToolBinding(str(name), **spec)
-            if tb.read_back is not None and not (isinstance(tb.read_back, dict) and set(tb.read_back) == {"tool", "done"}):
+            if tb.read_back is not None and not (isinstance(tb.read_back, dict) and {"tool", "done"} <= set(tb.read_back)
+                                                 <= {"tool", "done", "unchanged", "settle_after"}):
                 raise SystemExit(fixed(f"the binding {path}: tool {name}'s `read_back` is `{{tool: <read tool>, done: <check>}}`",
                                        "name the read tool that shows whether the call happened, and the check over "
-                                       "`answer` and `params` that says it did"))
+                                       "`answer` and `params` that says it did; for a screen, also `unchanged` and "
+                                       "`settle_after`"))
+            keep = (tb.read_back or {}).get("unchanged", [])
+            if not (isinstance(keep, list) and all(isinstance(x, str) and x for x in keep)):
+                raise SystemExit(fixed(f"the binding {path}: tool {name}'s `unchanged` is a list of fields",
+                                       "list the read tool's fields the call must leave as they were, e.g. `[title]`"))
+            if "settle_after" in (tb.read_back or {}) and duration(tb.read_back["settle_after"]) is None:
+                raise SystemExit(fixed(f"the binding {path}: tool {name}'s `settle_after` is not a time",
+                                       "write how long the system may take to show a change, e.g. `30s`, `2m` or `1h`"))
             if tb.read == bool(tb.action):
                 raise SystemExit(fixed(f"the binding {path}: tool {name} is either `read: true` or an `action`",
                                        "bind it to a declared action, or mark it read-only"))
@@ -151,6 +176,12 @@ class Binding:
                                        "object a tool without such an argument acts on"))
             tools[str(name)] = tb
         return cls(up, tools, digest(up, data["tools"], sync), conf, {str(k): dict(v) for k, v in sync.items()})
+
+
+def duration(value: Any) -> float | None:
+    """`30s`, `2m` or `1h` in seconds, or None if it is not one."""
+    m = re.fullmatch(r"(\d+)([smh])", value) if isinstance(value, str) else None
+    return int(m[1]) * {"s": 1, "m": 60, "h": 3600}[m[2]] if m else None
 
 
 def stdio_params(spec: dict[str, Any], environ: Any = None) -> Any:
@@ -265,6 +296,7 @@ class UpstreamServices(KernelServices):
     def __init__(self, upstream: Upstream, fallback: KernelServices | None = None):
         self.upstream, self.fallback = upstream, fallback
         self.last: dict[str, Any] = {}
+        self.screen = False                    # the server works a screen: its word is not the result
         self.text_numbers: set[str] = set()    # tools whose answers carry numbers as text (`text_numbers: true`)
 
     def run(self, service: str, inputs: dict[str, Any]) -> dict[str, Any]:
@@ -282,6 +314,14 @@ class UpstreamServices(KernelServices):
             raise NoAnswer(f"{type(e).__name__}: {e}") from e
         self.last[key(tool, inputs)] = res
         data = answer(res)
+        if self.screen:                                           # ADR-0074 §3
+            said = getattr(res, "structured_content", None)
+            if isinstance(said, dict) and said.get("submitted") is False:
+                return {"ok": False, "error": fixed(
+                    f"the executor submitted nothing: {said.get('reason') or 'it gave no reason'}",
+                    "deal with what it names, then send the call again with a new key")}
+            from ..kernel.services import Unconfirmed
+            raise Unconfirmed(str(data.get("result") or data)[:300] if getattr(res, "is_error", False) else "")
         if getattr(res, "is_error", False):
             return {"ok": False, "error": str(data.get("result") or data)}
         if tool not in self.text_numbers:
@@ -466,10 +506,23 @@ def check(d: Any, binding: Binding, *, confirmation: bool = True) -> list[str]:
                                       f"bind {rb} as a read-only tool"))
             try:
                 from ..expr import parse
-                parse(tb.read_back["done"])
+                reads = paths_read(parse(tb.read_back["done"]))
+                roots = {"answer", "params", *(["before"] if binding.screen else [])}
+                if (other := sorted({p.root for p in reads} - roots)):
+                    problems.append(fixed(f"tool {name}: read_back `done` reads {', '.join(other)}",
+                                          f"compare only {', '.join(sorted(roots))}"
+                                          + ("" if binding.screen else " (`before` is for `screen: true`)")))
+                elif binding.screen and not any(p.root == "answer" for p in reads):
+                    problems.append(fixed(f"tool {name}: read_back `done` reads nothing from `answer`",
+                                          "compare a field the read tool returns with `params`"))
             except Exception as e:                                   # noqa: BLE001
                 problems.append(fixed(f"tool {name}: read_back `done` does not parse ({e})",
                                       "write a check over `answer` (the read tool's answer) and `params` (the call's)"))
+            if not binding.screen and (only := sorted({"unchanged", "settle_after"} & set(tb.read_back))):
+                problems.append(fixed(f"tool {name}: read_back has {', '.join(only)}, which only a screen uses",
+                                      "set `upstream.screen: true` if the server works a screen, or remove it"))
+        if binding.screen and not tb.read:
+            problems += _screen_problems(d, tb)
     for obj, spec in binding.sync.items():
         if obj not in d.objects:
             problems.append(fixed(f"sync names {obj}, which the declaration does not have",
@@ -478,6 +531,43 @@ def check(d: Any, binding: Binding, *, confirmation: bool = True) -> list[str]:
             problems.append(fixed(f"sync lists {obj} with {spec['list']}, which the binding does not mark `read: true`",
                                   f"bind {spec['list']} as a read-only tool"))
     return problems
+
+
+def _screen_problems(d: Any, tb: ToolBinding) -> list[str]:
+    """What a screen's binding may not do (ADR-0074 §3): only a read-back can settle its calls, so
+    nothing may be recorded as done before one."""
+    a = d.actions.get(tb.action)
+    if tb.new_id or (a is not None and a.creates):
+        return [fixed(f"tool {tb.name} creates an object through a screen, where there is nothing to read before it",
+                      "create it in the system itself, or through its API or file import")]
+    problems = []
+    lacks = [k for k in ("load", "read_back") if not getattr(tb, k)]
+    if lacks:
+        problems.append(fixed(f"tool {tb.name} works a screen and has no {' or '.join(f'`{k}`' for k in lacks)}",
+                              "name the read tool that shows the object before the call (`load`) and after it (`read_back`)"))
+    if a is None:
+        return problems                                           # `check` names it
+    if any(e.call is None for e in a.effects):
+        problems.append(fixed(f"action {tb.action} sets a fact itself beside its call to {tb.name}, before anything is read back",
+                              "let the reply action set it"))
+    replies = {e.reply for e in a.effects if e.call == f"{UPSTREAM}{tb.name}"}
+    tr = d.transitions.get(a.object_type)
+    for stage, row in (tr.matrix if tr else {}).items():
+        for to in _goes_to(row.get(tb.action)) - {stage}:
+            if not any(_goes_to(tr.matrix.get(to, {}).get(r)) - {to} for r in replies):
+                problems.append(fixed(f"action {tb.action} moves {stage} to {to} before anything is read back, and its reply "
+                                      "does not move it on", f"keep the stage (or use one in between) in {tb.action}'s cell, "
+                                      f"and let the reply move it to {to}"))
+    return problems
+
+
+def _goes_to(cell: Any) -> set[str]:
+    """The stages a transition cell can lead to."""
+    if isinstance(cell, str):
+        return set() if cell in ("n/a", "undecided") else {cell}
+    if (to := getattr(cell, "to", None)) is not None:
+        return {to}
+    return {x for x in (getattr(cell, "by_role", None) or {}).values() if isinstance(x, str) and x != "n/a"}
 
 
 # -- what the server says (ADR-0052 §4, ADR-0062 §1) ------------------------------------------------
@@ -658,10 +748,13 @@ class Ticker:
 
     def once(self) -> list[dict[str, Any]]:
         with self.lock:
+            again = (self.ex.look_again(None) if self.ex.look_again is not None else None) or {}
             report = self.ex.tick()
             last = getattr(self.ex.services, "last", None)
             if isinstance(last, dict):
                 last.clear()                  # answers no agent waits for: a gated call takes its own under the lock
+        for r in [*again.get("happened", []), *again.get("did_not_happen", [])]:
+            audit_line(self.audit, {"read_back": r["effect"], "object": r["object"], "happened": r["happened"]})
         for r in report:
             audit_line(self.audit, {"tick": r["timer"], **({"reaction": r["reaction"]} if "reaction" in r else {}), "caller": "system", "action": r["action"],
                                     "object": r["object"], "status": r["status"], "code": r["code"]})
@@ -693,8 +786,10 @@ def guard(ex: Any, binding: Binding, upstream: Upstream, audit: str | Path | Non
     itself refuses a call on an object with an open one, before this reads anything."""
     if isinstance(ex.services, UpstreamServices):
         ex.services.text_numbers = {n for n, tb in binding.tools.items() if tb.text_numbers}
+        ex.services.screen = binding.screen
 
     def before(action: str, target: str, actor: Any) -> Outcome | None:
+        ex.readings = {}
         a = ex.d.actions[action]
         tools = [e.call[len(UPSTREAM):] for e in a.effects if (e.call or "").startswith(UPSTREAM)]
         read = set()
@@ -723,6 +818,7 @@ def guard(ex: Any, binding: Binding, upstream: Upstream, audit: str | Path | Non
         if getattr(res, "is_error", False):
             return fixed(f"{name}: {tb.load} could not read {target}: {answer(res).get('result')}",
                          f"check that {target} exists on the server; nothing was sent")
+        ex.readings[(target, tb.load)] = res
         try:
             r = record_from_server(ex, obj_type, target, answer(res), tb.load, tb.text_numbers)
         except ValueError as e:
@@ -736,7 +832,76 @@ def guard(ex: Any, binding: Binding, upstream: Upstream, audit: str | Path | Non
             audit_line(audit, {"tool": tb.load, "caller": who, "drift": target, field_: r["drift"]})
         return None
 
-    ex.before_call = before
+    def before_send(p: Any, read: dict[tuple[str, str], Any]) -> tuple[Any, str | None]:
+        """What to keep with the call: `before`, the fields a read-back will look at as they are now, and
+        for a screen the names of all the fields the page `shows`. For a screen, also why the call
+        may not be sent: a read-back could not tell what it did (ADR-0074 §3)."""
+        name, oid = p.event.payload["service"][len(UPSTREAM):], p.event.stream
+        tb = binding.tools.get(name)
+        if tb is None or not tb.read_back:
+            return None, None
+        rb = tb.read_back["tool"]
+        try:
+            res = read.get((oid, rb))
+            if res is None and binding.screen:
+                res = upstream.call(rb, {} if tb.target_value else {tb.target: oid})
+            if res is None:
+                return None, None
+            ans = _reading(ex, binding, tb, oid, res)
+            check_ = _done(tb)
+        except Exception as e:                                    # noqa: BLE001
+            return None, (fixed(f"could not read {oid} with {rb} before the call ({type(e).__name__}: {e}); nothing was sent",
+                                "send it again when the server answers") if binding.screen else None)
+        looked_at = [p for p in paths_read(check_) if p.root in ("answer", "before")]
+        fields = {*(p.attrs[0] for p in looked_at if p.attrs), *tb.read_back.get("unchanged", [])}
+        kept = ans if any(not p.attrs for p in looked_at) else {k: ans[k] for k in sorted(fields) if k in ans}
+        if not binding.screen:
+            return {"before": kept}, None
+        kept = {"before": kept, "shows": sorted(ans)}
+        if gone := [k for k in tb.read_back.get("unchanged", []) if k not in ans]:
+            return kept, fixed(f"{rb} does not show {', '.join(gone)}, which must stay unchanged; nothing was sent",
+                               f"make {rb} return it, or take it out of `unchanged`")
+        already = decide_done(check_, {"answer": ans, "params": p.event.payload.get("inputs") or {}, "before": ans},
+                              tb.text_numbers or binding.tools[rb].text_numbers)
+        if already is True:
+            return kept, fixed(f"the system already shows this for {oid}; nothing was sent", "there is nothing to change")
+        if already is not False:
+            return kept, fixed(f"`done` cannot be read before the call ({already}), so a read-back could not show what it did; "
+                               "nothing was sent", "say in `done` what a missing value means, e.g. `exists(answer.x) and …`")
+        return kept, None
+
+    def read_back(box: Any, p: Any) -> None:
+        try:
+            _find_out(ex, binding, upstream, p.id, box.resolution(p.id, "effect"), box)
+        except Exception:                                         # noqa: BLE001 - it stays unknown, and is read again
+            pass
+
+    ex.before_call, ex.before_send, ex.read_back = before, before_send, read_back
+    ex.look_again = (lambda oid: resolve_unknown(ex, binding, upstream, oid=oid, again=True)) if binding.screen else None
+
+
+def _done(tb: ToolBinding) -> Any:
+    from ..expr import parse
+    return parse(tb.read_back["done"])
+
+
+def _as_declared(raw: dict[str, Any], kinds: dict[str, str | None], text: bool) -> dict[str, Any]:
+    return {k: typed(v, kinds.get(k)) for k, v in raw.items()} if text else dict(raw)
+
+
+def _reading(ex: Any, binding: Binding, tb: ToolBinding, oid: str, res: Any) -> dict[str, Any]:
+    """What a read-back tool answered about `oid`, with the declared types. Raises when it shows nothing."""
+    rb = tb.read_back["tool"]
+    if getattr(res, "is_error", False):
+        raise RuntimeError(str(answer(res).get("result")))
+    raw = answer(res)
+    if set(raw) == {"result"} and isinstance(raw["result"], str) and "answer.result" not in {
+            p.dotted() for p in paths_read(_done(tb))}:
+        raise RuntimeError(fixed(f"{rb} answered with text, not an object: {raw['result'][:80]!r}",
+                                 "run `--resolve` again once it answers, or let a person decide"))
+    props = ex.d.objects[ex.lookup(oid)[0]].properties
+    return _as_declared(raw, {**tb.result, **{k: sp.type for k, sp in props.items()}},
+                        tb.text_numbers or binding.tools[rb].text_numbers)
 
 
 def build_proxy(ex: Any, binding: Binding, upstream: Upstream, credentials: Any, *,
@@ -791,6 +956,8 @@ def build_proxy(ex: Any, binding: Binding, upstream: Upstream, credentials: Any,
             params = {p: args[arg] for p in action.params
                       if (arg := tb.params.get(p, p)) in args and args[arg] is not None}
             with gate:
+                if ex.look_again is not None:             # a screen may show by now what an earlier call did
+                    ex.look_again(str(target))
                 out = ex.submit(token, tb.action, str(target), params, f"proxy:{ikey}")
                 log({"tool": name, "caller": caller.actor.id, "args": args, "gated": True, "action": tb.action,
                      "status": out.status, "code": out.code})
@@ -819,6 +986,15 @@ def build_proxy(ex: Any, binding: Binding, upstream: Upstream, credentials: Any,
                 raise ToolError(fixed(f"{name} was allowed but not sent", "ask again; nothing was sent upstream"))
             result = res[-1].payload.get("result") or {}
             eid = effect_id(requested[0])
+            if binding.screen and res[-1].payload.get("code") == "unconfirmed":
+                said = res[-1].payload.get("reason")
+                raise ToolError(fixed(f"{name} is not confirmed yet: the run ended, and the system does not show the change "
+                                      f"({eid}){f'. It said: {said}' if said else ''}",
+                                      f"do not send it again: calls on {target} are held while it is read back, at the next "
+                                      f"call on {target}, by `toprope-proxy --resolve` or its tick; if that never settles it, "
+                                      f"a person decides with `--resolve-unknown {eid} --happened yes|no`"))
+            if binding.screen:                            # what was read back or decided, not what the executor said
+                raw = raw if isinstance(raw, Exception) else None
             if res[-1].payload.get("code") == "reply-refused":     # why is for `--resolve`: it may show hidden values (ADR-0073)
                 raise ToolError(fixed(f"{name}: the server answered, but {requested[0].payload['reply']} was refused, so the "
                                       f"gate has not recorded it ({eid})",
@@ -835,8 +1011,8 @@ def build_proxy(ex: Any, binding: Binding, upstream: Upstream, credentials: Any,
                                       f"{target} are held until then"))
             if res[-1].type == "EffectFailed":
                 why = (raw is not None and answer(raw).get("result")) or result.get("error") or res[-1].payload.get("reason")
-                raise ToolError(fixed(f"{name} failed upstream: {why}", "to try again, call with a new `idempotency_key`"))
-            if raw is not None:
+                raise ToolError(fixed(f"{name} {'changed nothing' if binding.screen else 'failed upstream'}: {why}", "to try again, call with a new `idempotency_key`"))
+            if raw is not None and not isinstance(raw, Exception):
                 return answer(raw)
             return {k: v for k, v in result.items() if k not in ("ok", "error")}   # answered before: as recorded
 
@@ -870,13 +1046,14 @@ def unknown_effects(ex: Any, oid: str) -> list[str]:
     return open_effects(ex.store, oid)
 
 
-def _settle(ex: Any, eid: str, happened: bool, found: dict[str, Any], *, person: Any = None) -> dict[str, Any]:
+def _settle(ex: Any, eid: str, happened: bool, found: dict[str, Any], *, person: Any = None,
+            box: Any = None) -> dict[str, Any]:
     """Record what an open call turned out to be, and run its reply: `ok: true` with what was
     `found`, or `ok: false`, as for any failed call. A refused reply leaves it open, unless a
     `person` decides. Returns what was recorded: `happened` is None while it stays open, and is
     what an already applied reply was told, if there was one."""
     from ..handoff import EFFECT_PREFIX, Outbox
-    box, last = Outbox(ex), ex.store.read(f"{EFFECT_PREFIX}{eid}")[-1]
+    box, last = box or Outbox(ex), ex.store.read(f"{EFFECT_PREFIX}{eid}")[-1]
     p, kept = box.entry(last), last.payload.get("result") or {}    # `kept`: what is known already
     if kept.get("ok") is not happened:
         empty = {"boolean": False, "integer": 0, "number": 0.0, "string": ""}
@@ -1026,9 +1203,12 @@ def decide_done(node: Any, roots: dict[str, Any], text_numbers: bool = False) ->
         return str(e)
 
 
-def resolve_unknown(ex: Any, binding: Binding, upstream: Upstream) -> dict[str, Any]:
-    """Read back every open call whose tool names `read_back` (ADR-0062 §3, ADR-0074 §2). Then send
-    the calls that waited for one, and take the reactions that were held."""
+def resolve_unknown(ex: Any, binding: Binding, upstream: Upstream, *, oid: str | None = None,
+                    again: bool = False) -> dict[str, Any]:
+    """Read back every open call (on `oid`, or any object) whose tool names `read_back` (ADR-0062 §3,
+    ADR-0074 §2). Then send the calls that waited for one, and take the reactions that were held.
+    `again` is the proxy's own repeated look at a screen: it leaves alone a call known to have
+    happened whose reply was refused (each try is recorded), and held reactions, which a tick takes."""
     from ..handoff import EFFECT_PREFIX, OPEN, Outbox
     box = Outbox(ex)
     report: dict[str, Any] = {"happened": [], "did_not_happen": [], "still_unknown": [], "sent": []}
@@ -1036,7 +1216,9 @@ def resolve_unknown(ex: Any, binding: Binding, upstream: Upstream) -> dict[str, 
         if not stream.startswith(EFFECT_PREFIX):
             continue
         last = ex.store.read(stream)[-1]
-        if last.type not in OPEN:
+        if last.type not in OPEN or oid not in (None, last.payload["object"]):
+            continue
+        if again and last.payload.get("code") == "reply-refused":
             continue
         eid = stream[len(EFFECT_PREFIX):]
         try:
@@ -1047,19 +1229,55 @@ def resolve_unknown(ex: Any, binding: Binding, upstream: Upstream) -> dict[str, 
             report["still_unknown"].append({"effect": eid, "why": r})
         else:
             report["happened" if r["happened"] else "did_not_happen"].append(r)
-    report["sent"] = box.send_waiting()
-    report["reactions"] = ex.retry_held()
+    report["sent"] = box.send_waiting(oid)
+    if not again:
+        report["reactions"] = ex.retry_held()
     return report
 
 
-def _find_out(ex: Any, binding: Binding, upstream: Upstream, eid: str, last: Any) -> dict[str, Any] | str:
+def _screen_says(ex: Any, tb: ToolBinding, eid: str, says: bool | str, ans: dict[str, Any]) -> bool | str:
+    """What a screen's read-back settles a call as, or why it settles nothing (ADR-0074 §3). A false
+    `done` alone is no "did not happen": someone else may have changed the object after it landed."""
+    from ..handoff import EFFECT_PREFIX
+    evs = ex.store.read(f"{EFFECT_PREFIX}{eid}")
+    before = next((e.payload["before"] for e in evs if "before" in e.payload), None)
+    if before is None:
+        return "what the object was before the call was not recorded; a person decides"
+    moved = [k for k in tb.read_back.get("unchanged", []) if k not in ans or ans[k] != before.get(k)]
+    if moved:
+        return f"{', '.join(moved)} changed too, which the call must leave alone; a person decides"
+    if says is True:
+        return True
+
+    def at(data: Any, attrs: tuple[str, ...]) -> Any:
+        for k in attrs:
+            data = data.get(k) if isinstance(data, dict) else None
+        return data
+    looked_at = [p for p in paths_read(_done(tb)) if p.root in ("answer", "before")]
+    if any(at(ans, p.attrs) != at(before, p.attrs) for p in looked_at):
+        return f"the object is neither as before the call nor as the call leaves it{f' ({says})' if says else ''}"
+    shows = next((e.payload["shows"] for e in evs if "shows" in e.payload), [])
+    if gone := [k for k in shows if k not in ans]:                 # another page: it is no sign of anything
+        return f"the page does not show {', '.join(gone)}, which it showed before the call"
+    ended = next((e.at for e in evs if e.payload.get("ended")), None)
+    if ended is None:
+        return "the object is as before, but the run gave no answer and may still be running; a person decides"
+    wait = duration(tb.read_back.get("settle_after"))
+    if wait is None:
+        return "the object is as before, and the binding does not say how long a change may take (`settle_after`)"
+    if (ex.clock() - ended).total_seconds() < wait:
+        return f"the object is as before, and a change may take {tb.read_back['settle_after']} to show"
+    return False
+
+
+def _find_out(ex: Any, binding: Binding, upstream: Upstream, eid: str, last: Any,
+              box: Any = None) -> dict[str, Any] | str:
     """Settle one open call, or say why it stays open."""
-    from ..expr import parse
     from ..handoff import Outbox
     pl = last.payload
     tool, oid = str(pl.get("service") or "")[len(UPSTREAM):], pl["object"]
     tb, reply = binding.tools.get(tool), ex.d.actions.get(pl["reply"])
-    box = Outbox(ex)
+    box = box or Outbox(ex)
     # What is known already comes first: the server's answer, or what an earlier settling found. A
     # later look at the object cannot take it back; it only adds what the reply still needs.
     known = (pl.get("result") or {}).get("ok")
@@ -1069,31 +1287,24 @@ def _find_out(ex: Any, binding: Binding, upstream: Upstream, eid: str, last: Any
     if known is not False and tb is not None and tb.read_back and not box.applied(box.entry(last)):
         try:
             res = upstream.call(tb.read_back["tool"], {} if tb.target_value else {tb.new_id or tb.target: oid})
-            if getattr(res, "is_error", False):
-                raise RuntimeError(str(answer(res).get("result")))
-            raw = answer(res)
             text = tb.text_numbers or binding.tools[tb.read_back["tool"]].text_numbers
-            props = ex.d.objects[ex.lookup(oid)[0]].properties
-
-            def as_declared(kinds: dict[str, str | None]) -> dict[str, Any]:
-                return {k: typed(v, kinds.get(k)) for k, v in raw.items()} if text else dict(raw)
-            ans = as_declared({**tb.result, **{k: sp.type for k, sp in props.items()}})
-            check_ = parse(tb.read_back["done"])
-            if set(raw) == {"result"} and isinstance(raw["result"], str) and "answer.result" not in {
-                    p.dotted() for p in paths_read(check_)}:
-                raise RuntimeError(fixed(f"{tb.read_back['tool']} answered with text, not an object: {raw['result'][:80]!r}",
-                                         "run `--resolve` again once it answers, or let a person decide"))
-            says = decide_done(check_, {"answer": ans, "params": pl.get("inputs") or {}}, text)
+            ans = _reading(ex, binding, tb, oid, res)
+            roots = {"answer": ans, "params": pl.get("inputs") or {}}
+            if binding.screen:
+                roots["before"] = next((e.payload["before"] for e in ex.store.read(last.stream) if "before" in e.payload), {})
+            says = decide_done(_done(tb), roots, text)
+            if binding.screen and known is None:
+                says = _screen_says(ex, tb, eid, says, ans)
         except Exception as e:                                      # noqa: BLE001 - still no answer: stays unknown
             says = f"{type(e).__name__}: {e}"
         if says is True and reply is not None:                      # never `id`: it names what was read, not what is made
-            found = {k: v for k, v in as_declared({k: sp.type for k, sp in reply.params.items()}).items()
+            found = {k: v for k, v in _as_declared(answer(res), {k: sp.type for k, sp in reply.params.items()}, text).items()
                      if k in reply.params and k != "ok"}
         if known is None:
             if isinstance(says, str):
                 return says
             done = says
-    r = _settle(ex, eid, bool(done), found)
+    r = _settle(ex, eid, bool(done), found, box=box)
     if r["happened"] is None:
         return f"it {'happened' if done else 'did not happen'}, but {pl['reply']} was refused: {r['reason']}"
     obj_type, now = ex.lookup(oid)
@@ -1122,19 +1333,23 @@ def resolve_unknown_by_person(ex: Any, eid: str, happened: bool, caller: Any) ->
     return _settle(ex, eid, happened, {}, person=caller.actor)
 
 
-def confirm_binding(path: str | Path, caller: Any, at: str | None = None) -> str:
+def confirm_binding(path: str | Path, caller: Any, at: str | None = None, terms: str | None = None) -> str:
     """Record that `caller`, a person, confirmed the binding at `path` as it is now: `confirmed:
-    {by, at, sha256}`, replacing any earlier record. Comments and layout are kept. Returns the
-    hash. `toprope-proxy --confirm-binding` calls it once the binding would start."""
-    import re
-    from datetime import UTC, datetime
-
+    {by, at, sha256}`, replacing any earlier record. A screen's record also says where they checked
+    that the system's `terms` allow automated use (ADR-0074 §7); Toprope does not judge them.
+    Comments and layout are kept. Returns the hash. `toprope-proxy --confirm-binding` calls it once
+    the binding would start."""
     from ..decl import load_yaml
     if caller.actor.kind != "person":
         raise SystemExit(fixed(f"{caller.actor.id} is an agent; only a person confirms a binding (ADR-0041)",
                                "ask the person the agent acts for to run it"))
     b = Binding.load(path)
-    rec = {"by": caller.actor.id, "at": at or datetime.now(UTC).isoformat(timespec="seconds"), "sha256": b.digest}
+    terms = (terms or "").strip()
+    if b.screen and not terms:
+        raise SystemExit(fixed(f"{path} works a system's screen, and nothing says its terms allow that",
+                               "check the system's terms, then confirm with `--terms \"<link or note>\"`"))
+    rec = {"by": caller.actor.id, "at": at or datetime.now(UTC).isoformat(timespec="seconds"), "sha256": b.digest,
+           **({"terms": terms} if terms else {})}
     line = f"confirmed: {json.dumps(rec)}"
     text = Path(path).read_text()
     lines, skipping = [], False

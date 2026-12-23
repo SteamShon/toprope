@@ -657,23 +657,29 @@ coordinate `error:<id>` (ADR-0063 §1); `toprope gaps` lists them.
 | the binding {…}: `confirmed` is not a confirmation record | remove it, and let a person confirm with `toprope-proxy --confirm-binding` |
 | the binding {…}: `sync` maps an object type to `{list: <read tool>, id: <field>}` | give each object type the read tool that lists them and the field that holds the id |
 | the binding {…}: `upstream.pass_env` is a list of variable names, for a `command` | list the names whose values the server reads from the proxy's environment, e.g. `pass_env: [API_KEY]`; never write the values in the binding |
+| the binding {…}: `upstream.screen` is true or false | write `screen: true` for a server that works a system's screen, or leave it out |
 | the binding {…}: `upstream` has exactly one of `command` or `url` | give `command: [program, args…]` for stdio, or `url:` for streamable HTTP |
 | the binding {…}: tool {…} has unknown key(s) {…} | use only the keys {…} |
 | the binding {…}: tool {…} is either `read: true` or an `action` | bind it to a declared action, or mark it read-only |
 | the binding {…}: tool {…} names exactly one of `target` or `new_id`, or `target_value` for a tool with no object argument | name the argument that identifies the object, or with `target_value:` the one object a tool without such an argument acts on |
-| the binding {…}: tool {…}'s `read_back` is `{tool: <read tool>, done: <check>}` | name the read tool that shows whether the call happened, and the check over `answer` and `params` that says it did |
+| the binding {…}: tool {…}'s `read_back` is `{tool: <read tool>, done: <check>}` | name the read tool that shows whether the call happened, and the check over `answer` and `params` that says it did; for a screen, also `unchanged` and `settle_after` |
+| the binding {…}: tool {…}'s `settle_after` is not a time | write how long the system may take to show a change, e.g. `30s`, `2m` or `1h` |
+| the binding {…}: tool {…}'s `unchanged` is a list of fields | list the read tool's fields the call must leave as they were, e.g. `[title]` |
+| the executor submitted nothing: {…} | deal with what it names, then send the call again with a new key |
 | the upstream MCP server did not start: {…} | check the binding's `upstream` command or URL, and that the server runs on its own |
 | toprope-proxy cannot share its gate over the store {…} (gap `proxy-shared-store-lock`) | use `--store sqlite:FILE` (or `jsonl:DIR`) with a real path; a memory store forgets what was done, and several proxies on one database need a shared lock M0b brings |
 | toprope-proxy needs POSIX file locks, which this system lacks | run the proxy on Linux or macOS |
 | {…} answered with text, not an object: {…} | run `--resolve` again once it answers, or let a person decide |
 | {…} could not list {…}: {…} | check the list tool on the server, then sync again; nothing was recorded |
 | {…} did not answer with a list of {…} | make it return a list of objects, or `{items: [...]}` |
-| {…} failed upstream: {…} | to try again, call with a new `idempotency_key` |
 | {…} from {…} cannot be checked: {…} | make {…} return {…} with their declared types; nothing was sent |
 | {…} is an agent; only a person confirms a binding (ADR-0041) | ask the person the agent acts for to run it |
+| {…} is not confirmed yet: the run ended, and the system does not show the change ({…}){…} | do not send it again: calls on {…} are held while it is read back, at the next call on {…}, by `toprope-proxy --resolve` or its tick; if that never settles it, a person decides with `--resolve-unknown {…} --happened yes\|no` |
 | {…} is not sent yet: it waits for {…}, which is not settled | do not ask again with a new key: `toprope-proxy --resolve` settles that one and then sends this |
 | {…} needs `{…}`, the object it acts on | call it again with `{…}` |
 | {…} was allowed but not sent | ask again; nothing was sent upstream |
+| {…} works a system's screen, and nothing says its terms allow that | check the system's terms, then confirm with `--terms "<link or note>"` |
+| {…} {…}: {…} | to try again, call with a new `idempotency_key` |
 | {…}: the confirmation could not be written so that it reads back | write `upstream:`, `tools:` and `sync:` as top-level keys, then confirm again |
 | {…}: the same call is still running | ask again in a moment |
 | {…}: the server answered, but {…} was refused, so the gate has not recorded it ({…}) | do not send it again: `toprope-proxy --resolve` reads it back, or a person decides with `--resolve-unknown {…} --happened yes\|no`; calls on {…} are held until then |

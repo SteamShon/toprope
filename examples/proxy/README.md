@@ -200,6 +200,63 @@ for one that worked.
 
 See `tests/test_proxy_unknown.py` and `tests/test_proxy_calls.py`.
 
+## A system with no API: its screen (ADR-0074)
+
+Some systems offer only a console. An MCP server that works that console (an executor) can be bound
+like any other, with `screen: true`. Toprope ships no executor yet: this is what one is held to.
+
+```yaml
+upstream: {command: [python, console_executor.py], screen: true}
+tools:
+  set_price:
+    action: change_price
+    target: product
+    load: get_product                 # required: what the page shows before the call
+    result: {price: number}           # what the reply may take, from the read-back
+    read_back:                        # required: what it shows after
+      tool: get_product
+      done: answer.price == params.price
+      unchanged: [title]              # fields the call must leave alone
+      settle_after: 2m                # how long the console may take to show a change
+  get_product: {read: true}
+```
+
+**The executor's answer is not the result.** A success may have changed nothing, and an error may come
+after the submit. So the proxy reads the object before the call, keeps the fields `done` and
+`unchanged` look at, and reads it again right after:
+- **`done` holds and every `unchanged` field is as before:** it happened. The reply takes what was read.
+- **Everything is as before, the run ended, and `settle_after` has passed:** it did not happen. Without
+  `settle_after`, a person decides that.
+- **Anything else** (someone else's change, a run that gave no answer): the agent is told the call is not
+  confirmed, and calls on the object are held. It is read again at the next call on that object, at
+  each `--tick-every`, and by `--resolve`. If that never settles it, a person decides.
+
+An executor that stopped before submitting (a sign-in page, a form that does not match) answers with
+the structured content `{"submitted": false, "reason": "…"}`. Only that settles a call at once.
+
+**Not sent at all:**
+- The page already shows what `done` asks. A read-back could prove nothing.
+- `done` cannot be read before the call, because a value it compares is missing. Say what that means:
+  `exists(answer.refund_id) and …`.
+- An `unchanged` field is not on the page.
+
+`done` may also compare with `before`, for a change that adds a record:
+`answer.last_adjustment != before.last_adjustment and answer.last_adjustment_qty == params.add`.
+
+**The proxy does not start** when a screen's action sets a fact itself, or moves the object to a stage
+its reply does not move on (the gate would record it before anyone read it back), or creates an object.
+
+**A person records that the system allows it.** `--confirm-binding` asks where you checked the system's
+terms (or give `--terms "<link or note>"`) and keeps it in `confirmed.terms`. Without it, a screen's
+binding does not start. Toprope does not judge the terms.
+
+**What Toprope cannot stop.** An agent that can reach the console itself goes around the gate. Do not
+give an agent that works behind the gate computer use on a machine where the console or
+`toprope-run` is signed in. A run that outlasts the proxy's wait (two minutes) stays
+held until the page shows its change or a person decides.
+
+See `tests/test_proxy_screen.py`.
+
 ## Measuring on a schedule (ADR-0062 §4)
 
 Some facts come only from the server, and a domain wants them read on a schedule: an order's
