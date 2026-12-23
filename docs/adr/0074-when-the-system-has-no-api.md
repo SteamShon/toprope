@@ -1,9 +1,9 @@
 # ADR-0074: When the system has no API
 
 - Link: ③ works as built (the gate records only what the system really shows) · Status:
-  **proposed**, 2026-12-23. Drafted by the assistant at the researcher's request ("어 adr부터
-  만들어볼래?"), after a discussion of computer use against MCP. The open points at the end are the
-  researcher's to decide.
+  **accepted**, 2026-12-23. Drafted by the assistant at the researcher's request ("어 adr부터
+  만들어볼래?"), after a discussion of computer use against MCP. The researcher decided the four open
+  points as recommended (at the end).
 - Builds on: ADR-0052 (`toprope-proxy`), ADR-0059 (domain tools stay outside the framework), ADR-0062
   (sync, unknown outcomes, `read_back`), ADR-0069 §3 (observed facts), ADR-0073 (read visibility).
   Changes no link or hypothesis.
@@ -161,11 +161,13 @@ possible. Otherwise the event says a person reported it, and that nothing confir
 - **Retrying a failed screen call automatically.** ADR-0062 §3 already says why: it may do the thing
   twice.
 
-## Open points, with the assistant's recommendation
+## Decided on the open points (2026-12-23)
 
-1. **When to build.** Recommended: stage 1 now, since it only strengthens the proxy; stages 2–4 when a
-   real domain has a system without an API.
-2. **A model in the executor.** Recommended: not in the first one (§4).
-3. **A person as the executor (§8).** Recommended: keep it in this ADR, built last. Without it, a
-   system that forbids automation stays outside the gate.
-4. **The terms record (§7).** Recommended: required, not a warning.
+The researcher took the recommendation on each ("추천대로 하고 PR 열어줘").
+
+1. **When to build.** Stage 1 now, since it only strengthens the proxy. Stages 2–4 when a real domain has
+   a system without an API.
+2. **A model in the executor.** Not in the first one (§4).
+3. **A person as the executor (§8).** Kept in this ADR, built last. Without it, a system that forbids
+   automation stays outside the gate.
+4. **The terms record (§7).** Required, not a warning.
