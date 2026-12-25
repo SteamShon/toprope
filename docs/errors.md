@@ -659,6 +659,7 @@ coordinate `error:<id>` (ADR-0063 §1); `toprope gaps` lists them.
 | the binding {…}: `confirmed` is not a confirmation record | remove it, and let a person confirm with `toprope-proxy --confirm-binding` |
 | the binding {…}: `sync` maps an object type to `{list: <read tool>, id: <field>}` | give each object type the read tool that lists them and the field that holds the id |
 | the binding {…}: `upstream.pass_env` is a list of variable names, for a `command` | list the names whose values the server reads from the proxy's environment, e.g. `pass_env: [API_KEY]`; never write the values in the binding |
+| the binding {…}: `upstream.run_status` names a tool, for a `screen: true` server | name the executor's tool that says whether a run ended, or leave it out |
 | the binding {…}: `upstream.screen` is true or false | write `screen: true` for a server that works a system's screen, or leave it out |
 | the binding {…}: `upstream` has exactly one of `command` or `url` | give `command: [program, args…]` for stdio, or `url:` for streamable HTTP |
 | the binding {…}: tool {…} has unknown key(s) {…} | use only the keys {…} |
@@ -685,6 +686,7 @@ coordinate `error:<id>` (ADR-0063 §1); `toprope gaps` lists them.
 | {…} works a system's screen, and nothing says its terms allow that | check the system's terms, then confirm with `--terms "<link or note>"` |
 | {…} {…}: {…} | to try again, call with a new `idempotency_key` |
 | {…}: the confirmation could not be written so that it reads back | write `upstream:`, `tools:` and `sync:` as top-level keys, then confirm again |
+| {…}: the run did not say that it ended, so it may still be going ({…}) | ask again later with the same key: whether the run ended is asked and {…} is read back first, and nothing is sent twice. If that never settles it, a person decides with `toprope-proxy --resolve-unknown {…} --happened yes\|no` |
 | {…}: the same call is still running | ask again in a moment |
 | {…}: the server answered, but {…} was refused, so the gate has not recorded it ({…}) | do not send it again: `toprope-proxy --resolve` reads it back, or a person decides with `--resolve-unknown {…} --happened yes\|no`; calls on {…} are held until then |
 | {…}: the server did not answer ({…}); it may or may not have acted. Recorded as unknown ({…}) | `toprope-proxy --resolve` reads it back, or a person decides with `--resolve-unknown {…} --happened yes\|no`; calls on {…} are held until then |

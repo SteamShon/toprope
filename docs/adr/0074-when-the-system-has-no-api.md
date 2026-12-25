@@ -238,7 +238,24 @@ the call, as an event of its own (`EffectReportedByPerson`), so no rule or repor
        `did-not-happen`.
      - `settle_after` may be left out. A call is then never settled as `did-not-happen` by a read-back.
      - Repeated looks do not retry a refused reply; `--resolve` does.
-  2. Runs that outlast the wait (§3).
+  2. Runs that outlast the wait (§3), in two parts:
+     - **2a:** the run's id and `run_status`.
+     - **2b:** the store lock is not held while the upstream works.
+
+     2a is built. Where it is more exact than §3:
+     - The binding names the tool (`upstream.run_status`). Each acting tool takes the id as `run`, which
+       the proxy fills in and does not offer to the agent. The proxy does not start if one lacks it.
+     - The status is asked before the page is read, so a page is never older than the `ended` it is
+       judged with. `settle_after` counts from when `ended` was first heard, which is recorded.
+     - `ended` with `submitted: false` settles the call at once, as the lost answer would have.
+     - While the executor says `running`, nothing is settled, even if the page shows the change: the run
+       may do more, and would undo a later call. A read-back alone can still settle as happened a run
+       nobody can speak for.
+     - The id is the effect's id and a random part, kept with the call: two stores in front of one
+       executor may hold an effect of the same id.
+     - With `run_status`, an answer that is an error does not mean the run ended, so the proxy asks.
+     - Anything else the tool answers counts as `unknown`. When it does not answer, or answers with an
+       error, nothing is settled: it may be busy with that run. It is asked again at the next look.
   3. An example executor (Playwright, a written procedure) in front of a stand-in console, and
      evidence.
   4. A person as the executor, in the shell.
@@ -278,7 +295,8 @@ The researcher took the recommendation on each ("추천대로 하고 PR 열어�
 
 1. **When to build.** Stage 1 now, since it only strengthens the proxy. The review of this ADR (#384) then
    split it: 1a repairs the proxy for every binding, 1b adds screens. Stages 2–4 when a real domain has
-   a system without an API.
+   a system without an API. On the same day, after `v0.4.0`, the researcher started stage 2 ahead of
+   such a domain ("2단계 시작하자"); stages 3 and 4 still wait for one.
 2. **A model in the executor.** Not in the first one (§4).
 3. **A person as the executor (§8).** Kept in this ADR, built last. Without it, a system that forbids
    automation stays outside the gate.

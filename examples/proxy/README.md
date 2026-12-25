@@ -234,6 +234,28 @@ after the submit. So the proxy reads the object before the call, keeps the field
 An executor that stopped before submitting (a sign-in page, a form that does not match) answers with
 the structured content `{"submitted": false, "reason": "…"}`. Only that settles a call at once.
 
+**A run may take longer than the proxy waits** (two minutes). It is then held: the proxy cannot say "it
+did not happen" while the run may still land. An executor that can say whether a run ended lets it settle
+by itself. Name that tool in the binding:
+
+```yaml
+upstream: {command: [python, console_executor.py], screen: true, run_status: run_status}
+```
+
+- **Every tool that acts takes the run's id as `run`.** The proxy fills it in, a new one for each call,
+  and the agent does not see it.
+- **`run_status(run)`**, read-only, answers `{"status": "running" | "ended" | "unknown"}`. With `ended` it
+  may add `"submitted": false` and a `reason`, as the lost answer would have. The proxy asks before it
+  reads the page back, until it hears `ended`. `settle_after` counts from then.
+- **While it says `running`, the call stays held**, even if the page already shows the change: the run may
+  do more, and would undo a later call.
+- **An error does not say that the run ended**, so the proxy asks. An answer that is not an error does.
+- **`ended` is a promise that the run can change nothing more.** Answer `unknown` when that is not sure: an
+  id the executor does not know, or a run whose process died. A person then decides. Keep the run records
+  on disk, since `--resolve` starts an executor process of its own.
+- **Record `running` as soon as the call arrives**, even if it has to wait its turn, and answer
+  `run_status` while a run is going. While it does not answer, the call stays held.
+
 **Not sent at all:**
 - The page already shows what `done` asks. A read-back could prove nothing.
 - `done` cannot be read before the call, because a value it compares is missing. Say what that means:
@@ -270,10 +292,10 @@ binding does not start. Toprope does not judge the terms.
 
 **What Toprope cannot stop.** An agent that can reach the console itself goes around the gate. Do not
 give an agent that works behind the gate computer use on a machine where the console or
-`toprope-run` is signed in. A run that outlasts the proxy's wait (two minutes) stays
+`toprope-run` is signed in. Without `run_status`, a run that outlasts the proxy's wait stays
 held until the page shows its change or a person decides.
 
-See `tests/test_proxy_screen.py`.
+See `tests/test_proxy_screen.py` and `tests/test_proxy_runs.py`.
 
 ## Measuring on a schedule (ADR-0062 §4)
 
