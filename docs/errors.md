@@ -380,7 +380,7 @@ coordinate `error:<id>` (ADR-0063 §1); `toprope gaps` lists them.
 | No operation named {…}. | use one the declaration's `operations` lists |
 | Refused: a rule of {…} reads another object, which has an earlier call that is not settled | `toprope-proxy --resolve` lists such calls and settles those it can, or a person decides with `--resolve-unknown <effect> --happened yes\|no`; then ask again |
 | Refused: an earlier action on {…} still has a call to send ({…}) | `toprope-proxy --resolve` sends it, or a person drops it with `--resolve-unknown {…} --happened no` |
-| Refused: an earlier action on {…} was allowed, but the proxy stopped before it was sent ({…}) | send that same call again with its key, or run `toprope-proxy --resolve`, which lists it and then sends it |
+| Refused: an earlier action on {…} was allowed, but the proxy stopped before it was sent ({…}) | send that same call again with its key, or run `toprope-proxy --resolve`, which records that it did not happen |
 | Refused: an earlier call on {…} got no answer, so it may have happened ({…}) | find out first: `toprope-proxy --resolve` reads it back, or a person decides with `--resolve-unknown {…} --happened yes\|no` |
 | Unknown or missing credentials. | give a token or git identity the identity file lists |
 | Unknown or missing credentials. | give a token or git identity the identity file lists |
@@ -428,10 +428,10 @@ coordinate `error:<id>` (ADR-0063 §1); `toprope gaps` lists them.
 
 | Error | Fix |
 |---|---|
-| a later call on {…} was sent, so this one was not | take the action again, if it still applies |
 | mapping-error: {…} | fix the call's `with` mapping in the declaration |
 | no service {…} in this process | run it where `toprope-proxy` registers that upstream tool |
 | the declaration no longer has the reply {…} | bring {…} back, or let a person end the call with `--resolve-unknown {…} --happened yes\|no` |
+| the proxy stopped before it sent this call | take the action again with a new key, if it still applies |
 | {…} | once it can be read, the next look sends the call; or a person drops it with `toprope-proxy --resolve-unknown {…} --happened no` |
 | {…} moved on while the call waited; nothing was sent | take the action again, if it still applies |
 | {…} on {…} is not settled | settle it with `toprope-proxy --resolve`, which then sends this one |

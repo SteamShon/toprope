@@ -206,7 +206,8 @@ is still true and kept: #385 and #386 changed the proxy but none of what its ite
 - `toprope-proxy` (#235, review 2026-11-10): the store lock has no timeout, so a hung upstream holds
   every proxy on the store.
 - `toprope-proxy` (#390, review 2026-12-26): it does not start when a bound action has an actor rule with
-  `where` (`offered_to_agents` puts it in a set).
+  `where` (`offered_to_agents` puts it in a set). A decision that lists `referrers()` which a reply can
+  add to reads every object of that type and its calls, about 0.4 s at 3,000 objects; an index would fix it.
 - `toprope-proxy` (#385, review 2026-12-23), all so before it:
   - a call a reply sets off after `--resolve-unknown`, which opens no upstream, is recorded but not sent
     until a `dispatch()`, which the proxy never runs;

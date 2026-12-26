@@ -3,7 +3,8 @@ from datetime import UTC, datetime
 
 import pytest
 
-from toprope.handoff import Outbox, open_effects, unsettled_elsewhere, waiting_effects
+from toprope import kernel
+from toprope.handoff import Outbox, open_effects, waiting_effects
 from toprope.proxy import guard, resolve_unknown, resolve_unknown_by_person
 from toprope.store import open_store
 from toprope.types import Event
@@ -121,6 +122,7 @@ def test_a_call_whose_reply_will_link_its_object_is_counted(tmp_path, name):
 
 def test_a_call_whose_reply_creates_the_object_is_counted():
     """The gate has no product yet to count: only the open call says that there may be one."""
+    from toprope.handoff import unsettled_elsewhere
     d = domain(by_referrers)
     d.actions["made"].creates, d.actions["made"].target = "Product", None
     d.objects["Order"] = d.objects["Product"]
@@ -130,6 +132,7 @@ def test_a_call_whose_reply_creates_the_object_is_counted():
     def ev(stream, etype, **payload):
         return Event(etype, stream, "Order", at=datetime.now(UTC), actor={"id": "system"}, payload=payload)
     s.append("O-1", 0, [ev("O-1", "EffectRequested", service="mcp:create_product", reply="made", inputs={})])
+    s.append("O-2", 0, [ev("O-2", "EffectRequested", service="mcp:retire", reply="retired", inputs={})])     # links nothing
     eid = "mcp:create_product:O-1@1"
     assert unsettled_elsewhere(d, s, {("link", "peer")}, "P-2") == [(eid, "O-1")]
     assert unsettled_elsewhere(d, s, {("link", "peer")}, "P-2", unsent=False) == []
@@ -273,26 +276,68 @@ def killed(g, product, stock, key):
     g.ex.before_send = real
 
 
-def test_a_call_that_was_allowed_and_never_sent_is_counted_and_has_a_way_out(tmp_path):
+def test_a_call_that_was_allowed_and_never_sent_is_counted_until_it_is_settled(tmp_path):
     g = gate(tmp_path, by_link)
     killed(g, "P-1", 5, "a")
-    for product in ("P-2", "P-1"):                       # the object itself too: sent later, it would undo a new call
+    for product in ("P-2", "P-1"):                       # the object itself too
         o, sent = send(g, product)
         assert (o.code, o.held, sent) == ("unknown", True, 0)
-    first = resolve_unknown(g.ex, g.b, g.up)
-    assert "stopped before it was sent" in first["waiting"][0]["why"] and not g.shop.acts
-    eid = first["waiting"][0]["effect"]
-    if not resolve_unknown_by_person(g.ex, eid, False, IDS.resolve("t-dana"))["happened"]:
-        assert send(g, "P-2")[1] == 1
-    assert [a[1] for a in g.shop.acts] == ["P-2"]
+    g.shop.products["P-1"]["stock"] = 40                 # the shop moved on: the old call must not undo that
+    gone, = resolve_unknown(g.ex, g.b, g.up)["did_not_happen"]
+    assert (gone["object"], gone["code"]) == ("P-1", "never-sent") and "stopped before it sent" in gone["reason"]
+    assert not any(resolve_unknown(g.ex, g.b, g.up).values()) and not g.shop.acts
+    assert send(g, "P-2")[1] == 1
 
 
-def test_the_next_look_sends_a_call_that_was_never_sent(tmp_path):
+def test_the_same_key_still_sends_a_call_that_was_never_sent(tmp_path):
     g = gate(tmp_path, by_link)
     killed(g, "P-1", 5, "a")
-    resolve_unknown(g.ex, g.b, g.up)
-    assert resolve_unknown(g.ex, g.b, g.up)["sent"][0]["object"] == "P-1"
-    assert g.shop.acts == [("set", "P-1", 5)]
+    o = g.ex.submit("t-dana", "set_stock", "P-1", {"stock": 5}, "a")
+    g.ex._dispatch_events(list(o.events))                # as the proxy's tool does
+    assert g.shop.acts == [("set", "P-1", 5)] and not any(resolve_unknown(g.ex, g.b, g.up).values())
+
+
+def test_a_reaction_does_not_go_past_a_call_that_was_never_sent(tmp_path):
+    g = gate(tmp_path, chained)
+    killed(g, "P-2", 5, "a")
+    send(g, "P-1")
+    assert [a[1] for a in g.shop.acts] == ["P-1"]
+    assert resolve_unknown(g.ex, g.b, g.up)["reactions"][0]["status"] == "ok"
+    assert [a[1:] for a in g.shop.acts] == [("P-1", 0), ("P-2", 15)]
+
+
+def test_a_reaction_to_a_stage_the_reply_ends_is_not_lost(tmp_path):
+    def edit(raw):
+        by_link(raw)
+        raw["actions"]["restock"]["preconditions"] = [{"id": "peer", "check": "target.peer.stage != 'live'", "reason": "It is live."}]
+        raw["reactions"] = {"follow": {"on": "Product", "when": "target.stage == 'retiring'", "do": "restock", "to": "referrers('peer')"}}
+    g = gate(tmp_path, edit)
+    g.ex.submit("t-dana", "retire", "P-1", {}, "r")
+    assert g.ex.state("P-1")["stage"] == "retired" and [a[:2] for a in g.shop.acts] == [("retire", "P-1"), ("set", "P-2")]
+
+
+def test_what_looking_again_sets_off_starts_at_no_depth(tmp_path):
+    g = gate(tmp_path, by_link)
+    g.lose("set_stock")
+    send(g, "P-1")
+    depths = []
+    g.ex.look_again = lambda oid: depths.append(g.ex._reaction_depth)
+    g.ex._reaction_depth = 3
+    try:
+        g.ex.submit("t-dana", "set_stock", "P-2", {"stock": 0}, "k")
+        assert (depths, g.ex._reaction_depth) == ([0], 3)
+    finally:
+        g.ex._reaction_depth = 0
+
+
+def test_a_reaction_whose_page_could_not_be_read_is_not_tried_twice_at_once(tmp_path):
+    def edit(raw):
+        chained(raw)
+        raw["actions"]["stocked"]["preconditions"] = []
+    g = gate(tmp_path, edit, load=True)
+    del g.shop.products["P-2"]
+    send(g, "P-1")
+    assert g.shop.reads.count("P-2") == 1
 
 
 def test_a_never_sent_call_that_a_later_one_went_past_is_dropped(tmp_path):
@@ -303,14 +348,15 @@ def test_a_never_sent_call_that_a_later_one_went_past_is_dropped(tmp_path):
     o = g.ex.submit("t-dana", "set_stock", "P-1", {"stock": 7}, "b")
     g.ex.services = services
     g.ex._dispatch_events(list(o.events))
-    for _ in range(3):
-        resolve_unknown(g.ex, g.b, g.up)
+    assert resolve_unknown(g.ex, g.b, g.up)["did_not_happen"][0]["code"] == "never-sent"
     assert g.shop.acts == [("set", "P-1", 7)]
 
 
-def test_a_process_that_sends_nothing_is_not_held_by_calls_it_did_not_send(tmp_path):
+@pytest.mark.parametrize("services", [None, "only the kernel's"])
+def test_a_process_that_sends_nothing_is_not_held_by_calls_it_did_not_send(tmp_path, services):
     g = gate(tmp_path, by_link)
-    g.ex.services = None
+    g.ex.services = services
+    kernel.UPSTREAM_SERVICES.clear()
     assert [send(g, p)[0].ok for p in ("P-1", "P-1", "P-2")] == [True] * 3
 
 
@@ -362,3 +408,12 @@ def test_what_a_reply_sets_off_on_its_own_object_does_not_wait_for_the_next_call
     send(g, "P-1")
     assert [a[0] for a in g.shop.acts] == ["set", "retire", "set"]
     assert not [a for a in g.ex.store.read_attempts("P-1") if a.type == "ReactionHeld"]
+
+
+def test_a_command_takes_only_the_reactions_it_held_itself(tmp_path):
+    """For those alone `when` is not asked again; an older one still needs its reason."""
+    g = gate(tmp_path, chained)
+    g.ex._note_held("ReactionHeld", "follow", "P-1", "P-2", "older", code="unknown", at=1)
+    g.ex._noted = []
+    assert g.ex.retry_held([("follow", "P-1", "mine")]) == []
+    assert [r["status"] for r in g.ex.retry_held()] == ["dropped"]

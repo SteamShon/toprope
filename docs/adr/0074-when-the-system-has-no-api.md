@@ -90,6 +90,8 @@ it. They live where effects are sent, not in the agent's tool. They apply to eve
    well. Only what the decision reads counts, the values it sends included: an object it does not look at
    holds nobody. For `referrers()`, a call whose reply may create or link such an object counts, whichever
    object it is about. A reaction held behind a call of the same command is taken when that command ends.
+   A call whose process stopped before it sent it is settled by `--resolve` as `did not happen`, which is
+   known, and is not sent late.
 
    Three limits are not covered, and a declaration should avoid them:
    - a total that a reaction adds up on another object: the open call is on the part, not on the total.
