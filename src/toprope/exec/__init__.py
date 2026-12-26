@@ -102,6 +102,8 @@ class Execution:
 
     def _execute(self, cmd: Command) -> Outcome:
         """Run a command, unless its action calls an upstream tool that may not be called now."""
+        if not (self._dispatching or self._settling or self._reaction_depth):
+            self._mine = set()                 # what an earlier look or settling set off is not this command's
         out = self._model.execute(cmd, self._held if self._calls_upstream(cmd.action) else None)
         if not out.ok:
             self.readings = {}                 # read for a call that is not made
@@ -433,11 +435,7 @@ class Execution:
         from ..handoff import effect_id
         top = not (self._dispatching or self._settling or self._reaction_depth)
         self._mine |= {effect_id(e) for e in out.events if e.type == "EffectRequested"}
-        try:
-            self._send_and_react(out)
-        finally:
-            if top:
-                self._mine = set()
+        self._send_and_react(out)
         while top and self._noted:
             noted, self._noted = self._noted, []       # held behind a call this command made: it may be settled now
             self.retry_held(noted)
@@ -477,6 +475,7 @@ class Execution:
                     queue += [(self._reaction_depth, pending_of(e)) for e in follow if e.kind == "outbox"]
                 later, self._later = self._later, []
                 queue += [(depth, pending_of(e)) for depth, e in later]
+            box.leave_waiting([p for _, p in queue])           # over the limit
         finally:
             self._dispatching, self._reaction_depth = False, start
         return report

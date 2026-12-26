@@ -358,15 +358,32 @@ class Outbox:
 
     def never_sent(self) -> list[str]:
         """Settle each upstream call that was allowed, but whose process stopped before it sent it, as
-        one that did not happen: nothing marks it as sent, so that is known. It is not sent now, since
-        the system may have moved on. The caller holds the store's lock: no call is on its way to be sent."""
-        from ..kernel import service
-        gone = [p for p in self.pending("effect")
-                if p.event.payload["service"].startswith(UPSTREAM) and service(p.event.payload["service"]) is not None]
+        one that did not happen: a call is marked before it is sent, so that is known. It is not sent
+        now, since the system may have moved on. A call from before the store's first such mark may be
+        an older version's, which left none: it may have happened, so it becomes unknown instead. The
+        caller holds the store's lock: no call is on its way to be sent."""
+        gone = [p for p in self.pending("effect") if p.event.payload["service"].startswith(UPSTREAM)]
+        marks = [e.at for s in (self.ex.store.streams() if gone else ()) if s.startswith(EFFECT_PREFIX)
+                 for e in self.ex.store.read(s) if e.type == "EffectSent"]
+        settled = []
         for p in gone:
-            self.settle(p, service(p.event.payload["service"]).failure(fixed(
-                "the proxy stopped before it sent this call", "take the action again with a new key, if it still applies")))
-        return [p.id for p in gone]
+            pl = p.event.payload
+            if marks and min(marks) <= p.event.at:
+                self.settle(p, {"ok": False, "error": fixed(
+                    "the proxy stopped before it sent this call", "take the action again with a new key, if it still applies")})
+                settled.append(p.id)
+            else:
+                self._add(p, "EffectUnknown", {"service": pl["service"], "reply": pl["reply"], "inputs": pl.get("inputs") or {},
+                                               "status": "unknown", "code": "unknown", "reason": fixed(
+                                                   "nothing says whether it was sent", f"check {p.event.stream} on the server")})
+        return settled
+
+    def leave_waiting(self, entries: list[Pending]) -> None:
+        """Mark upstream calls that are not sent now, and not lost: the next look sends them."""
+        for p in entries:
+            pl = p.event.payload
+            if p.kind == "effect" and pl["service"].startswith(UPSTREAM) and self.resolution(p.id, "effect") is None:
+                self._add(p, WAITING, {"service": pl["service"], "reply": pl["reply"], "inputs": pl.get("inputs") or {}, "for": None})
 
     def entry(self, e: Event) -> Pending:
         """The outbox entry an event in an effect's stream belongs to."""

@@ -266,6 +266,12 @@ def test_reactions_that_wait_for_a_call_still_stop_at_the_depth_limit(tmp_path):
     assert 1 < len(g.shop.acts) <= g.ex.REACTION_DEPTH + 1
 
 
+def marked(g):
+    """An earlier call: from it on, the store shows which calls were sent."""
+    assert send(g, "P-3")[1] == 1
+    g.shop.acts.clear()
+
+
 def killed(g, product, stock, key):
     """The proxy stops after the action is recorded, and before its call is marked as sent."""
     def stop(p, read):
@@ -278,6 +284,7 @@ def killed(g, product, stock, key):
 
 def test_a_call_that_was_allowed_and_never_sent_is_counted_until_it_is_settled(tmp_path):
     g = gate(tmp_path, by_link)
+    marked(g)
     killed(g, "P-1", 5, "a")
     for product in ("P-2", "P-1"):                       # the object itself too
         o, sent = send(g, product)
@@ -299,6 +306,7 @@ def test_the_same_key_still_sends_a_call_that_was_never_sent(tmp_path):
 
 def test_a_reaction_does_not_go_past_a_call_that_was_never_sent(tmp_path):
     g = gate(tmp_path, chained)
+    marked(g)
     killed(g, "P-2", 5, "a")
     send(g, "P-1")
     assert [a[1] for a in g.shop.acts] == ["P-1"]
@@ -343,6 +351,7 @@ def test_a_reaction_whose_page_could_not_be_read_is_not_tried_twice_at_once(tmp_
 def test_a_never_sent_call_that_a_later_one_went_past_is_dropped(tmp_path):
     """An older proxy let the later call go."""
     g = gate(tmp_path, by_link)
+    marked(g)
     killed(g, "P-1", 5, "a")
     services, g.ex.services = g.ex.services, None
     o = g.ex.submit("t-dana", "set_stock", "P-1", {"stock": 7}, "b")
@@ -417,3 +426,58 @@ def test_a_command_takes_only_the_reactions_it_held_itself(tmp_path):
     g.ex._noted = []
     assert g.ex.retry_held([("follow", "P-1", "mine")]) == []
     assert [r["status"] for r in g.ex.retry_held()] == ["dropped"]
+
+
+def test_a_call_no_mark_can_speak_for_is_unknown(tmp_path):
+    """A version before the marks may have sent it: the server is asked, not assumed untouched."""
+    g = gate(tmp_path, by_link)
+    killed(g, "P-1", 0, "a")
+    g.shop.products["P-1"]["stock"] = 0                  # it did
+    marked(g)
+    assert resolve_unknown(g.ex, g.b, g.up)["happened"][0]["object"] == "P-1"
+    assert send(g, "P-2")[0].code == "one-empty"
+
+
+def test_what_a_person_s_decision_sets_off_is_sent_by_the_next_look(tmp_path):
+    g = gate(tmp_path, chained)
+    marked(g)
+    g.lose("set_stock")
+    send(g, "P-1")
+    g.up.call, services = g.real, dict(kernel.UPSTREAM_SERVICES)
+    g.ex.services, mine = None, g.ex.services
+    kernel.UPSTREAM_SERVICES.clear()                     # `--resolve-unknown` opens no upstream
+    resolve_unknown_by_person(g.ex, open_effects(g.ex.store, "P-1")[0], True, IDS.resolve("t-dana"))
+    kernel.UPSTREAM_SERVICES.update(services)
+    g.ex.services = mine
+    assert resolve_unknown(g.ex, g.b, g.up)["sent"][0]["object"] == "P-2"
+    assert [a[1:] for a in g.shop.acts] == [("P-1", 0), ("P-2", 15)]
+
+
+def test_calls_over_the_limit_of_one_dispatch_wait_for_the_next_look(tmp_path):
+    g = gate(tmp_path, by_link)
+    marked(g)
+    services, g.ex.services = g.ex.services, None
+    events = [e for p in ("P-1", "P-3") for e in g.ex.submit("t-dana", "set_stock", p, {"stock": 5}, p).events]
+    g.ex.services = services
+    g.ex._dispatch_events(events, limit=1)
+    assert len(g.shop.acts) == 1 and waiting_effects(g.ex.store, "P-3")
+    resolve_unknown(g.ex, g.b, g.up)
+    assert len(g.shop.acts) == 2
+
+
+def test_a_never_sent_call_of_a_tool_that_is_gone_is_settled_too(tmp_path):
+    g = gate(tmp_path, by_link)
+    marked(g)
+    killed(g, "P-1", 5, "a")
+    del kernel.UPSTREAM_SERVICES["mcp:set_stock"]
+    assert resolve_unknown(g.ex, g.b, g.up)["did_not_happen"][0]["code"] == "never-sent"
+    assert g.ex.submit("t-dana", "retire", "P-1", {}, "r").ok
+
+
+def test_a_call_a_look_set_off_is_not_taken_for_the_next_command_s(tmp_path):
+    g = gate(tmp_path, by_link)
+    marked(g)
+    killed(g, "P-1", 5, "a")
+    from toprope.handoff import unsent_effects
+    g.ex._mine = set(unsent_effects(g.ex.store, "P-1"))
+    assert send(g, "P-1")[0].held

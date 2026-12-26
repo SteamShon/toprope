@@ -209,13 +209,11 @@ is still true and kept: #385 and #386 changed the proxy but none of what its ite
   `where` (`offered_to_agents` puts it in a set). A decision that lists `referrers()` which a reply can
   add to reads every object of that type and its calls, about 0.4 s at 3,000 objects; an index would fix it.
 - `toprope-proxy` (#385, review 2026-12-23), all so before it:
-  - a call a reply sets off after `--resolve-unknown`, which opens no upstream, is recorded but not sent
-    until a `dispatch()`, which the proxy never runs;
   - a process killed between claiming a command's key and storing its outcome (no server is called in
-    between) leaves the key "still running" for ever. If `EffectRequested` was written, its call was
-    never sent, and `--resolve` does not list it. A reaction stopped there is lost;
+    between) leaves the key "still running" for ever. If `EffectRequested` was written, `--resolve`
+    settles its call (#390). A reaction stopped there is lost;
   - after an upgrade, a call that an older proxy died in looks like one never sent, so the same key
-    sends it. The release note should say to check for them.
+    sends it. `--resolve` takes it as unknown (#390). The release note should say to run it first.
 - `toprope-proxy` (#230, review 2026-11-10): an upstream reached by URL (streamable HTTP) is not
   tested yet. Upstream tools are registered in one process-wide table, so `validate_domain` in a
   process that runs a proxy also knows them. The proxy serves over stdio only, with a static

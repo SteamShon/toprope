@@ -430,6 +430,7 @@ coordinate `error:<id>` (ADR-0063 §1); `toprope gaps` lists them.
 |---|---|
 | mapping-error: {…} | fix the call's `with` mapping in the declaration |
 | no service {…} in this process | run it where `toprope-proxy` registers that upstream tool |
+| nothing says whether it was sent | check {…} on the server |
 | the declaration no longer has the reply {…} | bring {…} back, or let a person end the call with `--resolve-unknown {…} --happened yes\|no` |
 | the proxy stopped before it sent this call | take the action again with a new key, if it still applies |
 | {…} | once it can be read, the next look sends the call; or a person drops it with `toprope-proxy --resolve-unknown {…} --happened no` |

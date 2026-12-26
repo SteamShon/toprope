@@ -195,7 +195,9 @@ between to its `while_in`), and the rules of a reply that itself calls upstream.
 
 If the proxy stops after it allowed a call and before it sent it, that call holds its object too. Sending
 it again with the same key sends it. Otherwise the next `--resolve` records that it did not happen
-(`never-sent`), and does not send it: the system may have moved on since.
+(`never-sent`), and does not send it: the system may have moved on since. Versions before `v0.4.0` did not
+mark a call before sending it, so a call from before the store's first mark is taken as unknown instead. After
+an upgrade, run `--resolve` once before anything else.
 
 An action's second call waits until its first is settled. It holds the object too. The next
 `--resolve` sends it, or a person drops it with `--happened no`. `--resolve-unknown` opens no upstream,
