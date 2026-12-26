@@ -43,6 +43,7 @@ class Execution:
         self._later: list[tuple[int, Event]] = []   # upstream calls set off during a dispatch, and at what depth
         self._reaction_depth = 0
         self._noted: list[tuple[str, str, str]] = []   # reactions held behind a call since the last command ended: (reaction, source, key)
+        self.leave_unsent = False         # upstream calls are left for the next `--resolve`, which has the server open
         self._mine: set[str] = set()      # the upstream calls this command set off: sent in their turn
         # Asked before a command whose action calls an upstream tool (ADR-0074 §2), whoever takes it:
         # (action, target, actor) -> why it may not be sent, or None. `toprope.proxy.guard` sets it
@@ -442,6 +443,9 @@ class Execution:
         return out
 
     def _send_and_react(self, out: Outcome) -> None:
+        if self.leave_unsent:                  # before the reactions are decided, so that they count them
+            from ..handoff import Outbox, pending_of
+            Outbox(self).leave_waiting([pending_of(e) for e in out.events if e.kind == "outbox"])
         self._react(out)
         if ((self.transport is not None or self.services is not None)
                 and any(e.kind == "outbox" for e in out.events)):

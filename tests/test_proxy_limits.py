@@ -438,19 +438,38 @@ def test_a_call_no_mark_can_speak_for_is_unknown(tmp_path):
     assert send(g, "P-2")[0].code == "one-empty"
 
 
+def decided(g, product):
+    """A person says that the open call on `product` happened. `--resolve-unknown` opens no upstream."""
+    services, g.ex.services = g.ex.services, None
+    registered = dict(kernel.UPSTREAM_SERVICES)
+    kernel.UPSTREAM_SERVICES.clear()
+    resolve_unknown_by_person(g.ex, open_effects(g.ex.store, product)[0], True, IDS.resolve("t-dana"))
+    kernel.UPSTREAM_SERVICES.update(registered)
+    g.ex.services = services
+    assert not g.ex.leave_unsent
+
+
 def test_what_a_person_s_decision_sets_off_is_sent_by_the_next_look(tmp_path):
     g = gate(tmp_path, chained)
     marked(g)
     g.lose("set_stock")
     send(g, "P-1")
-    g.up.call, services = g.real, dict(kernel.UPSTREAM_SERVICES)
-    g.ex.services, mine = None, g.ex.services
-    kernel.UPSTREAM_SERVICES.clear()                     # `--resolve-unknown` opens no upstream
-    resolve_unknown_by_person(g.ex, open_effects(g.ex.store, "P-1")[0], True, IDS.resolve("t-dana"))
-    kernel.UPSTREAM_SERVICES.update(services)
-    g.ex.services = mine
+    g.up.call = g.real
+    decided(g, "P-1")
     assert resolve_unknown(g.ex, g.b, g.up)["sent"][0]["object"] == "P-2"
     assert [a[1:] for a in g.shop.acts] == [("P-1", 0), ("P-2", 15)]
+
+
+def test_calls_a_person_s_decision_sets_off_count_each_other(tmp_path):
+    g = gate(tmp_path, lambda raw: both_empty(raw, "target.stock == 0", of={"P-2": "P-1", "P-3": "P-1"},
+                                              peer={"P-2": "P-3", "P-3": "P-2"}))
+    g.lose("set_stock")
+    send(g, "P-1")
+    g.up.call = g.real
+    decided(g, "P-1")
+    for _ in range(2):
+        resolve_unknown(g.ex, g.b, g.up)
+    assert [a[1] for a in g.shop.acts] == ["P-1", "P-2"]
 
 
 def test_calls_over_the_limit_of_one_dispatch_wait_for_the_next_look(tmp_path):

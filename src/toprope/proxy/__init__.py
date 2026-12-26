@@ -1481,7 +1481,7 @@ def _find_out(ex: Any, binding: Binding, upstream: Upstream, eid: str, last: Any
 def resolve_unknown_by_person(ex: Any, eid: str, happened: bool, caller: Any) -> dict[str, Any]:
     """A person decides an unknown effect that cannot be read back (ADR-0062 §3), or drops a call that
     waits and was never sent."""
-    from ..handoff import EFFECT_PREFIX, OPEN, WAITING, Outbox
+    from ..handoff import EFFECT_PREFIX, OPEN, WAITING
     if caller is None or caller.actor.kind != "person":
         raise PermissionError(fixed("only a person decides an unknown outcome (ADR-0062 §3)",
                                     "ask the person the agent acts for to decide it"))
@@ -1494,11 +1494,11 @@ def resolve_unknown_by_person(ex: Any, eid: str, happened: bool, caller: Any) ->
                                 f"end the hold with `--resolve-unknown {eid} --happened yes`"))
     from ..gaps import record                 # a person had to find out what the proxy could not (ADR-0063 §1)
     record("around-gate", "proxy:unknown-without-read-back", str(evs[-1].payload.get("service") or ""))
-    box = Outbox(ex)
-    before = {p.id for p in box.pending("effect")}
-    out = _settle(ex, eid, happened, {}, person=caller.actor)
-    box.leave_waiting([p for p in box.pending("effect") if p.id not in before])       # no upstream is open here to send them
-    return out
+    ex.leave_unsent = ex.services is None            # no upstream is open here
+    try:
+        return _settle(ex, eid, happened, {}, person=caller.actor)
+    finally:
+        ex.leave_unsent = False
 
 
 def confirm_binding(path: str | Path, caller: Any, at: str | None = None, terms: str | None = None) -> str:
