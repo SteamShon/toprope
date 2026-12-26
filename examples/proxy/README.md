@@ -186,6 +186,10 @@ A tool without `read_back` waits for a person:
 call's status as `unknown`. A person's decision ends the hold, even if the reply is refused. When the
 server itself answered that the call worked, only `yes` is accepted.
 
+**A limit over several objects waits too.** If a rule of the action reads another object (through a link
+or `referrers()`) with a call that is not settled, the new call is refused until it is: the limit would not
+count it. An object no rule reads holds nobody. The agent is not told which object it is; `--resolve` lists it.
+
 An action's second call waits until its first is settled. It holds the object too. The next
 `--resolve` sends it, or a person drops it with `--happened no`. `--resolve-unknown` opens no upstream,
 so run `--resolve` after it. The object is read and checked for drift when the action is decided, and

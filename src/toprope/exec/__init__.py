@@ -127,7 +127,33 @@ class Execution:
                 f"Refused: an earlier action on {cmd.target} still has a call to send ({waits[0]})",
                 "`toprope-proxy --resolve` sends it, or a person drops it with "
                 f"`--resolve-unknown {waits[0]} --happened no`"), held=True)
-        return self.before_call(cmd.action, cmd.target, cmd.actor) if self.before_call is not None else None
+        if self.before_call is not None and (why := self.before_call(cmd.action, cmd.target, cmd.actor)) is not None:
+            return why
+        return self._reads_unsettled(cmd)
+
+    def _reads_unsettled(self, cmd: Command) -> Outcome | None:
+        """Refuses a call whose rules read another object with a call that is not settled: a limit
+        over several objects would not count it (ADR-0074 §2). A refusal by the rules stands as it is."""
+        from ..handoff import unsettled_elsewhere
+
+        def unsettled() -> list[str]:
+            dec, reads = self._model.preview(cmd)
+            if not any(e.type == "EffectRequested" for e in dec.events):
+                return []
+            return [o for e, o in unsettled_elsewhere(self.d, self.store, reads, cmd.target or "") if e not in self._settling]
+        held = unsettled()
+        if held and self.look_again is not None and not self._dispatching:       # a screen may show by now what they did
+            mine = self.readings                                                 # what they set off reads its own
+            for oid in sorted(set(held)):
+                self.look_again(oid)
+            self.readings = mine
+            held = unsettled()
+        if not held:
+            return None
+        return Outcome("denied", "unknown", fixed(               # which object is not said: the caller may not see it (ADR-0073)
+            f"Refused: a rule of {cmd.action} reads another object, whose earlier call may have happened but is not settled",
+            "`toprope-proxy --resolve` lists such calls and reads them back, or a person decides with "
+            "`--resolve-unknown <effect> --happened yes|no`; then ask again"), held=True)
 
     def _as_seen(self, o: Outcome, oid: str, who: Caller) -> Outcome:
         """The outcome with the object's state as the caller may see it (ADR-0073 §2): an outcome

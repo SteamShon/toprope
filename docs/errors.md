@@ -378,6 +378,7 @@ coordinate `error:<id>` (ADR-0063 §1); `toprope gaps` lists them.
 | An idempotency key is required. | give each command a key of its own, and the same key when you send it again |
 | Late reply: {…} was {…} when the kernel was called; {…} moved it to {…} since. The reply is recorded, not applied. | take the action that calls the kernel again from {…}, if it still applies |
 | No operation named {…}. | use one the declaration's `operations` lists |
+| Refused: a rule of {…} reads another object, whose earlier call may have happened but is not settled | `toprope-proxy --resolve` lists such calls and reads them back, or a person decides with `--resolve-unknown <effect> --happened yes\|no`; then ask again |
 | Refused: an earlier action on {…} still has a call to send ({…}) | `toprope-proxy --resolve` sends it, or a person drops it with `--resolve-unknown {…} --happened no` |
 | Refused: an earlier call on {…} got no answer, so it may have happened ({…}) | find out first: `toprope-proxy --resolve` reads it back, or a person decides with `--resolve-unknown {…} --happened yes\|no` |
 | Unknown or missing credentials. | give a token or git identity the identity file lists |

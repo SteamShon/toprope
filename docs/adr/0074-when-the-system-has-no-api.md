@@ -84,6 +84,10 @@ it. They live where effects are sent, not in the agent's tool. They apply to eve
      declaration can leave an in-between stage.
    - **unknown:** the object stays held.
 5. **When a call is settled and the two stages agree**, any drift recorded for it is closed.
+6. **A rule that reads other objects waits for them too** (added 2026-12-26). If a rule of the action
+   reads another object with a call that is not settled, the new call is refused, as in 1. Otherwise a limit
+   over several objects would not count that call. Only what the decision reads counts: an object no
+   rule looks at holds nobody.
 
 A read-back's answer is converted to the declared types as `load`'s is (`text_numbers`). If a value `done`
 reads is missing or of another type, the call stays unknown.
@@ -240,7 +244,13 @@ the call, as an event of its own (`EffectReportedByPerson`), so no rule or repor
      - Repeated looks do not retry a refused reply; `--resolve` does.
   2. Runs that outlast the wait (§3), in two parts:
      - **2a:** the run's id and `run_status`.
-     - **2b:** the store lock is not held while the upstream works.
+     - **2b:** the store lock is not held while the upstream works. Decided 2026-12-26, when a lock simply
+       let go was shown to send one change twice:
+       - An object has a lock of its own, held until its call ends. The system frees it when the process
+         dies, so a call still going is told from one whose process stopped.
+       - Calls still go one at a time, unless the binding says `parallel: true`: only who binds a server
+         knows that it takes several at once, and a screen's executor does not.
+       - §2's rule 6 comes first, since a call that is still going is not counted either.
 
      2a is built. Where it is more exact than §3:
      - The binding names the tool (`upstream.run_status`). Each acting tool takes the id as `run`, which

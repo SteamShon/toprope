@@ -107,6 +107,27 @@ def _upstream_calls(store: EventStore, oid: str) -> list[tuple[str, str | None]]
     return [(i, evs[-1].type if (evs := store.read(EFFECT_PREFIX + i)) else None) for i in ids]
 
 
+def unsettled_elsewhere(d: Any, store: EventStore, reads: set[tuple[str, str]], oid: str) -> list[tuple[str, str]]:
+    """The upstream calls that may still change what a decision about `oid` reads of other objects:
+    (effect id, object), for each that may have happened or waits to be sent. A call
+    counts if a decision looked at its object, or lists a link's referrers and the call's reply
+    may add or move one."""
+    out = [(i, o) for kind, o in sorted(reads) if kind == "object" and o != oid
+           for i, last in _upstream_calls(store, o) if last in {WAITING, *OPEN}]
+    links = {name for kind, name in reads if kind == "link"}
+    if links:
+        for stream in store.streams():
+            if not stream.startswith(EFFECT_PREFIX) or (last := store.read(stream)[-1]).type not in {WAITING, *OPEN}:
+                continue
+            i, o, reply = stream[len(EFFECT_PREFIX):], last.payload["object"], d.actions.get(last.payload["reply"])
+            if o != oid and reply is not None and (i, o) not in out and any(
+                    reply.object_type == d.links[n].from_
+                    and (reply.creates is not None or any(f"target.{n}" in (e.set or {}) for e in reply.effects))
+                    for n in links):
+                out.append((i, o))
+    return out
+
+
 HANDOFF_STATUS = {"HandoffDelivered": "ok", "HandoffDenied": "denied", "HandoffFailed": "failed"}
 
 

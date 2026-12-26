@@ -128,6 +128,9 @@ class Interpreter:
         self.person_route: str | None = None
         # Every object of a type, (id, state): set by the model, read by `referrers()` (ADR-0059).
         self.scan: Callable[[str], list[tuple[str, dict[str, Any]]]] | None = None
+        # What a decision reads beyond its target, while `ReferenceModel.preview` asks: each
+        # ("object", id) it looks at and each ("link", name) whose referrers it lists.
+        self.reads: set[tuple[str, str]] | None = None
         # May (object type, property, actor, principal) be shown to that actor? Set by Execution
         # (ADR-0073 §3); None: everything is shown, as in the reference model and the harness.
         self.may_read: Callable[[str, str, Actor, Actor | None], bool] | None = None
@@ -201,8 +204,11 @@ class Interpreter:
             if self.scan is None:
                 raise EvalError("referrers() needs the store's objects, and none were given")
             lookup = getattr(subject, "_lookup", None) or (lambda oid: None)
-            return [ObjectView(self.d, spec.from_, st, lookup) for oid, st in self.scan(spec.from_)
-                    if st.get(link) == sid or (isinstance(st.get(link), list) and sid in st[link])]
+            found = [(oid, st) for oid, st in self.scan(spec.from_)
+                     if st.get(link) == sid or (isinstance(st.get(link), list) and sid in st[link])]
+            if self.reads is not None:
+                self.reads |= {("link", link), *(("object", oid) for oid, _ in found)}
+            return [ObjectView(self.d, spec.from_, st, lookup) for _, st in found]
         return referrers
 
     @staticmethod

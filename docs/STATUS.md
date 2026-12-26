@@ -6,7 +6,7 @@ this page); plans live in [`roadmap.md`](roadmap.md) and the milestone and exper
 Every PR into `develop` or an `umbrella/*` branch fixes any line here it makes untrue, or says
 why not; each release trims it ([`AGENTS.md`](../AGENTS.md), "Progress").
 
-Updated: 2026-12-23 · Cleaned for release: `v0.4.0`
+Updated: 2026-12-26 · Cleaned for release: `v0.4.0`
 
 Legend: ✅ done · 🟡 in part · ⬜ not started
 
@@ -180,7 +180,9 @@ Not started. Plans: [`roadmap.md`](roadmap.md).
    console. Stage 2, runs that outlast the wait:
    - 2a is built (#389): the executor says whether a run ended (`run_status`), so a run that gave no answer
      can settle as "did not happen";
-   - 2b is next: the store lock is not held while the upstream works or reads.
+   - a limit over several objects counts a call that is not settled (#390), which 2b needs too;
+   - 2b is next: the store lock is not held while the upstream works or reads. Calls still go one at a
+     time unless the binding says `parallel: true` (decided 2026-12-26).
    Stages 3 and 4 (an example executor, a person as the executor) wait for a domain that has such a
    system.
 
