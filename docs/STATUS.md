@@ -180,7 +180,8 @@ Not started. Plans: [`roadmap.md`](roadmap.md).
    console. Stage 2, runs that outlast the wait:
    - 2a is built (#389): the executor says whether a run ended (`run_status`), so a run that gave no answer
      can settle as "did not happen";
-   - a limit over several objects counts a call that is not settled (#390), which 2b needs too;
+   - a rule that reads other objects waits for their calls that are not settled (#390), which 2b needs
+     too. ADR-0074 §2 names three kinds of limit this does not cover;
    - 2b is next: the store lock is not held while the upstream works or reads. Calls still go one at a
      time unless the binding says `parallel: true` (decided 2026-12-26).
    Stages 3 and 4 (an example executor, a person as the executor) wait for a domain that has such a
@@ -204,6 +205,8 @@ is still true and kept: #385 and #386 changed the proxy but none of what its ite
   do better; the interview covers the gap until then.
 - `toprope-proxy` (#235, review 2026-11-10): the store lock has no timeout, so a hung upstream holds
   every proxy on the store.
+- `toprope-proxy` (#390, review 2026-12-26): it does not start when a bound action has an actor rule with
+  `where` (`offered_to_agents` puts it in a set).
 - `toprope-proxy` (#385, review 2026-12-23), all so before it:
   - a call a reply sets off after `--resolve-unknown`, which opens no upstream, is recorded but not sent
     until a `dispatch()`, which the proxy never runs;

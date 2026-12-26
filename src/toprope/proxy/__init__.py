@@ -1353,6 +1353,7 @@ def resolve_unknown(ex: Any, binding: Binding, upstream: Upstream, *, oid: str |
     report["sent"] = [r for r in tried if r["result"] != WAITING]
     report["waiting"] = [{"effect": r["effect"], "why": r["reason"]} for r in tried if r["result"] == WAITING]
     if not again:
+        report["waiting"] += box.never_sent()
         report["reactions"] = ex.retry_held()
     return report
 

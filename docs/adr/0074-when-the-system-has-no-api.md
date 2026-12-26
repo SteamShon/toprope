@@ -86,8 +86,16 @@ it. They live where effects are sent, not in the agent's tool. They apply to eve
 5. **When a call is settled and the two stages agree**, any drift recorded for it is closed.
 6. **A rule that reads other objects waits for them too** (added 2026-12-26). If a rule of the action
    reads another object with a call that is not settled, the new call is refused, as in 1. Otherwise a limit
-   over several objects would not count that call. Only what the decision reads counts: an object no
-   rule looks at holds nobody.
+   over several objects would not count that call. A call that was allowed and is not sent yet counts as
+   well. Only what the decision reads counts, the values it sends included: an object it does not look at
+   holds nobody. For `referrers()`, a call whose reply may create or link such an object counts, whichever
+   object it is about. A reaction held behind a call of the same command is taken when that command ends.
+
+   Three limits are not covered, and a declaration should avoid them:
+   - a total that a reaction adds up on another object: the open call is on the part, not on the total.
+     Count the parts instead (`count(referrers('order'), r, r.state == 'refunded') < 3`);
+   - a reservation that starts only with the reply: name the stage in between in its `while_in`;
+   - a reply that itself calls upstream: its rules are not asked to wait.
 
 A read-back's answer is converted to the declared types as `load`'s is (`text_numbers`). If a value `done`
 reads is missing or of another type, the call stays unknown.
