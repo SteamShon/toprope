@@ -263,6 +263,23 @@ the call, as an event of its own (`EffectReportedByPerson`), so no rule or repor
          knows that it takes several at once, and a screen's executor does not.
        - §2's rule 6 comes first, since a call that is still going is not counted either.
 
+     2b is built. Where it is more exact:
+     - There are three locks, taken in this order: the calls' (one at a time, or shared with
+       `parallel: true`), the objects', and the store's, which is held to decide and to record. A small
+       model of every order of three calls, a `--resolve` and up to two crashes, and a run of real
+       processes killed at random, found no change sent twice and no limit broken.
+     - A call never waits for an object while it holds one. A reaction that meets one in use is held, and
+       taken when its command has ended. A timer's action is taken by the next tick.
+     - A call waits 30 seconds for others. Then it says that they still run, and the same key can be
+       asked again.
+     - `--resolve` passes over an object in use. `--resolve-unknown` and `--resolve-drift` wait for it.
+       `--sync` goes alone, since a list read during a call may be older than the call.
+     - A page is read again if the gate's record of the object changed while it was read.
+     - With `parallel: true`, an action that calls nothing upstream (a timer's or a reaction's) can
+       move an object to another stage while its call is in the server, as another process already could.
+       The reply is then late: it is recorded, not applied, and a person settles the call.
+     - Reads that pass through (`read: true`) take no lock.
+
      2a is built. Where it is more exact than §3:
      - The binding names the tool (`upstream.run_status`). Each acting tool takes the id as `run`, which
        the proxy fills in and does not offer to the agent. The proxy does not start if one lacks it.

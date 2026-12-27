@@ -6,7 +6,7 @@ this page); plans live in [`roadmap.md`](roadmap.md) and the milestone and exper
 Every PR into `develop` or an `umbrella/*` branch fixes any line here it makes untrue, or says
 why not; each release trims it ([`AGENTS.md`](../AGENTS.md), "Progress").
 
-Updated: 2026-12-26 · Cleaned for release: `v0.4.0`
+Updated: 2026-12-27 · Cleaned for release: `v0.4.0`
 
 Legend: ✅ done · 🟡 in part · ⬜ not started
 
@@ -182,8 +182,9 @@ Not started. Plans: [`roadmap.md`](roadmap.md).
      can settle as "did not happen";
    - a rule that reads other objects waits for their calls that are not settled (#390), which 2b needs
      too. ADR-0074 §2 names three kinds of limit this does not cover;
-   - 2b is next: the store lock is not held while the upstream works or reads. Calls still go one at a
-     time unless the binding says `parallel: true` (decided 2026-12-26).
+   - 2b is built (#391): the store is let go while the upstream works or reads, each object is held until its
+     call ends, and calls go beside each other when the binding says `parallel: true`. `v0.5.0` ships
+     stage 2.
    Stages 3 and 4 (an example executor, a person as the executor) wait for a domain that has such a
    system.
 
@@ -203,8 +204,6 @@ is still true and kept: #385 and #386 changed the proxy but none of what its ite
   imperatives without one ("Keep PRs small") are missed, and some descriptive sentences ("these
   cannot be enforced") become questions. A sentence parser, or a model behind the same port, could
   do better; the interview covers the gap until then.
-- `toprope-proxy` (#235, review 2026-11-10): the store lock has no timeout, so a hung upstream holds
-  every proxy on the store.
 - `toprope-proxy` (#390, review 2026-12-26): it does not start when a bound action has an actor rule with
   `where` (`offered_to_agents` puts it in a set). A decision that lists `referrers()` which a reply can
   add to reads every object of that type and its calls, about 0.4 s at 3,000 objects; an index would fix it.

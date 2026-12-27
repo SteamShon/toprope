@@ -130,8 +130,8 @@ def _record(a) -> None:
     from ..adapters.mcp.cli import open_identity, open_store
     from ..decl import load_domain
     from ..exec import Execution
-    from . import (Binding, StoreLock, Upstream, UpstreamServices, guard, resolve_drift,
-                   resolve_unknown, resolve_unknown_by_person, sync)
+    from . import (Binding, StillRunning, StoreLock, Upstream, UpstreamServices, guard, resolve_drift,
+                   one_call, resolve_unknown, resolve_unknown_by_person, sync)
     if not a.store:
         raise SystemExit(fixed("--sync, --resolve and the person's decisions need --store",
                                "give the store the proxy serves from"))
@@ -143,11 +143,12 @@ def _record(a) -> None:
                                    "give who you are, and `--happened yes` or `--happened no`"))
         identity = open_identity(a.identity)
         ex = Execution(domain, open_store(a.store), identity)
-        with lock:
+        with lock.gate() as ex.gate:
+            ex.wait = lock.wait
             try:
                 out = resolve_unknown_by_person(ex, a.resolve_unknown, a.happened == "yes",
                                                 identity.resolve(os.environ.get("TOPROPE_TOKEN")))
-            except (PermissionError, LookupError) as e:
+            except (PermissionError, LookupError, StillRunning) as e:
                 raise SystemExit(f"error: {e}") from None
         print(json.dumps(out))
         return
@@ -157,10 +158,11 @@ def _record(a) -> None:
                                    "give who you are, and `--keep gate` or `--keep server`"))
         identity = open_identity(a.identity)
         ex = Execution(domain, open_store(a.store), identity)
-        with lock:
+        with lock.gate() as ex.gate:
+            ex.wait = lock.wait
             try:
                 out = resolve_drift(ex, a.resolve_drift, a.keep, identity.resolve(os.environ.get("TOPROPE_TOKEN")))
-            except (PermissionError, LookupError, ValueError) as e:
+            except (PermissionError, LookupError, ValueError, StillRunning) as e:
                 raise SystemExit(f"error: {e}") from None
         print(json.dumps(out))
         return
@@ -176,8 +178,13 @@ def _record(a) -> None:
         ex = Execution(domain, open_store(a.store), open_identity(a.identity) if a.identity else None,
                        services=UpstreamServices(upstream))
         guard(ex, binding, upstream, a.audit)      # a settled call's reply may set off another
-        with lock:
-            report = sync(ex, binding, upstream) if a.sync else resolve_unknown(ex, binding, upstream)
+        ex.parallel = binding.parallel and not a.sync        # a list read while a call goes on is old for its object
+        try:
+            with one_call(ex, lock) as one:
+                up = one.services.upstream
+                report = sync(one, binding, up) if a.sync else resolve_unknown(one, binding, up)
+        except StillRunning as e:
+            raise SystemExit(f"error: {e}") from None
     finally:
         upstream.close()
     print(json.dumps(report, indent=2, default=str))
