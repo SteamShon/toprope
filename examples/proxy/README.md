@@ -40,7 +40,7 @@ What the agent sees:
 | `refund_order(O-3, 500)` | allowed, and sent; the server refuses (more than the total); O-3 stays `paid` |
 | `refund_order(O-3, 50)` | allowed, and sent once; the answer (`R-1`) comes back through `record_refund`, and O-3 is `refunded` |
 | the same call again | not sent again: the same caller, tool and arguments are one call (or pass `idempotency_key`) |
-| two refunds of O-3 at once, even from two proxies on one store | one at a time (a lock beside the store): the second sees O-3 `refunded` and is refused |
+| two refunds of O-3 at once, even from two proxies on one store | one at a time (locks beside the store): the second sees O-3 `refunded` and is refused |
 | `refund_order(O-21, 10)`, an order only the server knows | read first with `get_order` (the binding's `load:`), recorded, then gated like any other |
 | any gated call on an order | read again first: facts that changed on the server (days since purchase) are recorded before the gate decides; the stage stays the gate's own, and a different stage on the server is logged as drift |
 | the server does not answer | reported as such: it may or may not have acted, so read the order before calling again with a new `idempotency_key` |
@@ -58,7 +58,12 @@ How it works:
 - The proxy enforces only what a person confirmed: it will not start while the declaration has a
   `proposed` element (ADR-0041).
 - `--store` is a SQLite file or a JSONL folder, never memory: the gate's record must outlive the
-  process, and every proxy on the store takes turns through a lock file beside it.
+  process, and every proxy on the store shares lock files beside it. Stop every proxy on a store
+  before you start one of another version there.
+- Calls that change something go to the server one at a time. If the server takes several at once, say so
+  with `upstream: {…, parallel: true}` (not for a `screen: true` server), and a person confirms the
+  binding again. Calls on one object still go one after another. A call that waits 30 seconds for
+  others is refused with "still running": ask again with the same key.
 - Every argument the agent may send is either checked by the gate and passed on by the effect's
   `with`, or not offered. An optional argument outside both is left to the server's default. A
   required one stops the start.
@@ -188,9 +193,9 @@ server itself answered that the call worked, only `yes` is accepted.
 
 **A limit over several objects waits too.** If a rule of the action reads another object (through a link
 or `referrers()`) with a call that is not settled, the new call is refused until it is: the limit would not
-count it. An object the decision does not read holds nobody. The agent is not told which object it is;
+count it. With `parallel: true` that may be a call still running, so ask again. An object the decision does not read holds nobody. The agent is not told which object it is;
 `--resolve` lists it. Three kinds of limit are not covered: a total a reaction keeps on another object (count
-the parts with `referrers()` instead), a reservation that starts only with the reply (add the stage in
+the parts with `referrers()` instead; a booking on an object whose own call is running waits for it), a reservation that starts only with the reply (add the stage in
 between to its `while_in`), and the rules of a reply that itself calls upstream.
 
 If the proxy stops after it allowed a call and before it sent it, that call holds its object too. Sending
@@ -198,6 +203,8 @@ it again with the same key sends it. Otherwise the next `--resolve` records that
 (`never-sent`), and does not send it: the system may have moved on since. Versions before `v0.4.0` did not
 mark a call before sending it, so a call from before the store's first mark is taken as unknown instead. After
 an upgrade, run `--resolve` once before anything else.
+
+`--resolve` leaves a call that is still running alone, and `--resolve-unknown` waits for it to end.
 
 An action's second call waits until its first is settled. It holds the object too. The next
 `--resolve` sends it, or a person drops it with `--happened no`. `--resolve-unknown` opens no upstream,
@@ -349,8 +356,8 @@ TOPROPE_TOKEN=t-sam uv run toprope-proxy --domain shop.domain.yaml --binding bin
     --identity static:tokens.yaml --store sqlite:shop.db --tick-every 300
 ```
 
-- The proxy ticks once at start, then every 300 seconds. Each tick holds the gate's lock, as a
-  gated call does, and is written to the audit log.
+- The proxy ticks once at start, then every 300 seconds. Each tick takes its turn, as a
+  gated call does, and is written to the audit log. It passes over an object whose call is running.
 - A timer fires once per entry into its state (ADR-0059). A measurement taken again needs a
   stage to leave and re-enter, for example `measured` → `due` on a later timer.
 - With `load:`, the object is read before a timer's call too, and drift stops it. A call that is

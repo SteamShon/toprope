@@ -280,6 +280,10 @@ class Outbox:
         upstream = pl["service"].startswith(UPSTREAM)
         read, self.ex.readings = self.ex.readings, {}     # for this call only: a later one is read anew
         call = {"service": pl["service"], "reply": pl["reply"], "inputs": pl.get("inputs") or {}}
+        if upstream and not self.ex.hold(p.event.stream):        # until the call ends: another one is on this object
+            self.leave_waiting([p])
+            return {"id": p.id, "result": "pending", "reason": fixed(
+                f"another call on {p.event.stream} is still running", "`toprope-proxy --resolve` sends this one after it")}
         if upstream and not pl.get("error"):
             held = [e for e in open_effects(self.ex.store, p.event.stream) if e not in self.ex._settling]
             for w in waiting_effects(self.ex.store, p.event.stream):       # the calls that wait keep their order
@@ -360,22 +364,25 @@ class Outbox:
         """Settle each upstream call that was allowed, but whose process stopped before it sent it, as
         one that did not happen: a call is marked before it is sent, so that is known. It is not sent
         now, since the system may have moved on. A call from before the store's first such mark may be
-        an older version's, which left none: it may have happened, so it becomes unknown instead. The
-        caller holds the store's lock: no call is on its way to be sent."""
+        an older version's, which left none: it may have happened, so it becomes unknown instead. A call
+        whose object is held is on its way to be sent, and is left alone."""
         gone = [p for p in self.pending("effect") if p.event.payload["service"].startswith(UPSTREAM)]
         marks = [e.at for s in (self.ex.store.streams() if gone else ()) if s.startswith(EFFECT_PREFIX)
                  for e in self.ex.store.read(s) if e.type == "EffectSent"]
         settled = []
         for p in gone:
-            pl = p.event.payload
-            if marks and min(marks) <= p.event.at:
-                self.settle(p, {"ok": False, "error": fixed(
-                    "the proxy stopped before it sent this call", "take the action again with a new key, if it still applies")})
-                settled.append(p.id)
-            else:
-                self._add(p, "EffectUnknown", {"service": pl["service"], "reply": pl["reply"], "inputs": pl.get("inputs") or {},
-                                               "status": "unknown", "code": "unknown", "reason": fixed(
-                                                   "nothing says whether it was sent", f"check {p.event.stream} on the server")})
+            with self.ex.frame():
+                if not self.ex.hold(p.event.stream) or self.resolution(p.id, "effect") is not None:
+                    continue                      # another process has it, or had it by now
+                pl = p.event.payload
+                if marks and min(marks) <= p.event.at:
+                    self.settle(p, {"ok": False, "error": fixed(
+                        "the proxy stopped before it sent this call", "take the action again with a new key, if it still applies")})
+                    settled.append(p.id)
+                else:
+                    self._add(p, "EffectUnknown", {"service": pl["service"], "reply": pl["reply"], "inputs": pl.get("inputs") or {},
+                                                   "status": "unknown", "code": "unknown", "reason": fixed(
+                                                       "nothing says whether it was sent", f"check {p.event.stream} on the server")})
         return settled
 
     def leave_waiting(self, entries: list[Pending]) -> None:
@@ -468,8 +475,12 @@ class Outbox:
             if found is not None and found[0] == reply.creates:
                 return Outcome("ok", "unchanged")
         target = p.event.stream if reply.creates is None else result["id"]
-        return self.ex.receive_kernel_reply(p.id, name, target, params,
-                                            p.event.version if reply.creates is None else None, key)
+        held = self.ex.hold(target)           # an object it creates may get a call of its own, sent after this one's
+        out = self.ex.receive_kernel_reply(p.id, name, target, params,
+                                           p.event.version if reply.creates is None else None, key)
+        if not held:
+            self.leave_waiting([pending_of(e) for e in out.events if e.kind == "outbox"])
+        return out
 
     def _event(self, p: Pending, etype: str, detail: dict[str, Any], actor: Any = None) -> Event:
         e = p.event

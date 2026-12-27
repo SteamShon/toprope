@@ -12,7 +12,7 @@ coordinate `error:<id>` (ADR-0063 §1); `toprope gaps` lists them.
 | Id | Module |
 |---|---|
 | `deploy-migration-plan` | `src/toprope/deploy/__init__.py` |
-| `proxy-shared-store-lock` | `src/toprope/proxy/__init__.py` |
+| `proxy-shared-store-lock` | `src/toprope/proxy/locks.py` |
 
 ## `src/toprope/adapters/cli/__init__.py`
 
@@ -378,10 +378,11 @@ coordinate `error:<id>` (ADR-0063 §1); `toprope gaps` lists them.
 | An idempotency key is required. | give each command a key of its own, and the same key when you send it again |
 | Late reply: {…} was {…} when the kernel was called; {…} moved it to {…} since. The reply is recorded, not applied. | take the action that calls the kernel again from {…}, if it still applies |
 | No operation named {…}. | use one the declaration's `operations` lists |
-| Refused: a rule of {…} reads another object, which has an earlier call that is not settled | `toprope-proxy --resolve` lists such calls and settles those it can, or a person decides with `--resolve-unknown <effect> --happened yes\|no`; then ask again |
+| Refused: a rule of {…} reads another object, which has an earlier call that is not settled | it may still be running: ask again in a moment. If it stays, `toprope-proxy --resolve` lists such calls and settles those it can, or a person decides with `--resolve-unknown <effect> --happened yes\|no`; then ask again |
 | Refused: an earlier action on {…} still has a call to send ({…}) | `toprope-proxy --resolve` sends it, or a person drops it with `--resolve-unknown {…} --happened no` |
 | Refused: an earlier action on {…} was allowed, but the proxy stopped before it was sent ({…}) | send that same call again with its key, or run `toprope-proxy --resolve`, which records that it did not happen |
 | Refused: an earlier call on {…} got no answer, so it may have happened ({…}) | find out first: `toprope-proxy --resolve` reads it back, or a person decides with `--resolve-unknown {…} --happened yes\|no` |
+| Refused: another call on {…} is still running | ask again in a moment, with the same key; nothing is sent twice |
 | Unknown or missing credentials. | give a token or git identity the identity file lists |
 | Unknown or missing credentials. | give a token or git identity the identity file lists |
 | another caller's refusal is hidden: it may name values you may not read | ask someone who may read the object |
@@ -428,6 +429,7 @@ coordinate `error:<id>` (ADR-0063 §1); `toprope gaps` lists them.
 
 | Error | Fix |
 |---|---|
+| another call on {…} is still running | `toprope-proxy --resolve` sends this one after it |
 | mapping-error: {…} | fix the call's `with` mapping in the declaration |
 | no service {…} in this process | run it where `toprope-proxy` registers that upstream tool |
 | nothing says whether it was sent | check {…} on the server |
@@ -662,6 +664,7 @@ coordinate `error:<id>` (ADR-0063 §1); `toprope gaps` lists them.
 | the binding {…} needs `upstream:` and `tools:` mappings | see `toprope-proxy --help` for the binding's shape |
 | the binding {…}: `confirmed` is not a confirmation record | remove it, and let a person confirm with `toprope-proxy --confirm-binding` |
 | the binding {…}: `sync` maps an object type to `{list: <read tool>, id: <field>}` | give each object type the read tool that lists them and the field that holds the id |
+| the binding {…}: `upstream.parallel` is true or false, and not for a `screen: true` server | write `parallel: true` only for a server that takes several calls at once; a screen works one at a time |
 | the binding {…}: `upstream.pass_env` is a list of variable names, for a `command` | list the names whose values the server reads from the proxy's environment, e.g. `pass_env: [API_KEY]`; never write the values in the binding |
 | the binding {…}: `upstream.run_status` names a tool, for a `screen: true` server | name the executor's tool that says whether a run ended, or leave it out |
 | the binding {…}: `upstream.screen` is true or false | write `screen: true` for a server that works a system's screen, or leave it out |
@@ -674,8 +677,6 @@ coordinate `error:<id>` (ADR-0063 §1); `toprope gaps` lists them.
 | the binding {…}: tool {…}'s `unchanged` is a list of fields | list the read tool's fields the call must leave as they were, e.g. `[title]` |
 | the executor submitted nothing: {…} | deal with what it names, then send the call again with a new key |
 | the upstream MCP server did not start: {…} | check the binding's `upstream` command or URL, and that the server runs on its own |
-| toprope-proxy cannot share its gate over the store {…} (gap `proxy-shared-store-lock`) | use `--store sqlite:FILE` (or `jsonl:DIR`) with a real path; a memory store forgets what was done, and several proxies on one database need a shared lock M0b brings |
-| toprope-proxy needs POSIX file locks, which this system lacks | run the proxy on Linux or macOS |
 | {…} answered with text, not an object: {…} | run `--resolve` again once it answers, or let a person decide |
 | {…} could not list {…}: {…} | check the list tool on the server, then sync again; nothing was recorded |
 | {…} did not answer with a list of {…} | make it return a list of objects, or `{items: [...]}` |
@@ -710,6 +711,13 @@ coordinate `error:<id>` (ADR-0063 §1); `toprope gaps` lists them.
 | {…} has no `sync` | add `sync: {<Object>: {list: <read tool>, id: <field>}}` |
 | {…} is an agent; only a person confirms a binding (ADR-0041) | ask the person the agent acts for to run it |
 | {…} would not start, so it was not confirmed | fix what is listed, then confirm it again |
+
+## `src/toprope/proxy/locks.py`
+
+| Error | Fix |
+|---|---|
+| toprope-proxy cannot share its gate over the store {…} (gap `proxy-shared-store-lock`) | use `--store sqlite:FILE` (or `jsonl:DIR`) with a real path; a memory store forgets what was done, and several proxies on one database need a shared lock M0b brings |
+| toprope-proxy needs POSIX file locks, which this system lacks | run the proxy on Linux or macOS |
 
 ## `src/toprope/semantics/interpreter.py`
 
