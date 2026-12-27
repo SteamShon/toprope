@@ -475,8 +475,12 @@ class Outbox:
             if found is not None and found[0] == reply.creates:
                 return Outcome("ok", "unchanged")
         target = p.event.stream if reply.creates is None else result["id"]
-        return self.ex.receive_kernel_reply(p.id, name, target, params,
-                                            p.event.version if reply.creates is None else None, key)
+        held = self.ex.hold(target)           # an object it creates may get a call of its own, sent after this one's
+        out = self.ex.receive_kernel_reply(p.id, name, target, params,
+                                           p.event.version if reply.creates is None else None, key)
+        if not held:
+            self.leave_waiting([pending_of(e) for e in out.events if e.kind == "outbox"])
+        return out
 
     def _event(self, p: Pending, etype: str, detail: dict[str, Any], actor: Any = None) -> Event:
         e = p.event

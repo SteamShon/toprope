@@ -204,6 +204,9 @@ is still true and kept: #385 and #386 changed the proxy but none of what its ite
   imperatives without one ("Keep PRs small") are missed, and some descriptive sentences ("these
   cannot be enforced") become questions. A sentence parser, or a model behind the same port, could
   do better; the interview covers the gap until then.
+- `toprope-proxy` (#391, review 2026-12-27), so before it too: without `screen: true`, a server still working
+  on a call whose proxy died or stopped waiting may be read too early by `--resolve`, which then records "did
+  not happen" (ADR-0074, Consequences).
 - `toprope-proxy` (#390, review 2026-12-26): it does not start when a bound action has an actor rule with
   `where` (`offered_to_agents` puts it in a set). A decision that lists `referrers()` which a reply can
   add to reads every object of that type and its calls, about 0.4 s at 3,000 objects; an index would fix it.

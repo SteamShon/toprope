@@ -3,6 +3,7 @@ system frees when a process dies. Always taken in this order, and never waited f
 object's:
 
 1. **calls**: held for a whole call. One at a time, or shared when the binding says `parallel: true`.
+   Who waits for it holds the turn, so that shared ones who come later do not keep it from who goes alone.
 2. **one per object**: held until the object's call ends, so that a call still going is told from one
    whose process stopped.
 3. **the store**: held to decide and to record, and let go while the upstream works.
@@ -119,6 +120,7 @@ class StoreLock:
         folder = real.parent if kind == "sqlite" else real
         self.path = folder / f"{base}.lock"             # the calls': the one lock of versions before v0.5.0
         self._store, self._slots = folder / f"{base}.store.lock", folder / f"{base}.objects"
+        self._turn = folder / f"{base}.turn.lock"
         self._slots.mkdir(parents=True, exist_ok=True)
 
     def gate(self) -> Gate:
@@ -130,11 +132,19 @@ class StoreLock:
         """For steps that call the upstream: one at a time, or beside the others that are `shared`."""
         import fcntl
         until = time.monotonic() + self.wait
-        while (f := _take(self.path, (fcntl.LOCK_SH if shared else fcntl.LOCK_EX) | fcntl.LOCK_NB)) is None:
-            if time.monotonic() >= until:
-                raise StillRunning(fixed("another call through the proxy is still running",
-                                         "ask again in a moment, with the same key; nothing is sent twice"))
-            time.sleep(0.05)
+
+        def take(path: Path, how: int) -> Any:
+            while (f := _take(path, how | fcntl.LOCK_NB)) is None:
+                if time.monotonic() >= until:
+                    raise StillRunning(fixed("another call through the proxy is still running",
+                                             "try again in a moment; a call asked again with the same key is not sent twice"))
+                time.sleep(0.05)
+            return f
+        turn = take(self._turn, fcntl.LOCK_EX)
+        try:
+            f = take(self.path, fcntl.LOCK_SH if shared else fcntl.LOCK_EX)
+        finally:
+            _free(turn)
         try:
             with self.gate() as g:
                 yield g

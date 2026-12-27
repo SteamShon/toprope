@@ -136,12 +136,15 @@ class Execution:
         return self.gate is None or self.gate.hold(oid, wait)
 
     def _command(self, cmd: Command, wait: float = 0) -> Outcome:
-        """Run a command to the end of the calls it makes. One that calls the upstream holds its object."""
+        """Run a command to the end of the calls it makes, holding its object. One that calls nothing
+        holds it too: a call's object may not move to another stage while the server works on it."""
         with self.frame():
-            if cmd.target and self._calls_upstream(cmd.action) and not self.hold(cmd.target, wait):
+            if cmd.target and not self.hold(cmd.target, wait):
                 return Outcome("denied", "still-running", fixed(
                     f"Refused: another call on {cmd.target} is still running",
                     "ask again in a moment, with the same key; nothing is sent twice"), held=True)
+            if self.gate is not None:
+                cmd = dataclasses.replace(cmd, at=self.clock())      # it may have waited
             return self._after(self._execute(cmd))
 
     def _execute(self, cmd: Command) -> Outcome:
@@ -330,7 +333,8 @@ class Execution:
             tr = self.d.transitions.get(t.on)
             if tr is None:
                 continue
-            for oid, state in self._model.scan(t.on):
+            for oid in self.store.streams_of(t.on):
+                state = self._model.state(oid) or {}       # read when it is judged: others go on during a call before it
                 if state.get(tr.field) != t.in_state:
                     continue
                 entered_v, entered_at, before = None, None, None
@@ -432,11 +436,10 @@ class Execution:
         report: list[dict[str, Any]] = []
         for rid, r in self.d.reactions.items():
             calls = [e.call for e in self.d.actions[r.do].effects if e.call]
-            if not self._calls_upstream(r.do) or self.services is None or not all(service(c) for c in calls):
+            if self.services is None or not all(service(c) for c in calls):
                 continue
-            for source, now in self._model.scan(r.on) if only is None else [
-                    (x, found[1]) for x in dict.fromkeys(src for i, src, _ in only if i == rid)
-                    if (found := self._model.lookup(x)) is not None]:
+            for source in list(self.store.streams_of(r.on)) if only is None else list(
+                    dict.fromkeys(src for i, src, _ in only if i == rid)):
                 notes = self.store.read_attempts(source)
                 dropped = {a.payload["key"] for a in notes if a.type == "ReactionDropped"}
                 for a in notes:
@@ -447,6 +450,8 @@ class Execution:
                             only is not None and (rid, source, key) not in only):
                         continue
                     line = {"timer": None, "reaction": rid, "object": oid, "action": r.do}
+                    if (now := self._model.state(source)) is None:       # as in `tick`: read when it is judged
+                        continue
                     try:
                         old = project([e for e in self.store.read(source) if e.kind == "domain" and e.version < a.payload["at"]])
                         if only is None and not (

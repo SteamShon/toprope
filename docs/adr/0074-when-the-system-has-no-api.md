@@ -268,16 +268,17 @@ the call, as an event of its own (`EffectReportedByPerson`), so no rule or repor
        `parallel: true`), the objects', and the store's, which is held to decide and to record. A small
        model of every order of three calls, a `--resolve` and up to two crashes, and a run of real
        processes killed at random, found no change sent twice and no limit broken.
+     - Every action that goes through the gate holds its object, one that calls nothing upstream too: an
+       object may not move to another stage while its call is in the server.
      - A call never waits for an object while it holds one. A reaction that meets one in use is held, and
-       taken when its command has ended. A timer's action is taken by the next tick.
+       tried again when its command has ended; if the object stays in use, the next tick or `--resolve` takes
+       it. A timer's action is taken by the next tick.
+     - What was read before the store was let go is read again before it is decided on.
      - A call waits 30 seconds for others. Then it says that they still run, and the same key can be
        asked again.
      - `--resolve` passes over an object in use. `--resolve-unknown` and `--resolve-drift` wait for it.
        `--sync` goes alone, since a list read during a call may be older than the call.
      - A page is read again if the gate's record of the object changed while it was read.
-     - With `parallel: true`, an action that calls nothing upstream (a timer's or a reaction's) can
-       move an object to another stage while its call is in the server, as another process already could.
-       The reply is then late: it is recorded, not applied, and a person settles the call.
      - Reads that pass through (`read: true`) take no lock.
 
      2a is built. Where it is more exact than §3:
@@ -312,7 +313,7 @@ the call, as an event of its own (`EffectReportedByPerson`), so no rule or repor
   the page's elements rather than its picture, where possible, makes this less likely.
 - **Other bindings.** Without `screen: true`, an upstream's answer is still its result, and a false
   `done` still means it did not happen. What changes for them is §2's repairs. A call that lands after
-  `--resolve` read it back can therefore still be settled wrongly there, until stage 2.
+  `--resolve` read it back can therefore still be settled wrongly there. Stage 2 does not change that: `run_status` is for a screen.
 
 ## Rejected
 

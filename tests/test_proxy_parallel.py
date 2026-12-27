@@ -5,6 +5,7 @@ import subprocess
 import sys
 import threading
 import time
+from types import SimpleNamespace
 
 import pytest
 import yaml
@@ -413,6 +414,167 @@ def test_what_is_known_during_a_call_is_its_own(tmp_path):
     assert (ex._mine, ex._settling) == ({"a"}, {"b"})
 
 
+# -- what was read before the store was let go (review of #391) -------------------------------------------
+def aging(raw):
+    """A timer that calls nothing moves a live product to another stage, where the same calls are allowed."""
+    by_link(raw)
+    raw["objects"]["Product"]["properties"]["stage"]["enum"].append("old")
+    m = raw["transitions"]["Product"]["matrix"]
+    m["old"] = dict(m["live"], set_stock="old", restock="old", stocked="old")
+    raw["actions"]["age"] = {"description": "Age it.", "actor": ["system"], "target": "Product", "effects": []}
+    for stage, row in m.items():
+        row["age"] = "old" if stage == "live" else "n/a"
+    raw["timers"] = {"age": {"on": "Product", "in_state": "live", "after": {"days": 0}, "do": "age"}}
+
+
+def test_an_action_that_calls_nothing_waits_for_the_object_s_call_too(tmp_path):
+    r = Rig(tmp_path, aging, proxies=2)
+    first = r.running("P-1", 0)
+    s = r.proxy()
+    tick = {x["object"]: x["status"] for x in Ticker(s.ex, 60, lock=s.lock).once()}
+    assert tick == {"P-1": "denied", "P-2": "ok", "P-3": "ok"}
+    r.go("P-1")
+    assert first()[0] == "ok" and r.g.ex.state("P-1")["stock"] == 0
+    assert "already empty" in r.set("P-2", 0)[1] and len(r.shop.acts) == 1
+    assert {x["object"]: x["status"] for x in Ticker(s.ex, 60, lock=s.lock).once()} == {"P-1": "ok"}
+
+
+def refilled(raw):
+    fixtures(raw)
+    raw["transitions"]["Product"]["matrix"]["retired"].update(restock="retired", stocked="retired")
+    raw["timers"] = {"refill": {"on": "Product", "in_state": "live", "after": {"days": 0}, "do": "restock"}}
+
+
+@pytest.mark.parametrize("parallel", [False, True])
+def test_a_tick_judges_each_object_as_it_is_when_its_turn_comes(tmp_path, parallel):
+    r = Rig(tmp_path, refilled, parallel=parallel)
+    from toprope.proxy import _drift_event
+    _drift_event(r.g.ex, "P-2", "Product", "DriftObserved", {"gate": "live", "server": "retired", "field": "stage"})
+    r.slow("P-1")
+    s = r.proxy()
+    tick = later(Ticker(s.ex, 60, lock=s.lock).once)
+    assert r.inside["P-1"].wait(10)
+    ex, lock = Execution(r.g.d, open_store(r.store), IDS), StoreLock(r.store)
+    with lock.gate() as ex.gate:                                     # a person takes the server's stage during the tick
+        resolve_drift(ex, "P-2", "server", IDS.resolve("t-dana"))
+    r.go("P-1")
+    assert [x["object"] for x in tick()] == ["P-1", "P-3"] and [a[1] for a in r.shop.acts] == ["P-1", "P-3"]
+
+
+def test_a_held_reaction_is_judged_as_things_are_when_its_turn_comes(tmp_path):
+    r = Rig(tmp_path, lambda raw: both_empty(raw, "target.stage == 'live' and target.stock == 0",
+                                             of={"P-2": "P-1", "P-1": "P-3"}, peer={}))
+    store = r.g.ex.store
+    from toprope.semantics.model import SYSTEM
+    from toprope.types import Event
+
+    def moved(oid, **changes):
+        store.append(oid, store.version(oid), [Event("ProductReadFromServer", oid, "Product", at=r.g.ex.clock(), actor=SYSTEM.ref(),
+                                                     payload={"changes": changes, "params": {}, "action": None}, domain_version=1)])
+    for source, oid in (("P-1", "P-2"), ("P-3", "P-1")):             # two held, each with its reason
+        moved(source, stock=0)
+        r.g.ex._note_held("ReactionHeld", "follow", source, oid, f"k-{source}", code="unknown", at=store.version(source), depth=1)
+    r.slow("P-2")
+    report = later(r.resolve)
+    assert r.inside["P-2"].wait(10)
+    moved("P-3", stage="retired")
+    r.go("P-2")
+    assert [(x["object"], x["status"]) for x in report()["reactions"]] == [("P-2", "ok"), ("P-1", "dropped")]
+    assert [a[1] for a in r.shop.acts] == ["P-2"]
+
+
+def test_an_object_a_reply_creates_is_held_until_its_own_call_ends(tmp_path, monkeypatch):
+    import test_proxy_parallel as here
+
+    class Cloning(Shop):
+        def __init__(self):
+            super().__init__()
+
+            @self.m.tool()
+            def clone(product: str) -> dict:
+                self.acts.append(("clone", product))
+                self.products["N-1"] = {"stage": "live", "stock": 0}
+                return {"id": "N-1", "stock": 0}
+    made = tools
+    monkeypatch.setattr(here, "Shop", Cloning)
+    monkeypatch.setattr(here, "tools", lambda: {**made(), "clone": {
+        "action": "clone", "target": "product", "result": {"id": "string", "stock": "integer"}}})
+
+    def edit(raw):
+        fixtures(raw)
+
+        def call(tool, reply, **with_):
+            return {"call": f"mcp:{tool}", "with": {"product": "target.id", **with_}, "reply": reply}
+        raw["actions"]["clone"] = {"description": "Clone it.", "actor": ["support"], "target": "Product", "effects": [
+            call("clone", "cloned"), call("set_stock", "stocked", stock="1")]}
+        raw["actions"]["cloned"] = {
+            "description": "Record it.", "actor": ["external:kernel"], "creates": "Product",
+            "params": {"id": {"type": "string"}, "stock": {"type": "integer"}},
+            "effects": [{"set": {"target.stock": "params.stock"}}, call("set_stock", "stocked", stock="7")]}
+        for stage, row in raw["transitions"]["Product"]["matrix"].items():
+            row["clone"] = row["cloned"] = "live" if stage == "live" else "n/a"
+    r = Rig(tmp_path, edit, proxies=2)
+    assert r.set("P-3", 1)[0] == "ok"                                # so an unmarked call is known not to be an old version's
+    r.slow("P-1")
+
+    async def clone():
+        async with Client(r.servers[0]) as c:
+            return (await c.call_tool("clone", {"product": "P-1"})).is_error
+    first = later(lambda: asyncio.run(clone()))
+    assert r.inside["P-1"].wait(10)
+    assert "still running" in r.set("N-1", 3, server=r.proxy(wait=0.2))[1]
+    assert r.resolve(r.servers[1])["did_not_happen"] == []
+    r.go("P-1")
+    assert first() is False and r.shop.products["N-1"]["stock"] == 7
+
+
+def test_a_command_that_waited_is_timed_when_it_goes(tmp_path):
+    r = Rig(tmp_path)
+    first = r.running("P-1", 1)
+    second = r.start("P-1", 2)
+    time.sleep(0.3)
+    r.go("P-1")
+    assert first()[0] == second()[0] == "ok"
+    at = [e.at for e in r.g.ex.store.read("P-1") if e.type != "ProductSeeded"]
+    assert at == sorted(at)
+
+
+def test_who_goes_alone_is_not_kept_out_by_those_who_share(tmp_path):
+    lock = StoreLock(f"sqlite:{tmp_path / 'x.db'}")
+    lock.wait, stop = 3.0, threading.Event()
+
+    def share():
+        while not stop.is_set():
+            with lock.calls(shared=True):
+                time.sleep(0.2)
+    for _ in range(3):
+        threading.Thread(target=share, daemon=True).start()
+        time.sleep(0.07)
+    try:
+        with lock.calls():
+            pass
+    finally:
+        stop.set()
+
+
+def test_sync_waits_for_running_calls(tmp_path, monkeypatch):
+    from toprope import decl
+    from toprope.proxy import cli
+    r = Rig(tmp_path)
+    monkeypatch.setattr(Binding, "load", classmethod(lambda c, p: r.g.b))
+    monkeypatch.setattr(decl, "load_domain", lambda p: r.g.d)
+    monkeypatch.setattr(cli, "_problems", lambda *a, **k: [])
+    monkeypatch.setattr("toprope.proxy.Upstream.open", classmethod(lambda c, spec: SimpleNamespace(call=r.g.up.call, close=lambda: None)))
+    monkeypatch.setattr(StoreLock, "wait", 0.2)
+    r.g.b.sync = {"Product": {"list": "list_products", "id": "id"}}
+    args = cli.build_parser().parse_args(["--domain", "d", "--binding", "b", "--store", r.store, "--sync"])
+    first = r.running("P-1", 1)
+    with pytest.raises(SystemExit, match="still running"):
+        cli._record(args)
+    r.go("P-1")
+    assert first()[0] == "ok"
+
+
 # -- what is read of the server -------------------------------------------------------------------------
 def test_a_page_read_while_the_gate_s_record_moved_is_read_again(tmp_path):
     r = Rig(tmp_path, load=True)
@@ -436,7 +598,7 @@ def test_a_page_read_while_the_gate_s_record_moved_is_read_again(tmp_path):
 
 
 def test_many_calls_at_once_keep_every_rule(tmp_path):
-    """Three proxies, one resolver and a ticker on three products, of which one may be empty at a time."""
+    """Three proxies and a resolver on three products, of which one may be empty at a time."""
     def limit(raw):
         by_link(raw)
         raw["links"]["other"] = dict(raw["links"]["peer"])
