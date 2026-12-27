@@ -187,8 +187,8 @@ Not started. Plans: [`roadmap.md`](roadmap.md).
 9. ADR-0074, systems without an API: stages 1 and 2 are shipped, tried only against a simulated console.
    Stages 3 and 4 (an example executor, a person as the executor) wait for a domain that has such a
    system.
-10. Measure what the gate costs and saves: the same model and tasks with the original tools alone and with
-    Toprope in front of them (tokens, time, correct results, broken rules). Then decide on operations as
+10. Measure what the gate costs and saves ([design](experiments/gate-cost-design.md)): the tasks, runner and
+    grader are built; the researcher reviews the task list, then 240 runs. Then decide on operations as
     tools for agents, reads made for a task, and `sum`.
 
 ## Left from reviews
@@ -227,6 +227,8 @@ store lock's item (#235), and each other item waits on M0b, an ADR or later work
   and keeps a stage field optional if the source does; the interview asks which stage comes first,
   but the draft does not mark the guess. Auto Ontology's certification does not reach the draft
   (its Ossie export drops it; a reader for its REST API could carry it).
+- **Not from a review (gate-cost, 2026-12-27)**: outside `screen: true`, `read_back` cannot compare with
+  `before`, so a call that changes a value by an amount can only be read back if the server shows its last change.
 
 ## Open questions
 

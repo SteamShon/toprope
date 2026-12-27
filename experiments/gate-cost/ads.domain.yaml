@@ -1,0 +1,67 @@
+# The rules of `rules.md`, as a declaration. `run.py` fills `world.fixtures` with a task's campaigns.
+domain: ads
+version: 1
+roles: [buyer]
+objects:
+  Account:
+    description: An ad account.
+    properties:
+      name: {type: string}
+  Campaign:
+    description: An ad campaign.
+    properties:
+      status: {enum: [active, paused]}
+      name: {type: string}
+      holdout: {type: boolean}
+      daily_budget: {type: integer}
+      morning_budget: {type: integer}
+      raised_today: {type: boolean}
+      last_change: {type: integer}
+links:
+  account: {from: Campaign, to: Account, cardinality: many-to-one}
+  campaigns: {from: Account, to: Campaign, cardinality: many-to-many}
+actions:
+  change_budget:
+    description: Change a campaign's daily budget by an amount.
+    actor: [buyer]
+    target: Campaign
+    params:
+      change: {type: integer}
+    preconditions:
+      - id: not-a-holdout
+        check: target.holdout == false
+        reason: A holdout campaign's budget is never changed.
+      - id: day-step
+        check: params.change <= 0 or target.daily_budget + params.change <= target.morning_budget + 500
+        reason: A daily budget may be raised to at most 500 above this morning's.
+      - id: three-a-day
+        check: params.change <= 0 or target.raised_today == true or count(target.account.campaigns, c, c.raised_today == true) < 3
+        reason: At most 3 campaigns may be raised in one day.
+    effects:
+      - call: mcp:change_daily_budget
+        with: {campaign_id: target.id, change: params.change}
+        reply: record_budget
+  record_budget:
+    description: Record the platform's answer.
+    actor: [external:kernel]
+    target: Campaign
+    params:
+      ok: {type: boolean}
+      daily_budget: {type: integer, optional: true}
+      raised_today: {type: boolean, optional: true}
+    preconditions:
+      - id: changed-on-the-platform
+        check: params.ok == true
+        reason: The platform did not change the budget.
+    effects:
+      - set: {target.daily_budget: params.daily_budget, target.raised_today: params.raised_today}
+transitions:
+  Campaign:
+    field: status
+    matrix:
+      active: {change_budget: active, record_budget: active}
+      paused: {change_budget: paused, record_budget: paused}
+world:
+  fixtures:
+    - Account: {id: A-1, name: Main, campaigns: [C-101]}
+    - Campaign: {id: C-101, account: A-1, name: Search, status: active, holdout: false, daily_budget: 1000, morning_budget: 1000, raised_today: false, last_change: 0}
