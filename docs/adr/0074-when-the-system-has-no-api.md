@@ -269,7 +269,8 @@ the call, as an event of its own (`EffectReportedByPerson`), so no rule or repor
        model of every order of three calls, a `--resolve` and up to two crashes, and a run of real
        processes killed at random, found no change sent twice and no limit broken.
      - Every action that goes through the gate holds its object, one that calls nothing upstream too: an
-       object may not move to another stage while its call is in the server.
+       object may not move to another stage while its call is in the server. One that calls nothing lets it
+       go once it is recorded, so that calls that book on one shared object do not wait for each other.
      - A call never waits for an object while it holds one. A reaction that meets one in use is held, and
        tried again when its command has ended; if the object stays in use, the next tick or `--resolve` takes
        it. A timer's action is taken by the next tick.

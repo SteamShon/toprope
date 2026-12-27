@@ -363,7 +363,11 @@ def test_a_tick_lets_each_object_go_before_the_next(tmp_path):
 
 def test_an_object_is_held_past_a_reaction_its_action_set_off(tmp_path):
     def edit(raw):                                                   # `asked` sets a reaction off before the call is sent
-        both_empty(raw, "target.asked", of={"P-2": "P-1", "P-3": "P-1"}, peer={})
+        both_empty(raw, "target.asked", of={"P-2": "P-1", "P-3": "P-1"}, peer={}, own={"P-1": "P-1"})
+        raw["actions"]["note"] = {"description": "Note it.", "actor": ["system"], "target": "Product", "effects": []}
+        for stage, row in raw["transitions"]["Product"]["matrix"].items():
+            row["note"] = "live" if stage == "live" else "n/a"
+        raw["reactions"] = {"first": {"on": "Product", "when": "target.asked", "do": "note", "to": "own"}, **raw["reactions"]}
         raw["objects"]["Product"]["properties"]["asked"] = {"type": "boolean", "optional": True}
         raw["actions"]["set_stock"]["effects"].insert(0, {"set": {"target.asked": True}})
     r = Rig(tmp_path, edit)
@@ -437,6 +441,33 @@ def test_an_action_that_calls_nothing_waits_for_the_object_s_call_too(tmp_path):
     assert first()[0] == "ok" and r.g.ex.state("P-1")["stock"] == 0
     assert "already empty" in r.set("P-2", 0)[1] and len(r.shop.acts) == 1
     assert {x["object"]: x["status"] for x in Ticker(s.ex, 60, lock=s.lock).once()} == {"P-1": "ok"}
+
+
+@pytest.mark.parametrize("passing", [False, True])
+def test_calls_that_book_on_one_shared_object_do_not_wait_for_each_other(tmp_path, passing):
+    """Each request books on P-1, by a reaction that calls nothing. Two may be booked."""
+    def edit(raw):
+        props, actions = raw["objects"]["Product"]["properties"], raw["actions"]
+        props |= {"asked": {"type": "boolean", "optional": True}, "booked": {"type": "integer", "optional": True}}
+        raw["links"] = {"hub": {"from": "Product", "to": "Product", "cardinality": "many-to-one"}}
+        actions["set_stock"]["preconditions"] = [{"id": "room", "check": "target.hub.booked < 2", "reason": "Two are booked."}]
+        actions["set_stock"]["effects"].insert(0, {"set": {"target.asked": True}})
+        if passing:                                                  # the reply ends the booking's reason
+            actions["stocked"]["effects"] = [{"set": {"target.asked": False}}]
+        actions["book"] = {"description": "Book.", "actor": ["system"], "target": "Product",
+                           "effects": [{"set": {"target.booked": "target.booked + 1"}}]}
+        for stage, row in raw["transitions"]["Product"]["matrix"].items():
+            row["book"] = "live" if stage == "live" else "n/a"
+        raw["reactions"] = {"book": {"on": "Product", "when": "target.asked == true", "do": "book", "to": "hub"}}
+        raw["world"]["fixtures"] = [{"Product": {"id": "P-1", "stage": "live", "stock": 1, "booked": 0}}, *(
+            {"Product": {"id": i, "stage": "live", "stock": 1, "hub": "P-1"}} for i in ("P-2", "P-3", "P-4"))]
+    r = Rig(tmp_path, edit)
+    s = r.proxy(wait=0.3)
+    first = r.running("P-2", 5, server=s)
+    assert r.set("P-3", 5, server=s)[0] == "ok"
+    assert "Two are booked" in r.set("P-4", 5, server=s)[1]
+    r.go("P-2")
+    assert first()[0] == "ok" and r.g.ex.state("P-1")["booked"] == 2 and len(r.shop.acts) == 2
 
 
 def refilled(raw):

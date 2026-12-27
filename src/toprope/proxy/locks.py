@@ -81,7 +81,7 @@ class Gate:
         """Hold an object until `let_go`. It waits only while holding no other, so two calls that
         want each other's object cannot stop each other for good."""
         import fcntl
-        slot = f"{int(hashlib.sha256(oid.encode()).hexdigest(), 16) % SLOTS:04d}"
+        slot = self._slot(oid)
         if slot in self._objects:
             return True
         until = time.monotonic() + (0 if self._objects else wait)
@@ -93,9 +93,17 @@ class Gate:
         self._objects[slot] = f
         return True
 
-    def let_go(self) -> None:
-        while self._objects:
-            _free(self._objects.popitem()[1])
+    def holds(self, oid: str) -> bool:
+        return self._slot(oid) in self._objects
+
+    def let_go(self, oid: str | None = None) -> None:
+        """One object, or all of them."""
+        for slot in list(self._objects) if oid is None else [self._slot(oid)]:
+            _free(self._objects.pop(slot))
+
+    @staticmethod
+    def _slot(oid: str) -> str:
+        return f"{int(hashlib.sha256(oid.encode()).hexdigest(), 16) % SLOTS:04d}"
 
 
 class StoreLock:

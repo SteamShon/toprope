@@ -137,15 +137,20 @@ class Execution:
 
     def _command(self, cmd: Command, wait: float = 0) -> Outcome:
         """Run a command to the end of the calls it makes, holding its object. One that calls nothing
-        holds it too: a call's object may not move to another stage while the server works on it."""
+        needs it too, but only until it is recorded: a call's object may not move to another stage while
+        the server works on it, and others may need this one while the server works on something else."""
         with self.frame():
+            before = self.gate is not None and bool(cmd.target) and self.gate.holds(cmd.target)
             if cmd.target and not self.hold(cmd.target, wait):
                 return Outcome("denied", "still-running", fixed(
                     f"Refused: another call on {cmd.target} is still running",
                     "ask again in a moment, with the same key; nothing is sent twice"), held=True)
             if self.gate is not None:
                 cmd = dataclasses.replace(cmd, at=self.clock())      # it may have waited
-            return self._after(self._execute(cmd))
+            out = self._execute(cmd)
+            if self.gate is not None and cmd.target and not before and not self._calls_upstream(cmd.action):
+                self.gate.let_go(cmd.target)
+            return self._after(out)
 
     def _execute(self, cmd: Command) -> Outcome:
         """Run a command, unless its action calls an upstream tool that may not be called now."""

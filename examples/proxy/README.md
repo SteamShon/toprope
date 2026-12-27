@@ -195,7 +195,7 @@ server itself answered that the call worked, only `yes` is accepted.
 or `referrers()`) with a call that is not settled, the new call is refused until it is: the limit would not
 count it. With `parallel: true` that may be a call still running, so ask again. An object the decision does not read holds nobody. The agent is not told which object it is;
 `--resolve` lists it. Three kinds of limit are not covered: a total a reaction keeps on another object (count
-the parts with `referrers()` instead), a reservation that starts only with the reply (add the stage in
+the parts with `referrers()` instead; a booking on an object whose own call is running waits for it), a reservation that starts only with the reply (add the stage in
 between to its `while_in`), and the rules of a reply that itself calls upstream.
 
 If the proxy stops after it allowed a call and before it sent it, that call holds its object too. Sending
