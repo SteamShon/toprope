@@ -84,6 +84,21 @@ it. They live where effects are sent, not in the agent's tool. They apply to eve
      declaration can leave an in-between stage.
    - **unknown:** the object stays held.
 5. **When a call is settled and the two stages agree**, any drift recorded for it is closed.
+6. **A rule that reads other objects waits for them too** (added 2026-12-26). If a rule of the action
+   reads another object with a call that is not settled, the new call is refused, as in 1. Otherwise a limit
+   over several objects would not count that call. A call that was allowed and is not sent yet counts as
+   well. Only what the decision reads counts, the values it sends included: an object it does not look at
+   holds nobody. For `referrers()`, a call whose reply may create or link such an object counts, whichever
+   object it is about. A reaction held behind a call of the same command is taken when that command ends.
+   A call whose process stopped before it sent it is settled by `--resolve` as `did not happen`, which is
+   known, and is not sent late. A call from before the store's first `EffectSent` is unknown instead: an
+   older version may have sent it without a mark.
+
+   Three limits are not covered, and a declaration should avoid them:
+   - a total that a reaction adds up on another object: the open call is on the part, not on the total.
+     Count the parts instead (`count(referrers('order'), r, r.state == 'refunded') < 3`);
+   - a reservation that starts only with the reply: name the stage in between in its `while_in`;
+   - a reply that itself calls upstream: its rules are not asked to wait.
 
 A read-back's answer is converted to the declared types as `load`'s is (`text_numbers`). If a value `done`
 reads is missing or of another type, the call stays unknown.
@@ -238,7 +253,49 @@ the call, as an event of its own (`EffectReportedByPerson`), so no rule or repor
        `did-not-happen`.
      - `settle_after` may be left out. A call is then never settled as `did-not-happen` by a read-back.
      - Repeated looks do not retry a refused reply; `--resolve` does.
-  2. Runs that outlast the wait (§3).
+  2. Runs that outlast the wait (§3), in two parts:
+     - **2a:** the run's id and `run_status`.
+     - **2b:** the store lock is not held while the upstream works. Decided 2026-12-26, when a lock simply
+       let go was shown to send one change twice:
+       - An object has a lock of its own, held until its call ends. The system frees it when the process
+         dies, so a call still going is told from one whose process stopped.
+       - Calls still go one at a time, unless the binding says `parallel: true`: only who binds a server
+         knows that it takes several at once, and a screen's executor does not.
+       - §2's rule 6 comes first, since a call that is still going is not counted either.
+
+     2b is built. Where it is more exact:
+     - There are three locks, taken in this order: the calls' (one at a time, or shared with
+       `parallel: true`), the objects', and the store's, which is held to decide and to record. A small
+       model of every order of three calls, a `--resolve` and up to two crashes, and a run of real
+       processes killed at random, found no change sent twice and no limit broken.
+     - Every action that goes through the gate holds its object, one that calls nothing upstream too: an
+       object may not move to another stage while its call is in the server. One that calls nothing lets it
+       go once it is recorded, so that calls that book on one shared object do not wait for each other.
+     - A call never waits for an object while it holds one. A reaction that meets one in use is held, and
+       tried again when its command has ended; if the object stays in use, the next tick or `--resolve` takes
+       it. A timer's action is taken by the next tick.
+     - What was read before the store was let go is read again before it is decided on.
+     - A call waits 30 seconds for others. Then it says that they still run, and the same key can be
+       asked again.
+     - `--resolve` passes over an object in use. `--resolve-unknown` and `--resolve-drift` wait for it.
+       `--sync` goes alone, since a list read during a call may be older than the call.
+     - A page is read again if the gate's record of the object changed while it was read.
+     - Reads that pass through (`read: true`) take no lock.
+
+     2a is built. Where it is more exact than §3:
+     - The binding names the tool (`upstream.run_status`). Each acting tool takes the id as `run`, which
+       the proxy fills in and does not offer to the agent. The proxy does not start if one lacks it.
+     - The status is asked before the page is read, so a page is never older than the `ended` it is
+       judged with. `settle_after` counts from when `ended` was first heard, which is recorded.
+     - `ended` with `submitted: false` settles the call at once, as the lost answer would have.
+     - While the executor says `running`, nothing is settled, even if the page shows the change: the run
+       may do more, and would undo a later call. A read-back alone can still settle as happened a run
+       nobody can speak for.
+     - The id is the effect's id and a random part, kept with the call: two stores in front of one
+       executor may hold an effect of the same id.
+     - With `run_status`, an answer that is an error does not mean the run ended, so the proxy asks.
+     - Anything else the tool answers counts as `unknown`. When it does not answer, or answers with an
+       error, nothing is settled: it may be busy with that run. It is asked again at the next look.
   3. An example executor (Playwright, a written procedure) in front of a stand-in console, and
      evidence.
   4. A person as the executor, in the shell.
@@ -257,7 +314,7 @@ the call, as an event of its own (`EffectReportedByPerson`), so no rule or repor
   the page's elements rather than its picture, where possible, makes this less likely.
 - **Other bindings.** Without `screen: true`, an upstream's answer is still its result, and a false
   `done` still means it did not happen. What changes for them is §2's repairs. A call that lands after
-  `--resolve` read it back can therefore still be settled wrongly there, until stage 2.
+  `--resolve` read it back can therefore still be settled wrongly there. Stage 2 does not change that: `run_status` is for a screen.
 
 ## Rejected
 
@@ -278,7 +335,8 @@ The researcher took the recommendation on each ("추천대로 하고 PR 열어�
 
 1. **When to build.** Stage 1 now, since it only strengthens the proxy. The review of this ADR (#384) then
    split it: 1a repairs the proxy for every binding, 1b adds screens. Stages 2–4 when a real domain has
-   a system without an API.
+   a system without an API. On the same day, after `v0.4.0`, the researcher started stage 2 ahead of
+   such a domain ("2단계 시작하자"); stages 3 and 4 still wait for one.
 2. **A model in the executor.** Not in the first one (§4).
 3. **A person as the executor (§8).** Kept in this ADR, built last. Without it, a system that forbids
    automation stays outside the gate.

@@ -42,8 +42,12 @@ class NotSent(Exception):
 
 
 class Unconfirmed(NoAnswer):
-    """A screen's executor ended its run, and what it says is not taken as the result: only a
-    read-back settles the call (ADR-0074 §3)."""
+    """A screen's executor answered, and what it says is not taken as the result: only a read-back
+    settles the call (ADR-0074 §3). `ended` is whether the answer means that the run ended."""
+
+    def __init__(self, reason: str = "", ended: bool = True):
+        super().__init__(reason)
+        self.ended = ended
 
 
 class KernelServices(ABC):

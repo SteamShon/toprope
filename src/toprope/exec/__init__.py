@@ -7,10 +7,12 @@ store or the interpreter directly, so every action goes through one gate.
 
 from __future__ import annotations
 
+import copy
 import dataclasses
+from contextlib import contextmanager
 from types import SimpleNamespace
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from datetime import datetime, timezone
 from typing import Any
 
@@ -39,9 +41,17 @@ class Execution:
         self.transport = transport
         self.accepts = accepts
         self.services = services          # KernelServices: runs this domain's kernel calls (ADR-0028)
+        self.gate: Any = None             # `toprope.proxy.locks.Gate`: the locks this call holds; None: nobody shares the store
+        self.wait = 0.0                   # seconds a command waits for an object another call holds
+        self.parallel = False             # upstream calls may go beside each other (the binding's `parallel: true`)
+        self.for_call: Callable[[Any], Execution] | None = None    # `beside`, over the upstream: set by `toprope.proxy.guard`
+        self._frames = 0
         self._dispatching = False
         self._later: list[tuple[int, Event]] = []   # upstream calls set off during a dispatch, and at what depth
         self._reaction_depth = 0
+        self._noted: list[tuple[str, str, str]] = []   # reactions held behind a call since the last command ended: (reaction, source, key)
+        self.leave_unsent = False         # upstream calls are left for the next `--resolve`, which has the server open
+        self._mine: set[str] = set()      # the upstream calls this command set off: sent in their turn
         # Asked before a command whose action calls an upstream tool (ADR-0074 §2), whoever takes it:
         # (action, target, actor) -> why it may not be sent, or None. `toprope.proxy.guard` sets it
         # to read the object from the server and to stop at drift.
@@ -96,10 +106,56 @@ class Execution:
                                                                 "give a token or git identity the identity file lists"))
         cmd = Command(caller.actor, action, target, dict(params or {}), idempotency_key, self.clock(),
                       caller.on_behalf_of, caller.grant, thread_id, run_id)
-        return self._as_seen(self._after(self._execute(cmd)), target, caller)
+        return self._as_seen(self._command(cmd, self.wait), target, caller)
+
+    def beside(self, gate: Any) -> Execution:
+        """A copy for one call that goes beside others: what is known during a call is its own."""
+        one = copy.copy(self)
+        one.gate, one._frames, one.leave_unsent = gate, 0, False
+        one._dispatching, one._later, one._reaction_depth, one._noted = False, [], 0, []
+        one._mine, one._settling, one.readings = set(), set(), {}
+        return one
+
+    @contextmanager
+    def frame(self) -> Iterator[None]:
+        """The objects held in it are let go when the outermost one ends."""
+        self._frames += 1
+        try:
+            yield
+        finally:
+            self._frames -= 1
+            if not self._frames:
+                self._let_go()
+
+    def _let_go(self) -> None:
+        if self.gate is not None and self._frames <= 1:
+            self.gate.let_go()
+
+    def hold(self, oid: str, wait: float = 0) -> bool:
+        """Hold an object until the outermost `frame` ends; False when another call holds it."""
+        return self.gate is None or self.gate.hold(oid, wait)
+
+    def _command(self, cmd: Command, wait: float = 0) -> Outcome:
+        """Run a command to the end of the calls it makes, holding its object. One that calls nothing
+        needs it too, but only until it is recorded: a call's object may not move to another stage while
+        the server works on it, and others may need this one while the server works on something else."""
+        with self.frame():
+            before = self.gate is not None and bool(cmd.target) and self.gate.holds(cmd.target)
+            if cmd.target and not self.hold(cmd.target, wait):
+                return Outcome("denied", "still-running", fixed(
+                    f"Refused: another call on {cmd.target} is still running",
+                    "ask again in a moment, with the same key; nothing is sent twice"), held=True)
+            if self.gate is not None:
+                cmd = dataclasses.replace(cmd, at=self.clock())      # it may have waited
+            out = self._execute(cmd)
+            if self.gate is not None and cmd.target and not before and not self._calls_upstream(cmd.action):
+                self.gate.let_go(cmd.target)
+            return self._after(out)
 
     def _execute(self, cmd: Command) -> Outcome:
         """Run a command, unless its action calls an upstream tool that may not be called now."""
+        if not (self._dispatching or self._settling or self._reaction_depth):
+            self._mine = set()                 # what an earlier look or settling set off is not this command's
         out = self._model.execute(cmd, self._held if self._calls_upstream(cmd.action) else None)
         if not out.ok:
             self.readings = {}                 # read for a call that is not made
@@ -111,23 +167,72 @@ class Execution:
         return spec is not None and any((e.call or "").startswith(UPSTREAM) for e in spec.effects)
 
     def _held(self, cmd: Command) -> Outcome | None:
-        """Why the upstream call this command makes may not be sent (ADR-0074 §2), or None. First
-        an open call on the object, before anything is read; then `before_call`."""
-        from ..handoff import open_effects, waiting_effects
+        """Why the upstream call this command makes may not be sent (ADR-0074 §2), or None: an open
+        call on the object, or on another its rules read, before anything is read; then
+        `before_call`; then the rules' other objects again, on what that read."""
         if cmd.target is None:
             return None
-        held = [e for e in open_effects(self.store, cmd.target) if e not in self._settling]
+        if (why := self._own_unsettled(cmd.target)) is not None:
+            return why
+        if (others := self._reads_unsettled(cmd)):
+            if self.look_again is None or self._dispatching or self._settling:
+                return self._other_unsettled(cmd)
+            depth, self._reaction_depth = self._reaction_depth, 0       # what they set off is not this command's
+            try:
+                for oid in others:             # a screen may show by now what they did
+                    self.look_again(oid)
+            finally:
+                self._reaction_depth = depth
+            if (why := self._own_unsettled(cmd.target)) is not None:     # settling them may set a call off here
+                return why
+            if self._reads_unsettled(cmd):
+                return self._other_unsettled(cmd)
+        if self.before_call is not None and (why := self.before_call(cmd.action, cmd.target, cmd.actor)) is not None:
+            return why
+        return self._other_unsettled(cmd) if self._reads_unsettled(cmd) else None
+
+    def _own_unsettled(self, oid: str) -> Outcome | None:
+        from ..handoff import open_effects, unsent_effects, waiting_effects
+        held = [e for e in open_effects(self.store, oid) if e not in self._settling]
         if held:
             return Outcome("denied", "unknown", fixed(
-                f"Refused: an earlier call on {cmd.target} got no answer, so it may have happened ({held[0]})",
+                f"Refused: an earlier call on {oid} got no answer, so it may have happened ({held[0]})",
                 "find out first: `toprope-proxy --resolve` reads it back, or a person decides with "
                 f"`--resolve-unknown {held[0]} --happened yes|no`"), held=True)
-        if (waits := waiting_effects(self.store, cmd.target)) and not self._settling:
+        if (waits := waiting_effects(self.store, oid)) and not self._settling:
             return Outcome("denied", "unknown", fixed(
-                f"Refused: an earlier action on {cmd.target} still has a call to send ({waits[0]})",
+                f"Refused: an earlier action on {oid} still has a call to send ({waits[0]})",
                 "`toprope-proxy --resolve` sends it, or a person drops it with "
                 f"`--resolve-unknown {waits[0]} --happened no`"), held=True)
-        return self.before_call(cmd.action, cmd.target, cmd.actor) if self.before_call is not None else None
+        if self._sends_upstream() and (lost := [e for e in unsent_effects(self.store, oid) if e not in self._mine]):
+            return Outcome("denied", "unknown", fixed(
+                f"Refused: an earlier action on {oid} was allowed, but the proxy stopped before it was sent ({lost[0]})",
+                "send that same call again with its key, or run `toprope-proxy --resolve`, which records that it did not happen"),
+                held=True)
+        return None
+
+    def _sends_upstream(self) -> bool:
+        """Whether this process sends upstream calls. One that does not leaves each unsent, by design."""
+        from ..kernel import UPSTREAM_SERVICES
+        return self.services is not None and bool(UPSTREAM_SERVICES)
+
+    def _reads_unsettled(self, cmd: Command) -> list[str]:
+        """The other objects this command's decision reads that have an upstream call not settled yet:
+        a limit over several objects would not count it. Empty when the rules refuse the command."""
+        from ..handoff import unsettled_elsewhere
+        dec, reads = self._model.preview(cmd)
+        if not any(e.type == "EffectRequested" for e in dec.events):
+            return []
+        return sorted({o for e, o in unsettled_elsewhere(
+            self.d, self.store, reads, cmd.target or "", unsent=self._sends_upstream()) if e not in self._settling})
+
+    @staticmethod
+    def _other_unsettled(cmd: Command) -> Outcome:
+        # which object is not said: the caller may not see it (ADR-0073)
+        return Outcome("denied", "unknown", fixed(
+            f"Refused: a rule of {cmd.action} reads another object, which has an earlier call that is not settled",
+            "it may still be running: ask again in a moment. If it stays, `toprope-proxy --resolve` lists such calls and settles those it can, or a person decides with "
+            "`--resolve-unknown <effect> --happened yes|no`; then ask again"), held=True)
 
     def _as_seen(self, o: Outcome, oid: str, who: Caller) -> Outcome:
         """The outcome with the object's state as the caller may see it (ADR-0073 §2): an outcome
@@ -167,10 +272,10 @@ class Execution:
     REACTION_DEPTH = 3
 
     def _as_system(self, action: str, target: str, key: str, causation: str | None = None,
-                   params: dict[str, Any] | None = None) -> Outcome:
+                   params: dict[str, Any] | None = None, wait: float = 0) -> Outcome:
         from ..semantics.model import SYSTEM
         cmd = Command(SYSTEM, action, target, dict(params or {}), key, self.clock(), causation=causation)
-        return self._after(self._execute(cmd))
+        return self._command(cmd, wait)
 
     # -- operations: one request that writes several objects in order (ADR-0060 §2) ------------
     def run_operation(self, credentials: str | None, name: str, params: dict[str, Any] | None,
@@ -233,7 +338,8 @@ class Execution:
             tr = self.d.transitions.get(t.on)
             if tr is None:
                 continue
-            for oid, state in self._model.scan(t.on):
+            for oid in self.store.streams_of(t.on):
+                state = self._model.state(oid) or {}       # read when it is judged: others go on during a call before it
                 if state.get(tr.field) != t.in_state:
                     continue
                 entered_v, entered_at, before = None, None, None
@@ -290,7 +396,8 @@ class Execution:
                     finally:
                         self._reaction_depth -= 1
                     if o.held:                 # its trigger will not come again: kept for `retry_held`
-                        self._note_held("ReactionHeld", rid, e.stream, oid, key, code=o.code, at=e.version)
+                        self._note_held("ReactionHeld", rid, e.stream, oid, key, code=o.code, at=e.version,
+                                        depth=self._reaction_depth + 1)
 
     def _when(self, r: Any, old: Any, new: Any, state: Any) -> bool:
         """Whether a reaction's `when` holds with `state` as its target. False if it cannot be read."""
@@ -318,38 +425,53 @@ class Execution:
                 etype, source, r.on, kind="attempt", at=self.clock(), actor=SYSTEM.ref(),
                 domain_version=self.d.version, causation=f"reaction:{rid}",
                 payload={"action": r.do, "object": oid, "reaction": rid, "key": key, **more}))
+            if etype == "ReactionHeld" and more.get("code") in ("unknown", "still-running"):     # not a page that could not be read
+                self._noted.append((rid, source, key))
 
-    def retry_held(self) -> list[dict[str, Any]]:
+    def retry_held(self, only: list[tuple[str, str, str]] | None = None) -> list[dict[str, Any]]:
         """Take each reaction that was held (ADR-0074 §2) and is not decided yet. As a timer, it
         still needs its reason: when `when` no longer holds, or the reaction no longer reaches the
         object, it is dropped, and noted. Only a process that can make the call takes one. `tick`
-        and `toprope-proxy --resolve` call this."""
+        and `toprope-proxy --resolve` call this; a command that ends does, for the ones (`only`) it
+        held behind a call: their reason held a moment ago, and may have been a stage that call's
+        reply ended, so only the action's own rules are asked. Each runs at the depth it was held at."""
         from ..kernel import service
         from ..semantics.interpreter import ObjectView
         from ..semantics.model import SYSTEM, project
         report: list[dict[str, Any]] = []
         for rid, r in self.d.reactions.items():
             calls = [e.call for e in self.d.actions[r.do].effects if e.call]
-            if not self._calls_upstream(r.do) or self.services is None or not all(service(c) for c in calls):
+            if self.services is None or not all(service(c) for c in calls):
                 continue
-            for source, now in self._model.scan(r.on):
+            for source in list(self.store.streams_of(r.on)) if only is None else list(
+                    dict.fromkeys(src for i, src, _ in only if i == rid)):
                 notes = self.store.read_attempts(source)
                 dropped = {a.payload["key"] for a in notes if a.type == "ReactionDropped"}
                 for a in notes:
                     if a.type != "ReactionHeld" or a.payload.get("reaction") != rid:
                         continue
                     key, oid = a.payload["key"], a.payload["object"]
-                    if key in dropped or self.store.claimed((SYSTEM.id, r.do, oid, key)):
+                    if key in dropped or self.store.claimed((SYSTEM.id, r.do, oid, key)) or (
+                            only is not None and (rid, source, key) not in only):
                         continue
                     line = {"timer": None, "reaction": rid, "object": oid, "action": r.do}
+                    if (now := self._model.state(source)) is None:       # as in `tick`: read when it is judged
+                        continue
                     try:
                         old = project([e for e in self.store.read(source) if e.kind == "domain" and e.version < a.payload["at"]])
-                        if not (self._when(r, old, now, now)
+                        if only is None and not (
+                                self._when(r, old, now, now)
                                 and oid in self._reached(r, ObjectView(self.d, r.on, now, self._model.lookup))):
                             self._note_held("ReactionDropped", rid, source, oid, key)
                             report.append({**line, "status": "dropped", "code": "no-longer-true"})
                             continue
-                        o = self._as_system(r.do, oid, key, causation=f"reaction:{rid}")
+                        self._let_go()         # of what the last one held, so that this one may wait for its own
+                        depth, self._reaction_depth = self._reaction_depth, a.payload.get("depth", 0)
+                        try:
+                            o = self._as_system(r.do, oid, key, causation=f"reaction:{rid}",
+                                                wait=0 if only is None else self.wait)
+                        finally:
+                            self._reaction_depth = depth
                         report.append({**line, "status": o.status, "code": o.code})
                     except Exception as e:       # noqa: BLE001 - one that fails does not stop the others
                         report.append({**line, "status": "error", "code": type(e).__name__})
@@ -366,18 +488,30 @@ class Execution:
     def _after(self, out: Outcome) -> Outcome:
         """Step 12: send the outbox after the append, then issue the reactions it triggers
         (ADR-0059). Neither changes the sender's outcome."""
+        from ..handoff import effect_id
+        top = not (self._dispatching or self._settling or self._reaction_depth)
+        self._mine |= {effect_id(e) for e in out.events if e.type == "EffectRequested"}
+        self._send_and_react(out)
+        while top and self._noted:
+            noted, self._noted = self._noted, []       # held behind a call this command made: it may be settled now
+            self.retry_held(noted)
+        return out
+
+    def _send_and_react(self, out: Outcome) -> None:
+        if self.leave_unsent:                  # before the reactions are decided, so that they count them
+            from ..handoff import Outbox, pending_of
+            Outbox(self).leave_waiting([pending_of(e) for e in out.events if e.kind == "outbox"])
         self._react(out)
         if ((self.transport is not None or self.services is not None)
                 and any(e.kind == "outbox" for e in out.events)):
             if self._dispatching:              # an upstream call holds its object: sent after the one it is at
                 self._later += [(self._reaction_depth, e) for e in out.events if e.type == "EffectRequested"
                                 and e.payload["service"].startswith("mcp:")]
-                return out
+                return
             try:
                 self._dispatch_events(list(out.events))
             except Exception:    # pending entries are retried by the next dispatch()
                 pass
-        return out
 
     def _dispatch_events(self, events: list[Event], limit: int = 100) -> list[dict[str, Any]]:
         """Send the outbox entries these events created, then those their kernel replies
@@ -388,20 +522,22 @@ class Execution:
         start = self._reaction_depth
         queue = [(start, pending_of(e)) for e in events if e.kind == "outbox"]
         seen: set[str] = set()                 # an entry is tried once in a dispatch
-        self._dispatching, self._later = True, []
-        try:
-            while queue and len(report) < limit:
-                self._reaction_depth, p = queue.pop(0)
-                if p.id not in seen:
-                    seen.add(p.id)
-                    rep, follow = box.process(p, self.transport, self.services)
-                    if rep is not None:
-                        report.append(rep)
-                    queue += [(self._reaction_depth, pending_of(e)) for e in follow if e.kind == "outbox"]
-                later, self._later = self._later, []
-                queue += [(depth, pending_of(e)) for depth, e in later]
-        finally:
-            self._dispatching, self._reaction_depth = False, start
+        with self.frame():
+            self._dispatching, self._later = True, []
+            try:
+                while queue and len(report) < limit:
+                    self._reaction_depth, p = queue.pop(0)
+                    if p.id not in seen:
+                        seen.add(p.id)
+                        rep, follow = box.process(p, self.transport, self.services)
+                        if rep is not None:
+                            report.append(rep)
+                        queue += [(self._reaction_depth, pending_of(e)) for e in follow if e.kind == "outbox"]
+                    later, self._later = self._later, []
+                    queue += [(depth, pending_of(e)) for depth, e in later]
+                box.leave_waiting([p for _, p in queue])           # over the limit
+            finally:
+                self._dispatching, self._reaction_depth = False, start
         return report
 
     def dispatch(self, rounds: int = 20) -> list[dict[str, Any]]:
@@ -412,15 +548,16 @@ class Execution:
             raise RuntimeError(fixed("no handoff transport or kernel services configured",
                                      "give the execution a transport or kernel services before dispatching"))
         report: list[dict[str, Any]] = []
-        self._dispatching = True
-        try:
-            for _ in range(rounds):
-                done = Outbox(self).dispatch(self.transport, self.services)
-                report += done
-                if not any(r["result"] != "pending" for r in done):
-                    break
-        finally:
-            self._dispatching = False
+        with self.frame():
+            self._dispatching = True
+            try:
+                for _ in range(rounds):
+                    done = Outbox(self).dispatch(self.transport, self.services)
+                    report += done
+                    if not any(r["result"] != "pending" for r in done):
+                        break
+            finally:
+                self._dispatching = False
         return report
 
     def receive_kernel_reply(self, effect_id: str, action: str, target: str,
