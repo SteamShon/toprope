@@ -29,7 +29,7 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from ..kernel import UPSTREAM
+from ..kernel import KERNEL, UPSTREAM
 from ..store import ConcurrencyError, EventStore
 from ..types import Event, Outcome
 from ..errors import fixed
@@ -101,10 +101,41 @@ def waiting_effects(store: EventStore, oid: str) -> list[str]:
     return [i for i, last in _upstream_calls(store, oid) if last == WAITING]
 
 
+def unsent_effects(store: EventStore, oid: str) -> list[str]:
+    """The ids of the upstream calls on this object that were allowed, and neither sent nor marked as waiting."""
+    return [i for i, last in _upstream_calls(store, oid) if last is None]
+
+
 def _upstream_calls(store: EventStore, oid: str) -> list[tuple[str, str | None]]:
     ids = [effect_id(e) for e in store.read(oid) if e.type == "EffectRequested"
            and str(e.payload.get("service") or "").startswith(UPSTREAM)]
     return [(i, evs[-1].type if (evs := store.read(EFFECT_PREFIX + i)) else None) for i in ids]
+
+
+def unsettled_elsewhere(d: Any, store: EventStore, reads: set[tuple[str, str]], oid: str, *,
+                        unsent: bool = True) -> list[tuple[str, str]]:
+    """The upstream calls that may still change what a decision about `oid` reads of other objects:
+    (effect id, object), for each that is not settled, one not marked as sent yet included (`unsent`;
+    not for a process that sends none). A call counts if the decision looked at its object, or lists a link's referrers and the call's reply may add or
+    move one."""
+    unsettled = {WAITING, *OPEN, *([None] if unsent else [])}
+    out = [(i, o) for kind, o in sorted(reads) if kind == "object" and o != oid
+           for i, last in _upstream_calls(store, o) if last in unsettled]
+    links = {name for kind, name in reads if kind == "link"}
+
+    def may_link(reply: Any) -> bool:
+        return reply is not None and any(
+            reply.object_type == d.links[n].from_
+            and (reply.creates is not None or any({n, f"target.{n}"} & set(e.set or {}) for e in reply.effects)) for n in links)
+    # the objects that make calls, if any reply can link: most declarations have none, and nothing is listed then
+    linking = {n for n, a in d.actions.items() if links and may_link(a) and KERNEL in {getattr(r, "role", r) for r in a.actor}}
+    callers = {a.object_type for a in d.actions.values() if any((e.call or "").startswith(UPSTREAM) for e in a.effects)}
+    for o in [o for t in sorted(callers if linking else ()) for o in store.streams_of(t)]:
+        if o != oid:
+            calls = [e for e in store.read(o) if e.type == "EffectRequested" and e.payload["reply"] in linking]
+            last = dict(_upstream_calls(store, o)) if calls else {}
+            out += [(i, o) for e in calls if last.get(i := effect_id(e), "") in unsettled and (i, o) not in out]
+    return out
 
 
 HANDOFF_STATUS = {"HandoffDelivered": "ok", "HandoffDenied": "denied", "HandoffFailed": "failed"}
@@ -324,6 +355,35 @@ class Outbox:
                 report.append({"effect": p.id, "object": p.event.stream, "result": self.resolution(p.id, "effect").type,
                                **({"reason": rep[0]["reason"]} if rep[0]["result"] == "pending" else {})})
         return report
+
+    def never_sent(self) -> list[str]:
+        """Settle each upstream call that was allowed, but whose process stopped before it sent it, as
+        one that did not happen: a call is marked before it is sent, so that is known. It is not sent
+        now, since the system may have moved on. A call from before the store's first such mark may be
+        an older version's, which left none: it may have happened, so it becomes unknown instead. The
+        caller holds the store's lock: no call is on its way to be sent."""
+        gone = [p for p in self.pending("effect") if p.event.payload["service"].startswith(UPSTREAM)]
+        marks = [e.at for s in (self.ex.store.streams() if gone else ()) if s.startswith(EFFECT_PREFIX)
+                 for e in self.ex.store.read(s) if e.type == "EffectSent"]
+        settled = []
+        for p in gone:
+            pl = p.event.payload
+            if marks and min(marks) <= p.event.at:
+                self.settle(p, {"ok": False, "error": fixed(
+                    "the proxy stopped before it sent this call", "take the action again with a new key, if it still applies")})
+                settled.append(p.id)
+            else:
+                self._add(p, "EffectUnknown", {"service": pl["service"], "reply": pl["reply"], "inputs": pl.get("inputs") or {},
+                                               "status": "unknown", "code": "unknown", "reason": fixed(
+                                                   "nothing says whether it was sent", f"check {p.event.stream} on the server")})
+        return settled
+
+    def leave_waiting(self, entries: list[Pending]) -> None:
+        """Mark upstream calls that are not sent now, and not lost: the next look sends them."""
+        for p in entries:
+            pl = p.event.payload
+            if p.kind == "effect" and pl["service"].startswith(UPSTREAM) and self.resolution(p.id, "effect") is None:
+                self._add(p, WAITING, {"service": pl["service"], "reply": pl["reply"], "inputs": pl.get("inputs") or {}, "for": None})
 
     def entry(self, e: Event) -> Pending:
         """The outbox entry an event in an effect's stream belongs to."""

@@ -230,6 +230,23 @@ class ReferenceModel:
                 self.store.remember(key, out)
         return out
 
+    def preview(self, cmd: Command) -> tuple[Any, set[tuple[str, str]]]:
+        """What the command would be decided as now, and what that decision reads beyond its target
+        (`Interpreter.reads`). Nothing is recorded."""
+        found, action = self.lookup(cmd.target or ""), self.d.actions.get(cmd.action)
+        if found is not None and action is not None and action.creates is None and found[0] != action.object_type:
+            found = None
+        approvals = self.approvals(cmd.target) if found and action is not None and action.approvals else []
+        reads = self.interp.reads = set()
+
+        def lookup(oid: str) -> tuple[str, dict[str, Any]] | None:
+            reads.add(("object", oid))
+            return self.lookup(oid)
+        try:
+            return self.interp.decide(cmd, found[1] if found else None, lookup, approvals), reads
+        finally:
+            self.interp.reads = None
+
     def _run(self, cmd: Command) -> Outcome:
         action = self.d.actions.get(cmd.action)
         for _ in range(MAX_RETRIES + 1):

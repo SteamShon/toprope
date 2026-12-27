@@ -186,6 +186,19 @@ A tool without `read_back` waits for a person:
 call's status as `unknown`. A person's decision ends the hold, even if the reply is refused. When the
 server itself answered that the call worked, only `yes` is accepted.
 
+**A limit over several objects waits too.** If a rule of the action reads another object (through a link
+or `referrers()`) with a call that is not settled, the new call is refused until it is: the limit would not
+count it. An object the decision does not read holds nobody. The agent is not told which object it is;
+`--resolve` lists it. Three kinds of limit are not covered: a total a reaction keeps on another object (count
+the parts with `referrers()` instead), a reservation that starts only with the reply (add the stage in
+between to its `while_in`), and the rules of a reply that itself calls upstream.
+
+If the proxy stops after it allowed a call and before it sent it, that call holds its object too. Sending
+it again with the same key sends it. Otherwise the next `--resolve` records that it did not happen
+(`never-sent`), and does not send it: the system may have moved on since. Versions before `v0.4.0` did not
+mark a call before sending it, so a call from before the store's first mark is taken as unknown instead. After
+an upgrade, run `--resolve` once before anything else.
+
 An action's second call waits until its first is settled. It holds the object too. The next
 `--resolve` sends it, or a person drops it with `--happened no`. `--resolve-unknown` opens no upstream,
 so run `--resolve` after it. The object is read and checked for drift when the action is decided, and

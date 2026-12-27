@@ -1332,6 +1332,11 @@ def resolve_unknown(ex: Any, binding: Binding, upstream: Upstream, *, oid: str |
     from ..handoff import EFFECT_PREFIX, OPEN, WAITING, Outbox
     box = Outbox(ex)
     report: dict[str, Any] = {"happened": [], "did_not_happen": [], "still_unknown": [], "sent": [], "waiting": []}
+    if not again:
+        for eid in box.never_sent():
+            now = box.resolution(eid, "effect").payload
+            report["did_not_happen"].append({"effect": eid, "object": now["object"], "happened": False, "status": "failed",
+                                             "code": "never-sent", "reason": (now.get("result") or {}).get("error")})
     for stream in ex.store.streams():
         if not stream.startswith(EFFECT_PREFIX):
             continue
@@ -1489,7 +1494,11 @@ def resolve_unknown_by_person(ex: Any, eid: str, happened: bool, caller: Any) ->
                                 f"end the hold with `--resolve-unknown {eid} --happened yes`"))
     from ..gaps import record                 # a person had to find out what the proxy could not (ADR-0063 §1)
     record("around-gate", "proxy:unknown-without-read-back", str(evs[-1].payload.get("service") or ""))
-    return _settle(ex, eid, happened, {}, person=caller.actor)
+    ex.leave_unsent = ex.services is None            # no upstream is open here
+    try:
+        return _settle(ex, eid, happened, {}, person=caller.actor)
+    finally:
+        ex.leave_unsent = False
 
 
 def confirm_binding(path: str | Path, caller: Any, at: str | None = None, terms: str | None = None) -> str:
