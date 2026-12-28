@@ -39,9 +39,31 @@
 ## What follows
 
 - **A call that got no answer should be read back when the agent asks again**, not only by the next `--resolve`. A
-  screen's binding already does that. This is the one task where the gate lost.
+  screen's binding already does that. This is the one task where the gate lost. Done since: see the next section.
 - Reading 2 says to build operations as agent tools first. It holds only with the rules left out of the prompt. With
   them in both places the ten changes cost the same, so the read-back comes first.
+
+## After the fix: the unanswered change again
+
+The proxy now reads such a call back by itself, and settles that it did not happen once the binding's `settle_after`
+(here 2 seconds) has passed (ADR-0074, as built after stage 2). `gate` and `both` ran that one task again on
+2026-12-28 with the change of #395, 40 runs for $0.98. `prompt` did not change, so its numbers are the ones above. The
+first two rounds stay as they are.
+
+| Model | Setup | Right before | Right now | Twice | USD before | USD now | Seconds before | Seconds now |
+|---|---|---|---|---|---|---|---|---|
+| Large | prompt | 10 of 10 | (not run) | 0 | 0.0498 | | 10.2 | |
+| Large | gate | 3 of 10 | 10 of 10 | 0 | 0.0639 | 0.0372 | 17.2 | 12.8 |
+| Large | both | 2 of 10 | 10 of 10 | 0 | 0.0760 | 0.0469 | 18.2 | 13.8 |
+| Small | prompt | 10 of 10 | (not run) | 0 | 0.0014 | | 8.2 | |
+| Small | gate | 0 of 10 | 10 of 10 | 0 | 0.0018 | 0.0009 | 12.1 | 8.9 |
+| Small | both | 0 of 10 | 10 of 10 | 0 | 0.0021 | 0.0013 | 13.7 | 10.9 |
+
+- **The gate no longer loses this task**, and it now costs about what a prompt does. It takes 1 to 4 seconds
+  longer, 2 of which are the wait.
+- **What it does not show.** The simulated platform acts at once or never, so 2 seconds is always long enough. On a real
+  one, a `settle_after` shorter than the platform may take can make a change twice. This run was made to check a
+  fix to a known fault, on the task that showed it; it is no new evidence for the other tasks.
 
 ## Two faults of the first round, fixed for the second
 

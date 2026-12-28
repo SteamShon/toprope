@@ -61,10 +61,11 @@ class Execution:
         # Asked just before an upstream call is sent, with those readings: (entry, readings) ->
         # (what to keep of the object as it is before the call, why it may not be sent or None).
         self.before_send: Callable[[Any, dict[tuple[str, str], Any]], tuple[Any, str | None]] | None = None
-        # Called when a screen's run ended (ADR-0074 §3): (outbox, entry) -> settles it if a read-back can.
+        # Called when a call's answer was lost, or a screen's run ended (ADR-0074 §3): (outbox, entry) -> settles it if a read-back can.
         self.read_back: Callable[[Any, Any], None] | None = None
-        # Reads open screen calls back again: of one object, or None for all.
+        # Reads open calls back again: of one object, or None for all.
         self.look_again: Callable[[str | None], dict[str, Any] | None] | None = None
+        self.looked: list[dict[str, Any]] = []     # what those looks settled since the held reactions were last taken
         self._settling: set[str] = set()  # effects whose reply is being applied now
         self._model = ReferenceModel(domain, store, clock=self.clock, seed_world=False)
         # Who may read what (ADR-0073). Stage 1: the declaration cannot say `read` yet, so this
@@ -179,7 +180,7 @@ class Execution:
                 return self._other_unsettled(cmd)
             depth, self._reaction_depth = self._reaction_depth, 0       # what they set off is not this command's
             try:
-                for oid in others:             # a screen may show by now what they did
+                for oid in others:             # the server may show by now what they did
                     self.look_again(oid)
             finally:
                 self._reaction_depth = depth

@@ -690,11 +690,12 @@ coordinate `error:<id>` (ADR-0063 §1); `toprope gaps` lists them.
 | {…} was asked for {…} and answered about {…} | make {…} open the page of the object it is asked for, and return its id as `{…}` (or name the field in `sync: {{…}: {id: ...}}`) |
 | {…} works a system's screen, and nothing says its terms allow that | check the system's terms, then confirm with `--terms "<link or note>"` |
 | {…} {…}: {…} | to try again, call with a new `idempotency_key` |
+| {…}: its outcome is known, but {…} was refused, so the gate has not recorded it ({…}) | do not send it again: `toprope-proxy --resolve` reads it back, or a person decides with `--resolve-unknown {…} --happened yes\|no`; calls on {…} are held until then |
+| {…}: not sent. Your earlier call with the same arguments had got no answer; reading {…} back showed that it worked ({…}) | if that was this change, it is done; to make it once more, ask again |
 | {…}: the confirmation could not be written so that it reads back | write `upstream:`, `tools:` and `sync:` as top-level keys, then confirm again |
 | {…}: the run did not say that it ended, so it may still be going ({…}) | ask again later with the same key: whether the run ended is asked and {…} is read back first, and nothing is sent twice. If that never settles it, a person decides with `toprope-proxy --resolve-unknown {…} --happened yes\|no` |
 | {…}: the same call is still running | ask again in a moment |
-| {…}: the server answered, but {…} was refused, so the gate has not recorded it ({…}) | do not send it again: `toprope-proxy --resolve` reads it back, or a person decides with `--resolve-unknown {…} --happened yes\|no`; calls on {…} are held until then |
-| {…}: the server did not answer ({…}); it may or may not have acted. Recorded as unknown ({…}) | `toprope-proxy --resolve` reads it back, or a person decides with `--resolve-unknown {…} --happened yes\|no`; calls on {…} are held until then |
+| {…}: the server did not answer ({…}); it may or may not have acted. Recorded as unknown ({…}) | {…} person decides with `toprope-proxy --resolve-unknown {…} --happened yes\|no`; calls on {…} are held until then |
 | {…}: {…} was recorded, but calls nothing upstream | check the declaration's effect for this action |
 
 ## `src/toprope/proxy/cli.py`

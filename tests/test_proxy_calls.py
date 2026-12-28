@@ -1,5 +1,7 @@
 """One life for every upstream call, whoever started it (ADR-0074 §2)."""
 import asyncio
+import threading
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
@@ -130,13 +132,19 @@ class Gate:
         self.real = self.up.call
         self.server = build_proxy(self.ex, self.b, self.up, lambda: "t-dana")
 
-    def lose(self, tool, *, acts=True, error=TimeoutError):
-        """`tool`'s next answers are lost; it may have acted first."""
+    def lose(self, tool, *, acts=True, error=TimeoutError, reads=False):
+        """`tool`'s next answers are lost; it may have acted first. From then on the server cannot be reached,
+        until `back()`; with `reads`, only the answer was lost."""
+        lost = []
+
         def call(name, args):
             if name == tool:
                 if acts:
                     self.real(name, args)
+                lost.append(name)
                 raise error("no answer")
+            if lost and not reads:
+                raise ConnectionError("the server cannot be reached")
             return self.real(name, args)
         self.up.call = call
 
@@ -164,7 +172,6 @@ def test_a_call_the_proxy_died_in_is_unknown_and_never_sent_again(tmp_path, stor
     g.lose("set_stock", error=KeyboardInterrupt)            # the process ends after the server acted
     with pytest.raises(KeyboardInterrupt):
         g.ex.submit("t-dana", "set_stock", "P-1", {"stock": 15}, "proxy:k1")
-    g.back()
     [eid] = unknown_effects(g.ex, "P-1")
     assert g.events(eid) == ["EffectSent"]                  # recorded before it was sent
     assert [e["status"] for e in Outbox(g.ex).followed("P-1")] == ["unknown"]
@@ -174,6 +181,7 @@ def test_a_call_the_proxy_died_in_is_unknown_and_never_sent_again(tmp_path, stor
     status, text = g.call("set_stock", "k2", product="P-1", stock=15)
     assert status == "error" and "may have happened" in text
     assert g.shop.acts == [("set", "P-1", 15)]
+    g.back()
     assert [r["effect"] for r in g.resolve()["happened"]] == [eid]
     assert unknown_effects(g.ex, "P-1") == []
 
@@ -197,9 +205,9 @@ def test_a_timer_waits_for_an_open_call_then_fires(tmp_path):
     g = Gate(tmp_path, d=domain(with_timer))
     g.lose("set_stock")
     g.call("set_stock", product="P-1", stock=12)
-    g.back()
     [r] = Ticker(g.ex, 60).once()
     assert (r["status"], r["code"]) == ("denied", "unknown") and g.shop.acts == [("set", "P-1", 12)]
+    g.back()
     g.resolve()
     [r] = Ticker(g.ex, 60).once()                           # the refusal did not use up the timer
     assert r["status"] == "ok" and g.shop.acts == [("set", "P-1", 12), ("set", "P-1", 15)]
@@ -296,8 +304,8 @@ def test_asking_again_while_held_records_no_drift(tmp_path):
     g = Gate(tmp_path)
     g.lose("retire")
     g.call("retire", product="P-1")
-    g.back()
     g.call("retire", "again", product="P-1")
+    g.back()
     r = sync(g.ex, g.b, g.up)                               # nor does a sync
     assert drift_of(g.ex, "P-1") is None and r["drift"] == [] and r["held"] == ["P-1"]
     g.resolve()
@@ -760,3 +768,350 @@ def test_a_call_a_replys_reaction_makes_is_sent(tmp_path):
     g.shop.products["P-2"] = {"stage": "live", "stock": 1}
     assert g.call("retire", product="P-1")[0] == "ok"
     assert g.shop.acts == [("retire", "P-1"), ("set", "P-2", 15)]
+
+
+# -- a lost answer is looked for by the proxy itself (ADR-0074 §2) ------------------------------------------
+def lost(tmp_path, monkeypatch, settle_after=None, **lose):
+    rb = {"tool": "get_product", "done": "answer.stock == params.stock", **({"settle_after": settle_after} if settle_after else {})}
+    g, g.slept = Gate(tmp_path, tools_=tools(read_back=rb)), []
+    assert g.problems == []
+    monkeypatch.setattr(proxy.time, "sleep", lambda s: (g.slept.append(s), setattr(g, "later", s)))
+    g.later, clock = 0, g.ex.clock
+    g.ex.clock = lambda: clock() + timedelta(seconds=g.later)
+    g.lose("set_stock", **lose)
+    return g
+
+
+def test_a_call_that_worked_without_an_answer_is_answered_from_the_read_back(tmp_path, monkeypatch):
+    g = lost(tmp_path, monkeypatch, reads=True)
+    assert g.call("set_stock", product="P-1", stock=15)[0] == "ok"
+    assert g.shop.acts == [("set", "P-1", 15)] and unknown_effects(g.ex, "P-1") == [] and g.slept == []
+
+
+def test_asking_again_reads_it_back_once_the_server_answers(tmp_path, monkeypatch):
+    g = lost(tmp_path, monkeypatch)
+    status, text = g.call("set_stock", product="P-1", stock=15)
+    assert status == "error" and "ask again in a moment with the same key" in text
+    g.back()
+    assert g.call("set_stock", product="P-1", stock=15)[0] == "ok"                   # the same key: nothing is sent twice
+    assert g.call("set_stock", product="P-1", stock=9)[0] == "ok"                    # and nothing holds the next one
+    assert g.shop.acts == [("set", "P-1", 15), ("set", "P-1", 9)]
+
+
+def test_not_yet_is_not_never(tmp_path, monkeypatch):
+    """The server may still be working on it. Without `settle_after`, asking again does not call it off."""
+    g = lost(tmp_path, monkeypatch, acts=False)
+    g.call("set_stock", product="P-1", stock=15)
+    g.back()
+    status, text = g.call("set_stock", "k2", product="P-1", stock=15)
+    assert status == "error" and "may have happened" in text and g.shop.acts == []
+    g.shop.products["P-1"]["stock"] = 15                                             # and here it lands
+    assert g.call("set_stock", product="P-1", stock=15)[0] == "ok" and g.shop.acts == []
+
+
+def test_a_short_settle_after_is_waited_for_and_then_it_did_not_happen(tmp_path, monkeypatch):
+    g = lost(tmp_path, monkeypatch, "5s", acts=False, reads=True)
+    status, text = g.call("set_stock", product="P-1", stock=15)
+    assert status == "error" and "did not happen" in text and "new `idempotency_key`" in text
+    assert g.slept == [5] and unknown_effects(g.ex, "P-1") == []
+    g.back()
+    assert g.call("set_stock", "k2", product="P-1", stock=15)[0] == "ok" and g.shop.acts == [("set", "P-1", 15)]
+
+
+def test_a_change_that_lands_while_it_waits_is_found(tmp_path, monkeypatch):
+    g = lost(tmp_path, monkeypatch, "5s", acts=False, reads=True)
+    monkeypatch.setattr(proxy.time, "sleep", lambda s: g.shop.products["P-1"].update(stock=15))
+    assert g.call("set_stock", product="P-1", stock=15)[0] == "ok" and unknown_effects(g.ex, "P-1") == []
+
+
+def test_a_long_settle_after_is_not_waited_for_and_holds_resolve_too(tmp_path, monkeypatch):
+    g = lost(tmp_path, monkeypatch, "1m", acts=False, reads=True)
+    g.call("set_stock", product="P-1", stock=15)
+    g.back()
+    assert g.slept == [] and "may take 1m after" in g.resolve()["still_unknown"][0]["why"]
+    g.later = 61
+    assert g.call("set_stock", "k2", product="P-1", stock=15)[0] == "ok" and g.shop.acts == [("set", "P-1", 15)]
+
+
+def test_a_call_the_proxy_died_in_waits_for_the_longest_answer_first(tmp_path, monkeypatch):
+    g = lost(tmp_path, monkeypatch, "5s", acts=False, error=KeyboardInterrupt)
+    with pytest.raises(KeyboardInterrupt):
+        g.ex.submit("t-dana", "set_stock", "P-1", {"stock": 15}, "proxy:k1")
+    g.back()
+    g.later = 60
+    assert "120 s after it was sent" in g.resolve()["still_unknown"][0]["why"]
+    g.later = 126
+    assert len(g.resolve()["did_not_happen"]) == 1
+
+
+def test_someone_elses_change_is_no_sign_that_it_did_not_happen(tmp_path, monkeypatch):
+    g = lost(tmp_path, monkeypatch, "5s", acts=False)
+    g.call("set_stock", product="P-1", stock=15)
+    g.back()
+    g.shop.products["P-1"]["stock"] = 3                                              # it landed, and then a sale? or not
+    g.later = 10
+    assert "neither as before" in g.resolve()["still_unknown"][0]["why"]
+
+
+def test_what_held_before_the_call_proves_nothing_to_the_proxy(tmp_path, monkeypatch):
+    g = lost(tmp_path, monkeypatch, acts=False, reads=True)
+    status, _ = g.call("set_stock", product="P-1", stock=10)                         # it is 10 already
+    assert status == "error" and len(unknown_effects(g.ex, "P-1")) == 1
+
+
+def test_a_tick_reads_it_back(tmp_path, monkeypatch):
+    g = lost(tmp_path, monkeypatch)
+    g.call("set_stock", product="P-1", stock=15)
+    g.back()
+    Ticker(g.ex, 60).once()
+    assert unknown_effects(g.ex, "P-1") == [] and g.shop.acts == [("set", "P-1", 15)]
+
+
+def test_the_store_is_let_go_while_it_waits(tmp_path, monkeypatch):
+    from toprope.proxy import StoreLock, one_call
+    path = f"sqlite:{tmp_path / 's.db'}"
+    g = Gate(tmp_path, tools_=tools(read_back={"tool": "get_product", "done": "answer.stock == params.stock", "settle_after": "5s"}),
+             store=path)
+    g.lose("set_stock", acts=False, reads=True)
+    other, got, during = StoreLock(path), [], []
+
+    def person():
+        with other.gate() as gate:                                                   # a person's decision can go on,
+            got.append(gate.hold("P-1"))                                             # but not on this object
+
+    def sleep(_):
+        t = threading.Thread(target=person, daemon=True)                             # fail, do not hang
+        t.start()
+        t.join(5)
+        during.extend(got)
+    monkeypatch.setattr(proxy.time, "sleep", sleep)
+    with one_call(g.ex, StoreLock(path)) as ex:
+        ex.submit("t-dana", "set_stock", "P-1", {"stock": 15}, "proxy:k1")
+    assert during == [False]
+
+
+# without the object as it was before, nothing shows that a call did not happen
+def test_settle_after_needs_the_object_read_before_the_call(tmp_path):
+    rb = {"tool": "get_product", "done": "answer.stock == params.stock", "settle_after": "5s"}
+    t = tools(read_back=rb)
+    del t["set_stock"]["load"]
+    t["create_product"]["read_back"] = rb
+    out = " | ".join(Gate(tmp_path, tools_=t).problems)
+    assert "tool set_stock: read_back has settle_after, but the object is not read before" in out and "add `load: get_product`" in out
+    assert "tool create_product: read_back has settle_after" in out
+
+
+def acts_then_sells(g, tool="set_stock"):
+    """The call works, its answer is lost, and one is sold before anyone looks."""
+    def call(name, args):
+        out = g.real(name, args)
+        if name == tool and args["product"] == "P-1":
+            g.shop.products["P-1"]["stock"] = 14
+            raise TimeoutError("no answer")
+        return out
+    g.up.call = call
+
+
+def settling(tmp_path, monkeypatch, edit=None, shop=None, retire=None, done="answer.stock == params.stock"):
+    t = tools(read_back={"tool": "get_product", "done": done, "settle_after": "5s"})
+    if retire:
+        t["retire"]["action"] = retire
+    g = Gate(tmp_path, shop, domain(edit), t)
+    assert g.problems == []
+    now = [timedelta(0)]
+    clock = g.ex.clock
+    g.ex.clock = lambda: clock() + now[0]
+    monkeypatch.setattr(proxy.time, "sleep", lambda s: now.__setitem__(0, now[0] + timedelta(seconds=s)))
+    return g
+
+
+def second_call(raw):
+    raw["actions"]["set_stock"]["effects"] = [*raw["actions"]["retire"]["effects"], *raw["actions"]["set_stock"]["effects"]]
+    raw["transitions"]["Product"]["matrix"]["live"]["retired"] = "live"
+
+
+def with_a_reaction(raw):
+    raw["links"] = {"peer": {"from": "Product", "to": "Product", "cardinality": "many-to-one"}}
+    raw["objects"]["Product"]["properties"]["n"] = {"type": "integer", "optional": True}
+    raw["actions"]["set_stock"]["effects"].insert(0, {"set": {"target.n": "params.stock"}})
+    raw["reactions"] = {"f": {"on": "Product", "when": "target.n == 15", "do": "restock", "to": "referrers('peer')"}}
+    raw["world"]["fixtures"].append({"Product": {"id": "P-2", "stage": "live", "stock": 10, "peer": "P-1"}})
+
+
+@pytest.mark.parametrize("edit, retire", [(second_call, "set_stock"), (with_a_reaction, None)])
+def test_a_call_whose_object_was_not_recorded_before_is_never_called_off(tmp_path, monkeypatch, edit, retire):
+    shop = Shop()
+    shop.products["P-2"] = {"stage": "live", "stock": 10}
+    g = settling(tmp_path, monkeypatch, edit, shop, retire)
+    acts_then_sells(g)
+    status, text = g.call("set_stock", "k1", product="P-1", stock=15)
+    assert status == "error" and "did not happen" not in text and "again in a moment" not in text
+    [eid] = unknown_effects(g.ex, "P-1")
+    g.back()
+    assert "was not recorded" in g.resolve()["still_unknown"][0]["why"] and unknown_effects(g.ex, "P-1") == [eid]
+    assert g.call("set_stock", "k2", product="P-1", stock=15)[0] == "error" and g.shop.acts.count(("set", "P-1", 15)) == 1
+
+
+@pytest.mark.parametrize("done", ["exists(answer.receipt)", "answer.hold == null"])
+def test_an_error_sent_as_data_settles_nothing(tmp_path, monkeypatch, done):
+    from types import SimpleNamespace
+    g = settling(tmp_path, monkeypatch, done=done)
+    g.shop.products["P-1"]["hold"] = True
+    lost = []
+
+    def call(name, args):
+        if name == "set_stock":
+            lost.append(g.real(name, args))
+            raise TimeoutError("no answer")
+        return SimpleNamespace(structured_content={"error": "try later"}, is_error=False) if lost else g.real(name, args)
+    g.up.call = call
+    assert g.call("set_stock", product="P-1", stock=15)[0] == "error"
+    assert len(unknown_effects(g.ex, "P-1")) == 1
+
+
+# what looking changes for the agent and for others
+def test_a_new_key_for_the_call_just_found_to_have_worked_is_asked_about_once(tmp_path, monkeypatch):
+    g = lost(tmp_path, monkeypatch)
+    g.call("set_stock", "k1", product="P-1", stock=15)
+    g.back()
+    status, text = g.call("set_stock", "k2", product="P-1", stock=15)
+    assert status == "error" and "showed that it worked" in text and len(g.shop.acts) == 1
+    assert g.call("set_stock", "k2", product="P-1", stock=15)[0] == "ok" and len(g.shop.acts) == 2        # it is wanted
+
+
+def test_the_agent_hears_of_it_whoever_settled_the_call(tmp_path, monkeypatch):
+    g = lost(tmp_path, monkeypatch)
+    g.call("set_stock", "k1", product="P-1", stock=15)
+    g.back()
+    Ticker(g.ex, 60).once()
+    status, text = g.call("set_stock", "k2", product="P-1", stock=15)
+    assert status == "error" and "showed that it worked" in text and len(g.shop.acts) == 1
+
+
+def test_one_that_was_answered_is_a_new_change_under_a_new_key(tmp_path, monkeypatch):
+    g = lost(tmp_path, monkeypatch, reads=True)
+    assert g.call("set_stock", "k1", product="P-1", stock=15)[0] == "ok"             # from the read-back
+    g.back()
+    assert g.call("set_stock", "k2", product="P-1", stock=15)[0] == "ok" and len(g.shop.acts) == 2
+
+
+@pytest.mark.parametrize("who, stock, told, acts", [
+    ("t-dana", 15, True, 1), ("t-dana", 16, False, 2), ("t-sam", 15, False, 1)])  # sam's grant does not cover it: the gate says that
+def test_it_is_the_same_callers_same_request(tmp_path, monkeypatch, who, stock, told, acts):
+    def derived(raw):                                                                # 15 asks the server for 16
+        raw["actions"]["set_stock"]["effects"][0]["with"]["stock"] = "params.stock + 1"
+    t = tools(read_back={"tool": "get_product", "done": "answer.stock == params.stock"})
+    g = Gate(tmp_path, d=domain(derived), tools_=t)
+    g.lose("set_stock")
+    g.call("set_stock", "k1", product="P-1", stock=15)
+    g.back()
+    g.server = build_proxy(g.ex, g.b, g.up, lambda: who)
+    _, text = g.call("set_stock", "k2", product="P-1", stock=stock)
+    assert ("showed that it worked" in str(text)) is told and len(g.shop.acts) == acts, text
+
+
+@pytest.mark.parametrize("acts", [True, False])
+def test_a_reaction_held_behind_the_call_is_taken_once_it_is_settled(tmp_path, acts):
+    def two(raw):                                                      # P-2 follows P-1, but not while its own peer's call is open
+        with_a_reaction(raw)
+        raw["links"]["other"] = {"from": "Product", "to": "Product", "cardinality": "many-to-one"}
+        raw["actions"]["restock"]["preconditions"] = [{"id": "x", "check": "target.other.stock != 0", "reason": "It is empty."}]
+        raw["world"]["fixtures"][-1]["Product"]["other"] = "P-3"
+        raw["world"]["fixtures"].append({"Product": {"id": "P-3", "stage": "live", "stock": 10}})
+    shop = Shop()
+    shop.products |= {p: {"stage": "live", "stock": 10} for p in ("P-2", "P-3")}
+    g = Gate(tmp_path, shop, domain(two), tools(read_back={
+        "tool": "get_product", "done": "answer.stock == params.stock", "settle_after": "0s"}))
+    g.lose("set_stock", acts=acts)
+    g.call("set_stock", product="P-3", stock=12)
+
+    def half(name, args):
+        if args.get("product") == "P-3":
+            raise ConnectionError("the server cannot be reached")
+        return g.real(name, args)
+    g.up.call = half
+    assert g.call("set_stock", product="P-1", stock=15)[0] == "ok" and ("set", "P-2", 15) not in g.shop.acts
+    g.back()
+    assert g.call("set_stock", product="P-3", stock=9)[0] == "ok"      # settles the first one, and nobody runs --resolve
+    assert ("set", "P-2", 15) in g.shop.acts
+
+
+def test_a_look_waits_ten_seconds_for_a_server_that_hangs_and_does_not_look_twice(tmp_path, monkeypatch):
+    g = lost(tmp_path, monkeypatch, "5s", acts=False)
+    g.back()
+    waits = []
+
+    def _run(self, coro, timeout=None):
+        coro.close()
+        waits.append(timeout)
+        raise TimeoutError("no answer")
+    seen = proxy._find_out
+
+    def hangs(*a, **k):                                                # from the read-back on, nothing answers
+        monkeypatch.setattr(Upstream, "_run", _run)
+        return seen(*a, **k)
+    monkeypatch.setattr(proxy, "_find_out", hangs)
+    del g.up.call
+    real = Upstream.call
+
+    def call(self, tool, args):
+        if tool == "set_stock":
+            raise TimeoutError("no answer")
+        return real(self, tool, args)
+    monkeypatch.setattr(Upstream, "call", call)
+    assert g.call("set_stock", product="P-1", stock=15)[0] == "error"
+    assert waits == [10.0] and g.slept == []
+
+
+def test_a_shorter_wait_is_for_the_look_alone(tmp_path):
+    from toprope.proxy import StoreLock, _Away
+    g = Gate(tmp_path)
+    with StoreLock(f"sqlite:{tmp_path / 's.db'}").gate() as gate:
+        away = _Away(g.up, gate)
+        assert (g.up.within(10).wait, away.within(10)._upstream.wait) == (10, 10)
+        assert g.up.wait == away._upstream.wait == 120              # the calls that act keep theirs
+
+
+def test_a_read_that_shows_nothing_it_showed_before_does_not_say_that_it_worked(tmp_path):
+    g = Gate(tmp_path)
+    tb = g.b.tools["set_stock"]
+    tb.read_back = {"tool": "get_product", "done": "answer.hold == null"}
+    from toprope.types import Event
+    g.ex.store.append("effect:e", 0, [Event("EffectSent", "effect:e", "Product", g.ex.clock(), None,
+                                            {"before": {"hold": True}, "shows": ["hold"]}, kind="handoff")])
+    assert "may be an error" in proxy._server_says(g.ex, tb, "e", True, {"error": "later"}, g.ex.clock(), {}, False, True)
+    assert proxy._server_says(g.ex, tb, "e", True, {"error": "later"}, g.ex.clock(), {}, False, False) is True
+
+
+def test_a_reaction_held_while_the_call_waits_is_taken_after_it(tmp_path, monkeypatch):
+    """The read-back inside the call settles it, and what it set off meanwhile is not left behind."""
+    g = settling(tmp_path, monkeypatch)
+    g.lose("set_stock", acts=False, reads=True)
+    taken = []
+    monkeypatch.setattr(g.ex, "retry_held", lambda only=None: taken.append(only) or [])
+    g.call("set_stock", product="P-1", stock=15)
+    assert taken == [None]
+
+
+def test_a_refused_reply_is_not_waited_for(tmp_path, monkeypatch):
+    def refuses(raw):
+        raw["actions"]["stocked"]["preconditions"] = [{"id": "no", "check": "target.stock > 100", "reason": "No."}]
+    g = settling(tmp_path, monkeypatch, refuses)
+    slept = []
+    monkeypatch.setattr(proxy.time, "sleep", slept.append)
+    g.lose("set_stock", reads=True)
+    status, text = g.call("set_stock", product="P-1", stock=15)
+    assert status == "error" and "its outcome is known, but stocked was refused" in text and slept == []
+
+
+def test_what_the_proxy_settles_by_itself_is_in_the_audit_log(tmp_path, monkeypatch):
+    import json
+    g = lost(tmp_path, monkeypatch)
+    log = tmp_path / "audit.jsonl"
+    g.server = build_proxy(g.ex, g.b, g.up, lambda: "t-dana", audit=log)
+    g.call("set_stock", product="P-1", stock=15)
+    g.back()
+    g.call("set_stock", product="P-1", stock=15)
+    g.lose("set_stock", reads=True)
+    g.call("set_stock", product="P-1", stock=12)
+    assert [x["happened"] for x in map(json.loads, log.read_text().splitlines()) if "read_back" in x] == [True, True]

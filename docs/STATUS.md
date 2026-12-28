@@ -189,8 +189,9 @@ Not started. Plans: [`roadmap.md`](roadmap.md).
    system.
 10. What the gate costs and saves is measured ([design](experiments/gate-cost-design.md),
     [results](experiments/gate-cost-results.md)): with the rules in the prompt too, about 2% more dollars and no
-    broken rule. Next, read an unanswered call back when the agent asks again, the one task where the gate did
-    worse. Then operations as tools for agents, reads made for a task, and `sum`.
+    broken rule. The one task where the gate did worse, a call that got no answer, is fixed: the proxy reads it
+    back by itself, and with `settle_after` it also settles that it did not happen (5 of 40 runs right before,
+    40 of 40 after). Next, operations as tools for agents, reads made for a task, and `sum`.
 
 ## Left from reviews
 
@@ -208,7 +209,10 @@ store lock's item (#235), and each other item waits on M0b, an ADR or later work
   imperatives without one ("Keep PRs small") are missed, and some descriptive sentences ("these
   cannot be enforced") become questions. A sentence parser, or a model behind the same port, could
   do better; the interview covers the gap until then.
-- `toprope-proxy` (#391, review 2026-12-27), so before it too: without `screen: true`, a server still working
+- `toprope-proxy` (#395, review 2026-12-28): a call set off beside a reaction that called upstream first, or an
+  action's second call, has no record of its object before it, so a person decides when `--resolve` cannot. A tick on
+  a server that hangs waits 10 seconds for each open call.
+- `toprope-proxy` (#391, review 2026-12-27), so before it too: without `settle_after` in the binding, a server still working
   on a call whose proxy died or stopped waiting may be read too early by `--resolve`, which then records "did
   not happen" (ADR-0074, Consequences).
 - `toprope-proxy` (#390, review 2026-12-26): it does not start when a bound action has an actor rule with

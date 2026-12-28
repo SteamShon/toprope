@@ -325,7 +325,12 @@ class Outbox:
             now = self.resolution(p.id, "effect")
             return {"id": p.id, "result": now.type, **{k: now.payload.get(k) for k in ("status", "code", "reason")}}
         except NoAnswer as e:                 # it may have acted: never sent again by itself (ADR-0062 §3)
-            return self._resolve(p, "EffectUnknown", {**call, "status": "unknown", "code": "unknown", "reason": str(e)})
+            out = self._resolve(p, "EffectUnknown", {**call, "status": "unknown", "code": "unknown", "reason": str(e)})
+            if not upstream or self.ex.read_back is None:
+                return out
+            self.ex.read_back(self, p)        # the server may show already that it acted
+            now = self.resolution(p.id, "effect")
+            return {"id": p.id, "result": now.type, **{k: now.payload.get(k) for k in ("status", "code", "reason")}}
         return self.settle(p, result)
 
     def _mark_sent(self, p: Pending, call: dict[str, Any]) -> bool:

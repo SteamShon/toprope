@@ -59,7 +59,8 @@ def prepare(folder: Path, task: dict[str, Any], setup: str) -> list[dict[str, An
         "tools": {"change_daily_budget": {
                       "action": "change_budget", "target": "campaign_id", "load": "get_campaign",
                       "result": {"daily_budget": "integer", "raised_today": "boolean"},
-                      "read_back": {"tool": "get_campaign", "done": "answer.last_change == params.change"}},
+                      "read_back": {"tool": "get_campaign", "done": "answer.last_change == params.change",
+                                    "settle_after": "2s"}},
                   "get_campaign": {"read": True}, "list_campaigns": {"read": True}}}))
     ids = open_identity(f"static:{HERE / 'tokens.yaml'}")
     confirm_binding(folder / "binding.yaml", ids.resolve("t-dana"))

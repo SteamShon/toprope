@@ -27,8 +27,10 @@ The binding (YAML):
       get_order: {read: true}
       list_orders: {read: true}
     # `upstream: {…, screen: true}` says the server works a screen (ADR-0074 §3): what it answers is not
-    # taken as the result, only a read-back is. `read_back` may then add `unchanged: [fields]` and
-    # `settle_after: 2m`, and `done` may compare with `before`, the object as it was before the call
+    # taken as the result, only a read-back is. `read_back` may then add `unchanged: [fields]`, and
+    # `done` may compare with `before`, the object as it was before the call
+    # `read_back: {…, settle_after: 5s}` says how long the server may still work on a call after its answer is
+    # lost: an object as before the call, that long after, means that it did not happen
     # `upstream: {…, parallel: true}` says the server takes several calls at once: without it, one at a time
     sync: {Order: {list: list_orders, id: order_id}}    # read the server's objects: `toprope-proxy --sync` (ADR-0062)
     confirmed: {by: dana, at: "2026-11-10T09:00:00+00:00", sha256: 3f…}   # written by --confirm-binding
@@ -46,9 +48,10 @@ import json
 import os
 import re
 import threading
+import time
 import uuid
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -61,6 +64,9 @@ from ..kernel.services import KernelServices, NotSent
 from ..types import Outcome
 from .locks import Gate, StillRunning, StoreLock
 
+LONGEST = 120.0   # seconds the proxy waits for one answer of the server
+LOOK = 10.0       # seconds one read may take when the proxy looks by itself for what a call did
+PATIENCE = 10.0   # seconds a call that got no answer may wait for its `settle_after` before the agent is told
 RUN = "run"       # the argument an executor's tools take the run's id in, when the binding names `run_status`
 JSON_TYPES = {"string": "string", "integer": "integer", "number": "number", "boolean": "boolean"}
 
@@ -78,8 +84,8 @@ class ToolBinding:
     result: dict[str, str] = field(default_factory=dict)   # answer field -> service type
     hidden: set[str] = field(default_factory=set)          # optional arguments the gate never sees: not offered
     load: str | None = None            # a read tool that returns an object the gate has not seen yet
-    # {tool, done}: how to find out an unknown outcome (ADR-0062 §3); for a screen also `unchanged` and
-    # `settle_after` (ADR-0074 §3)
+    # {tool, done, settle_after}: how to find out an unknown outcome (ADR-0062 §3); for a screen also
+    # `unchanged` (ADR-0074 §3)
     read_back: dict[str, Any] | None = None
 
 
@@ -263,7 +269,7 @@ class Upstream:
             return cls(str(spec["url"]))
         return cls(stdio_params(spec))
 
-    def _run(self, coro: Any, timeout: float = 120) -> Any:
+    def _run(self, coro: Any, timeout: float = LONGEST) -> Any:
         return asyncio.run_coroutine_threadsafe(coro, self._loop).result(timeout=timeout)
 
     def tools(self) -> dict[str, Any]:
@@ -271,6 +277,12 @@ class Upstream:
 
     def call(self, tool: str, args: dict[str, Any]) -> Any:
         return self._run(self.client.call_tool(tool, args), self.wait)
+
+    def within(self, seconds: float) -> Upstream:
+        """The same server, waited for no longer than this."""
+        one = copy.copy(self)
+        one.wait = min(self.wait, seconds)
+        return one
 
     def close(self) -> None:
         try:
@@ -366,6 +378,21 @@ class _Away:
     def call(self, tool: str, args: dict[str, Any]) -> Any:
         with self._gate.away():
             return self._upstream.call(tool, args)
+
+    def within(self, seconds: float) -> _Away:
+        return _Away(self._upstream.within(seconds), self._gate)
+
+
+@contextmanager
+def _then_held(ex: Any) -> Iterator[None]:
+    """Afterwards, take the reactions that were held behind a call the proxy has now settled by itself:
+    nobody runs `--resolve` for it any more."""
+    try:
+        yield
+    finally:
+        if ex.looked:
+            ex.looked = []
+            ex.retry_held()
 
 
 @contextmanager
@@ -561,9 +588,14 @@ def check(d: Any, binding: Binding, *, confirmation: bool = True) -> list[str]:
             except Exception as e:                                   # noqa: BLE001
                 problems.append(fixed(f"tool {name}: read_back `done` does not parse ({e})",
                                       "write a check over `answer` (the read tool's answer) and `params` (the call's)"))
-            if not binding.screen and (only := sorted({"unchanged", "settle_after"} & set(tb.read_back))):
-                problems.append(fixed(f"tool {name}: read_back has {', '.join(only)}, which only a screen uses",
+            if not binding.screen and "unchanged" in tb.read_back:
+                problems.append(fixed(f"tool {name}: read_back has unchanged, which only a screen uses",
                                       "set `upstream.screen: true` if the server works a screen, or remove it"))
+            if not binding.screen and "settle_after" in tb.read_back and (tb.new_id or tb.load != rb):
+                problems.append(fixed(f"tool {name}: read_back has settle_after, but the object is not read before the call, so "
+                                      "nothing can show that the call did not happen",
+                                      "leave settle_after out: a tool that creates an object has nothing to read before" if tb.new_id
+                                      else f"add `load: {rb}`, or leave settle_after out"))
     if binding.screen:
         problems += _screen_problems(d, binding)
     for obj, spec in binding.sync.items():
@@ -934,7 +966,7 @@ def guard(ex: Any, binding: Binding, upstream: Upstream, audit: str | Path | Non
     def before_send(p: Any, read: dict[tuple[str, str], Any]) -> tuple[Any, str | None]:
         """Raises NotSent when the object could not be read: the call waits, and is tried again.
         Returns what to keep with the call: `before`, the fields a read-back will look at as they are now, and
-        for a screen the names of all the fields the page `shows`. For a screen, also why the call
+        the names of all the fields it `shows`. For a screen, also why the call
         may not be sent: a read-back could not tell what it did (ADR-0074 §3)."""
         name, oid = p.event.payload["service"][len(UPSTREAM):], p.event.stream
         tb = binding.tools.get(name)
@@ -956,9 +988,9 @@ def guard(ex: Any, binding: Binding, upstream: Upstream, audit: str | Path | Non
         looked_at = [p for p in paths_read(check_) if p.root in ("answer", "before")]
         fields = {*(p.attrs[0] for p in looked_at if p.attrs), *tb.read_back.get("unchanged", [])}
         kept = ans if any(not p.attrs for p in looked_at) else {k: ans[k] for k in sorted(fields) if k in ans}
-        if not binding.screen:
-            return {"before": kept}, None
         kept = {"before": kept, "shows": sorted(ans)}
+        if not binding.screen:
+            return kept, None
         if gone := [k for k in tb.read_back.get("unchanged", []) if k not in ans]:
             return kept, fixed(f"{rb} does not show {', '.join(gone)}, which must stay unchanged; nothing was sent",
                                f"make {rb} return it, or take it out of `unchanged`")
@@ -977,14 +1009,47 @@ def guard(ex: Any, binding: Binding, upstream: Upstream, audit: str | Path | Non
         return kept, None
 
     def read_back(box: Any, p: Any) -> None:
-        try:
-            _find_out(ex, binding, upstream, p.id, box.resolution(p.id, "effect"), box)
-        except Exception:                                         # noqa: BLE001 - it stays unknown, and is read again
-            pass
+        def look() -> str:
+            """Why it is still open, or nothing."""
+            try:
+                r = _find_out(ex, binding, server(), p.id, box.resolution(p.id, "effect"), box, by_itself=True)
+            except Exception as e:                                # noqa: BLE001 - it stays unknown, and is read again
+                return f"{type(e).__name__}: {e}"
+            if isinstance(r, str):
+                return r
+            ex.looked = [*ex.looked, r]
+            audit_line(audit, {"read_back": p.id, "object": p.event.stream, "happened": r["happened"]})
+            return ""
+        if binding.screen:
+            if box.resolution(p.id, "effect").payload.get("code") == "unconfirmed":      # else its run may still be going
+                look()
+            return
+        tb = binding.tools.get(p.event.payload["service"][len(UPSTREAM):])
+        if tb is None or not tb.read_back or not (why := look()) or why.startswith("TimeoutError"):   # it hangs
+            return
+        wait = duration(tb.read_back.get("settle_after"))
+        if wait is not None and wait <= PATIENCE and box.resolution(p.id, "effect").payload.get("code") == "unknown":
+            with ex.gate.away() if ex.gate is not None else nullcontext():
+                time.sleep(wait)
+            look()
 
+    def look_again(oid: str | None) -> dict[str, Any] | None:
+        from ..handoff import open_effects, waiting_effects
+        if not (oid is None or open_effects(ex.store, oid) or (binding.screen and waiting_effects(ex.store, oid))):
+            return None
+        r = resolve_unknown(ex, binding, server(), oid=oid, again=True)
+        if oid is not None:                                       # a tick writes its own, and takes the held reactions
+            settled = [*r["happened"], *r["did_not_happen"]]
+            ex.looked = [*ex.looked, *settled]
+            for s in settled:
+                audit_line(audit, {"read_back": s["effect"], "object": s["object"], "happened": s["happened"]})
+        return r
+
+    def server() -> Any:
+        return upstream if binding.screen else upstream.within(LOOK)    # an executor takes its time to read a page
     ex.before_call, ex.before_send, ex.read_back = before, before_send, read_back
     ex.for_call, ex.parallel = for_call, binding.parallel
-    ex.look_again = (lambda oid: resolve_unknown(ex, binding, upstream, oid=oid, again=True)) if binding.screen else None
+    ex.look_again = look_again if any(tb.read_back for tb in binding.tools.values()) else None
 
 
 def _done(tb: ToolBinding) -> Any:
@@ -1075,9 +1140,15 @@ def build_proxy(ex: Any, binding: Binding, upstream: Upstream, credentials: Any,
             action = shared_ex.d.actions[tb.action]
             params = {p: args[arg] for p in action.params
                       if (arg := tb.params.get(p, p)) in args and args[arg] is not None}
-            with one_call(shared_ex, lock) as ex:
-                if ex.look_again is not None:             # a screen may show by now what an earlier call did
+            with one_call(shared_ex, lock) as ex, _then_held(ex):
+                if ex.look_again is not None:             # the server may show by now what an earlier call did
                     ex.look_again(str(target))
+                    if not ex.store.claimed((caller.actor.id, tb.action, str(target), f"proxy:{ikey}")) and (
+                            twin := _worked_unsaid(ex, caller.actor.id, tb.action, str(target), params)):
+                        _say(ex, caller.actor.id, str(target), twin)
+                        raise ToolError(fixed(f"{name}: not sent. Your earlier call with the same arguments had got no answer; "
+                                              f"reading {target} back showed that it worked ({twin})",
+                                              "if that was this change, it is done; to make it once more, ask again"))
                 out = ex.submit(token, tb.action, str(target), params, f"proxy:{ikey}")
                 log({"tool": name, "caller": caller.actor.id, "args": args, "gated": True, "action": tb.action,
                      "status": out.status, "code": out.code})
@@ -1098,6 +1169,8 @@ def build_proxy(ex: Any, binding: Binding, upstream: Upstream, credentials: Any,
                     ex._dispatch_events(list(out.events))
                     res = ex.store.read(f"{EFFECT_PREFIX}{effect_id(requested[0])}")
                 raw = ex.services.last.pop(key(name, requested[0].payload.get("inputs") or {}), None)
+                if res and res[-1].type == "EffectSucceeded" and res[-1].payload.get("read_back"):
+                    _say(ex, caller.actor.id, str(target), effect_id(requested[0]))     # with this answer
             if res and res[-1].type == WAITING:
                 if (w := res[-1].payload.get("for")) is None:
                     raise ToolError(fixed(f"{name} is not sent yet: {target} could not be read just before it "
@@ -1121,7 +1194,7 @@ def build_proxy(ex: Any, binding: Binding, upstream: Upstream, credentials: Any,
             if binding.screen:                            # what was read back or decided, not what the executor said
                 raw = raw if isinstance(raw, Exception) else None
             if res[-1].payload.get("code") == "reply-refused":     # why is for `--resolve`: it may show hidden values (ADR-0073)
-                raise ToolError(fixed(f"{name}: the server answered, but {requested[0].payload['reply']} was refused, so the "
+                raise ToolError(fixed(f"{name}: its outcome is known, but {requested[0].payload['reply']} was refused, so the "
                                       f"gate has not recorded it ({eid})",
                                       "do not send it again: `toprope-proxy --resolve` reads it back, or a person decides "
                                       f"with `--resolve-unknown {eid} --happened yes|no`; calls on {target} are held "
@@ -1134,11 +1207,14 @@ def build_proxy(ex: Any, binding: Binding, upstream: Upstream, credentials: Any,
             if res[-1].type in OPEN:
                 why = (f"{type(raw).__name__}: {raw}" if isinstance(raw, Exception) else
                        res[-1].payload.get("reason") or "the proxy stopped during the call")
+                again = tb.read_back and any("before" in e.payload for e in res)     # else a look can settle nothing
+                first = (f"ask again in a moment with the same key: {target} is read back first, and nothing is sent twice. "
+                         "Or `toprope-proxy --resolve` reads it back, or a" if again else
+                         "`toprope-proxy --resolve` reads it back, or a" if tb.read_back else "a")
                 raise ToolError(fixed(f"{name}: the server did not answer ({why}); it may or may not have acted. "
-                                      f"Recorded as unknown ({effect_id(requested[0])})",
-                                      "`toprope-proxy --resolve` reads it back, or a person decides with "
-                                      f"`--resolve-unknown {effect_id(requested[0])} --happened yes|no`; calls on "
-                                      f"{target} are held until then"))
+                                      f"Recorded as unknown ({eid})",
+                                      f"{first} person decides with `toprope-proxy --resolve-unknown {eid} --happened yes|no`; "
+                                      f"calls on {target} are held until then"))
             if res[-1].type == "EffectFailed":
                 why = (raw is not None and answer(raw).get("result")) or result.get("error") or res[-1].payload.get("reason")
                 raise ToolError(fixed(f"{name} {'changed nothing' if binding.screen else 'failed upstream'}: {why}", "to try again, call with a new `idempotency_key`"))
@@ -1354,8 +1430,8 @@ def resolve_unknown(ex: Any, binding: Binding, upstream: Upstream, *, oid: str |
                     again: bool = False) -> dict[str, Any]:
     """Read back every open call (on `oid`, or any object) whose tool names `read_back` (ADR-0062 §3,
     ADR-0074 §2). Then send the calls that waited for one, and take the reactions that were held.
-    `again` is the proxy's own repeated look at a screen: it leaves alone a call known to have
-    happened whose reply was refused (each try is recorded), and held reactions, which a tick takes."""
+    `again` is the proxy's own look, when something is asked of the object: it leaves alone a call known
+    to have happened whose reply was refused (each try is recorded), and held reactions, which a tick takes."""
     from ..handoff import EFFECT_PREFIX, OPEN, WAITING, Outbox
     box = Outbox(ex)
     report: dict[str, Any] = {"happened": [], "did_not_happen": [], "still_unknown": [], "sent": [], "waiting": []}
@@ -1378,7 +1454,7 @@ def resolve_unknown(ex: Any, binding: Binding, upstream: Upstream, *, oid: str |
                 r = "another call on it is still running"
             else:
                 try:
-                    r = _find_out(ex, binding, upstream, eid, last)
+                    r = _find_out(ex, binding, upstream, eid, last, by_itself=again)
                 except Exception as e:                              # noqa: BLE001 - one that fails does not stop the others
                     r = f"{type(e).__name__}: {e}"
         if isinstance(r, str):
@@ -1391,6 +1467,56 @@ def resolve_unknown(ex: Any, binding: Binding, upstream: Upstream, *, oid: str |
     if not again:
         report["reactions"] = ex.retry_held()
     return report
+
+
+def _differs(tb: ToolBinding, ans: dict[str, Any], before: dict[str, Any]) -> bool:
+    """Whether a field that `done` looks at is not as it was before the call."""
+    def at(data: Any, attrs: tuple[str, ...]) -> Any:
+        for k in attrs:
+            data = data.get(k) if isinstance(data, dict) else None
+        return data
+    return any(at(ans, p.attrs) != at(before, p.attrs) for p in paths_read(_done(tb)) if p.root in ("answer", "before"))
+
+
+def _server_says(ex: Any, tb: ToolBinding, eid: str, says: bool | str, ans: dict[str, Any], asked: Any, params: dict[str, Any],
+                 text: bool, by_itself: bool) -> bool | str:
+    """What a read-back settles a call to a server that is no screen as, or why it settles nothing.
+    The server may still be working on a call whose answer was lost, so "not yet" is no "did not happen":
+    - with `settle_after`, only an object as it was before the call, that long after the answer was lost. If
+      nobody recorded how it was, a person decides;
+    - without it, only when a person runs `--resolve`, as before.
+    When the proxy looks by itself, `done` proves nothing if it held before the call already."""
+    from ..handoff import EFFECT_PREFIX
+    if isinstance(says, str):
+        return says
+    evs = ex.store.read(f"{EFFECT_PREFIX}{eid}")
+    before = next((e.payload["before"] for e in evs if "before" in e.payload), None)
+    shown = {k for e in evs for k in e.payload.get("shows", [])}
+    gone = shown - set(ans)
+    if says:
+        if by_itself and shown and gone == shown:
+            return "the read shows nothing of what it showed before: it may be an error"
+        if by_itself and (gone := gone - {p.attrs[0] for p in paths_read(_done(tb)) if p.root == "answer" and p.attrs}):
+            return f"the read no longer shows {', '.join(sorted(gone))}, which it showed before: it may be an error"
+        if by_itself and (before is None or decide_done(_done(tb), {"answer": before, "params": params}, text) is True):
+            return "nothing shows that it is this call's doing: `done` held before it too, or the object was not read then"
+        return True
+    wait = duration(tb.read_back.get("settle_after"))
+    if wait is None:
+        return ("the server may still be working on it, and the binding does not say for how long (`settle_after`)"
+                if by_itself else False)
+    if before is None:
+        return "what the object was before the call was not recorded; a person decides"
+    if gone:
+        return f"the read no longer shows {', '.join(sorted(gone))}, which it showed before: it may be an error"
+    if _differs(tb, ans, before):
+        return "the object is neither as before the call nor as the call leaves it"
+    lost = next((e.at for e in evs if e.type == "EffectUnknown"), None)
+    since = (asked - lost).total_seconds() if lost else (asked - evs[-1].at).total_seconds() - LONGEST     # the proxy died in it
+    if since < wait:
+        return (f"the object is as before, and the server may take {tb.read_back['settle_after']} after its answer is lost"
+                + ("" if lost else f" ({LONGEST:.0f} s after it was sent: the proxy stopped during it)"))
+    return False
 
 
 def _screen_says(ex: Any, tb: ToolBinding, eid: str, says: bool | str, ans: dict[str, Any], asked: Any) -> bool | str:
@@ -1408,12 +1534,7 @@ def _screen_says(ex: Any, tb: ToolBinding, eid: str, says: bool | str, ans: dict
     if says is True:
         return True
 
-    def at(data: Any, attrs: tuple[str, ...]) -> Any:
-        for k in attrs:
-            data = data.get(k) if isinstance(data, dict) else None
-        return data
-    looked_at = [p for p in paths_read(_done(tb)) if p.root in ("answer", "before")]
-    if any(at(ans, p.attrs) != at(before, p.attrs) for p in looked_at):
+    if _differs(tb, ans, before):
         return f"the object is neither as before the call nor as the call leaves it{f' ({says})' if says else ''}"
     shows = next((e.payload["shows"] for e in evs if "shows" in e.payload), [])
     if gone := [k for k in shows if k not in ans]:                 # another page: it is no sign of anything
@@ -1450,9 +1571,36 @@ def _not_submitted(said: dict[str, Any]) -> dict[str, Any]:
                            "deal with what it names, then send the call again with a new key")}
 
 
+def _worked_unsaid(ex: Any, who: str, action: str, target: str, params: dict[str, Any]) -> str | None:
+    """The last upstream call on `target`, if `who` asked for it with this action and these params, a
+    read-back found that it worked, and nobody told them. Asked for again under a new key, it is more
+    likely the same change than another one."""
+    from ..handoff import EFFECT_PREFIX, effect_id
+    evs = ex.store.read(target)
+    e = next((e for e in reversed(evs) if e.type == "EffectRequested" and e.payload["service"].startswith(UPSTREAM)), None)
+    if e is None or e.actor.get("id") != who or ex.store.claimed(_said(who, target, effect_id(e))):
+        return None
+    asked = next((c for c in reversed(evs) if c.version < e.version and c.payload.get("action")), None)
+    if asked is None or (asked.payload["action"], asked.payload.get("params")) != (action, params):
+        return None
+    last = ex.store.read(f"{EFFECT_PREFIX}{effect_id(e)}")[-1:]
+    return effect_id(e) if last and last[0].type == "EffectSucceeded" and last[0].payload.get("read_back") else None
+
+
+def _said(who: str, target: str, eid: str) -> tuple[str, str, str, str]:
+    return who, "told-it-worked", target, eid
+
+
+def _say(ex: Any, who: str, target: str, eid: str) -> None:
+    """Remember that `who` knows that this call worked."""
+    if ex.store.claim(_said(who, target, eid)) is None:
+        ex.store.remember(_said(who, target, eid), Outcome("ok"))
+
+
 def _find_out(ex: Any, binding: Binding, upstream: Upstream, eid: str, last: Any,
-              box: Any = None) -> dict[str, Any] | str:
-    """Settle one open call, or say why it stays open."""
+              box: Any = None, by_itself: bool = False) -> dict[str, Any] | str:
+    """Settle one open call, or say why it stays open. `by_itself`: nobody ran `--resolve`, the proxy looks
+    on its own, maybe right after the answer was lost."""
     from ..handoff import OPEN, Outbox
     pl = last.payload
     tool, oid = str(pl.get("service") or "")[len(UPSTREAM):], pl["object"]
@@ -1490,6 +1638,8 @@ def _find_out(ex: Any, binding: Binding, upstream: Upstream, eid: str, last: Any
             says = decide_done(_done(tb), roots, text)
             if binding.screen and known is None:
                 says = _screen_says(ex, tb, eid, says, ans, asked)
+            elif known is None:
+                says = _server_says(ex, tb, eid, says, ans, asked, pl.get("inputs") or {}, text, by_itself)
         except Exception as e:                                      # noqa: BLE001 - still no answer: stays unknown
             says = f"{type(e).__name__}: {e}"
         if says is True and reply is not None:                      # never `id`: it names what was read, not what is made
