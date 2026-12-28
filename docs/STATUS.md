@@ -6,7 +6,7 @@ this page); plans live in [`roadmap.md`](roadmap.md) and the milestone and exper
 Every PR into `develop` or an `umbrella/*` branch fixes any line here it makes untrue, or says
 why not; each release trims it ([`AGENTS.md`](../AGENTS.md), "Progress").
 
-Updated: 2026-12-27 · Cleaned for release: `v0.5.0`
+Updated: 2026-12-28 · Cleaned for release: `v0.5.0`
 
 Legend: ✅ done · 🟡 in part · ⬜ not started
 
@@ -187,10 +187,10 @@ Not started. Plans: [`roadmap.md`](roadmap.md).
 9. ADR-0074, systems without an API: stages 1 and 2 are shipped, tried only against a simulated console.
    Stages 3 and 4 (an example executor, a person as the executor) wait for a domain that has such a
    system.
-10. Measure what the gate costs and saves ([design](experiments/gate-cost-design.md),
-    [first round](experiments/gate-cost-results.md)): 480 runs are done; two faults in the setup are fixed,
-    and the part they touch is running again. Then decide on operations as
-    tools for agents, reads made for a task, and `sum`.
+10. What the gate costs and saves is measured ([design](experiments/gate-cost-design.md),
+    [results](experiments/gate-cost-results.md)): with the rules in the prompt too, about 2% more dollars and no
+    broken rule. Next, read an unanswered call back when the agent asks again, the one task where the gate did
+    worse. Then operations as tools for agents, reads made for a task, and `sum`.
 
 ## Left from reviews
 
