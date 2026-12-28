@@ -1,0 +1,4 @@
+# Made-up callers for the simulation. Each agent acts for a person, under a grant.
+t-bot-1: {id: bot-1, kind: agent, roles: [buyer], on_behalf_of: {id: ana, roles: [buyer]}, grant: {id: g-1, actions: [change_budget]}}
+t-bot-2: {id: bot-2, kind: agent, roles: [buyer], on_behalf_of: {id: eli, roles: [buyer]}, grant: {id: g-2, actions: [change_budget]}}
+t-dana: {id: dana, roles: [buyer]}     # a made-up person: confirms the simulation's binding
