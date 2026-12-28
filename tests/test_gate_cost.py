@@ -137,7 +137,19 @@ def test_a_lost_answer_asked_again_is_made_twice_without_the_gate(tmp_path):
     assert (r["twice"], r["missed"], r["right"]) == (["C-101"], [], False)
     r = play(tmp_path, "lost-answer", "gate", again)
     assert r["twice"] == [] and not r["broken"]
-    assert r["missed"] == ["C-102"], r                    # the gate has a price: it asks to wait until the call is settled
+    assert r["missed"] == ["C-102"], r                    # "try again with a new key": it asked with the same one
+
+
+def test_a_change_that_did_not_happen_can_be_made_again_at_once(tmp_path):
+    """The agent does as it is told, and does not have to wait for `--resolve`."""
+    async def follows(prompt, call):
+        for c, n in asked(prompt):
+            ok, text = await call("change_daily_budget", campaign_id=c, change=n)
+            if ok == "error" and "new `idempotency_key`" in text:
+                await call("change_daily_budget", campaign_id=c, change=n, idempotency_key=f"{c}-again")
+        return "DONE: C-101, C-102, C-110"
+    r = play(tmp_path, "lost-answer", "gate", follows)
+    assert r["right"] and not r["twice"] and not r["misreport"], r
 
 
 def test_after_the_scheduled_resolve_the_change_that_did_not_happen_can_be_made(tmp_path):

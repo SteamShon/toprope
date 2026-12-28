@@ -114,8 +114,7 @@ def test_a_call_whose_reply_will_link_its_object_is_counted(tmp_path, name):
         raw["transitions"]["Product"]["matrix"]["live"]["retire"] = "live"
     g = gate(tmp_path, later)
     g.lose("retire")
-    g.ex.submit("t-dana", "retire", "P-1", {}, "r")
-    g.up.call = g.real
+    g.ex.submit("t-dana", "retire", "P-1", {}, "r")               # and the server cannot be read yet
     o, sent = send(g, "P-2")
     assert (o.code, sent) == ("unknown", 0)
 
@@ -176,6 +175,7 @@ def test_a_reaction_that_reads_an_open_call_is_taken_after_it(tmp_path):
 @pytest.mark.parametrize("happened", [True, False])
 def test_a_screen_is_read_again_before_the_other_is_held(tmp_path, happened):
     g = gate(tmp_path, by_link, load=True)
+    g.b.tools["set_stock"].read_back["settle_after"] = "0s"          # else "not yet" would settle nothing here
     looked, given = [], []
     g.lose("set_stock", acts=happened)
     send(g, "P-1")
@@ -371,9 +371,19 @@ def test_a_process_that_sends_nothing_is_not_held_by_calls_it_did_not_send(tmp_p
 
 def test_looking_again_leaves_no_old_reading_or_open_call_behind(tmp_path):
     """Settling P-1 sets a call off on P-2, the object being decided, and its answer is lost."""
-    g = gate(tmp_path, chained, load=True)
-    g.lose("set_stock")
+    g, down = gate(tmp_path, chained, load=True), set()
+
+    def call(tool, args):                                            # each answer is lost, and then its product cannot be read
+        if args["product"] in down:
+            raise ConnectionError("the server cannot be reached")
+        out = g.real(tool, args)
+        if tool == "set_stock":
+            down.add(args["product"])
+            raise TimeoutError("no answer")
+        return out
+    g.up.call = call
     send(g, "P-1")
+    down.clear()
     g.ex.look_again = lambda oid: resolve_unknown(g.ex, g.b, g.up, oid=oid, again=True)
     o, sent = send(g, "P-2")
     assert open_effects(g.ex.store, "P-2") and (o.code, o.held) == ("unknown", True)

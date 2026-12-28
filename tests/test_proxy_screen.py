@@ -321,7 +321,7 @@ def test_done_must_look_at_the_answer(tmp_path, done, why):
 
 def test_screen_words_need_a_screen(tmp_path):
     out = problems(tmp_path, bound(done="answer.stock != before.stock"), screen=False)
-    assert "settle_after, unchanged, which only a screen uses" in out and "`before` is for `screen: true`" in out
+    assert "read_back has unchanged, which only a screen uses" in out and "`before` is for `screen: true`" in out
 
 
 @pytest.mark.parametrize("bad, why", [({"settle_after": "soon"}, "is not a time"), ({"settle_after": 2}, "is not a time"),
@@ -580,3 +580,19 @@ def test_a_reply_may_record_its_own_change_and_call_next(tmp_path):
         raw["actions"]["stocked"]["effects"].append(
             {"call": "mcp:retire", "with": {"product": "target.id"}, "reply": "retired"})
     assert "stocked" not in problems(tmp_path, edit=chain)
+
+
+def test_a_screen_takes_the_time_it_needs_to_be_read(g, monkeypatch):
+    waits, real = [], Upstream.call
+    monkeypatch.setattr(Upstream, "call", lambda self, *a: waits.append(self.wait) or real(self, *a))
+    g.shop.does = lambda p, stock: None
+    g.set(15)
+    g.set(15)                                                            # looks again
+    assert len(waits) == 4 and set(waits) == {120}
+
+
+def test_a_screen_is_not_read_right_after_a_lost_answer(g):
+    """Its run may still be going: only asking again, a tick or `--resolve` looks."""
+    g.lose("set_stock", acts=False, reads=True)
+    assert g.set(15)[0] == "error" and len(g.open()) == 1
+    assert g.shop.reads == 1                                             # the one before the call

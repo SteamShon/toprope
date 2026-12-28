@@ -175,6 +175,23 @@ tools:
 uv run toprope-proxy --resolve --domain shop.domain.yaml --binding binding.yaml --store sqlite:shop.db
 ```
 
+The proxy also reads it back by itself: right after the answer is lost, when something is asked of the order
+again, and at each `--tick-every`. If the read-back shows that the call worked, the agent gets its answer. If it
+does not, or the read no longer shows a field it showed before, the server may still be working on it, so the call stays unknown until `--resolve` or a person
+decides. Say how long the server may take, and the proxy can settle that by itself too:
+
+```yaml
+    load: get_order          # read before each call: only an order as it was then shows that nothing happened
+    read_back: {tool: get_order, done: "answer.status == 'refunded'", settle_after: 5s}
+```
+
+An order that is as it was before the call, that long after its answer was lost, was not refunded. With 10
+seconds or less the proxy waits it out in the same call, and the agent is told to try again with a new key.
+Choose a time after which the server never still acts: if it does, a second call may act twice.
+It needs `load:`, and a call for which the order was not read just before (an action's second call, or one whose
+reaction called the server first) still waits for a person.
+`--resolve` waits for that time too; without `settle_after` it does not, so run it only once the server is done.
+
 `--resolve` reads back each unknown call:
 - **It happened:** its reply takes the read-back answer, and the order moves.
 - **It did not:** the call is failed, its reply runs with `ok: false`, and the same refund can be

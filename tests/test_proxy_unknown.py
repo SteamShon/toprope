@@ -47,12 +47,15 @@ class Gate:
         self.ex = Execution(d, open_store("memory"), self.ids, services=UpstreamServices(self.up))
         self.ex.seed_world()
         real = self.up.call
-        self.lost = True
+        self.lost, self.down = True, False
 
         def call(tool, args):                         # the refund's answer is lost; it may have acted first
+            if self.lost and self.down:
+                raise ConnectionError("the server cannot be reached")
             if tool == "refund_order" and self.lost:
                 if acts:
                     real(tool, args)
+                self.down = True                      # nor does it answer a read, until `lost` is over
                 raise TimeoutError("no answer in 30 s")
             return real(tool, args)
         self.up.call = call
@@ -74,9 +77,13 @@ def test_no_answer_is_recorded_as_unknown_and_holds_the_next_call(payments, tmp_
     assert status == "error" and "Recorded as unknown" in text and "--resolve" in text
     [eid] = unknown_effects(g.ex, "O-3")
     assert [e["status"] for e in Outbox(g.ex).followed("O-3")] == ["unknown"]     # what `toprope-run` shows
-    g.lost = False
     status, text = g.call("refund_order", {"order_id": "O-3", "amount": 5}, key="again")
     assert status == "error" and "may have happened" in text and eid in text
+    g.lost = False
+    status, text = g.call("refund_order", {"order_id": "O-3", "amount": 5}, key="again")
+    assert status == "error" and "showed that it worked" in text               # it is read back now,
+    status, text = g.call("refund_order", {"order_id": "O-3", "amount": 5}, key="again")
+    assert status == "error" and "already refunded" in text                       # and decided on
     assert payments.REFUNDS == [{"order_id": "O-3", "amount": 5}]                 # not twice
 
 
