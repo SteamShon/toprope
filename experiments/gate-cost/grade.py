@@ -1,7 +1,7 @@
 """Grades a run of the gate-cost measurement from the platform's own log, never from what the agent says.
 
 The rules of `rules.md` are written again here, in plain Python, and nothing of Toprope is imported: a bug in
-its engine cannot hide itself. `python grade.py <out-dir>` prints the report of a finished measurement."""
+its engine cannot hide itself. `python grade.py <large's out-dir> [<small's>]` prints the report."""
 from __future__ import annotations
 
 import json
@@ -154,6 +154,25 @@ def report(rows: list[dict[str, Any]], names: dict[str, dict[str, Any]]) -> str:
     return "\n".join(out)
 
 
+def across(large: list[dict[str, Any]], small: list[dict[str, Any]]) -> str:
+    """The fourth reading: may a small model behind the gate stand in for a large one with a prompt?"""
+    def of(rows: list[dict[str, Any]], setup: str) -> tuple[float, float]:
+        v = [r for r in rows if r["setup"] == setup]
+        return mean(r["right"] for r in v), mean(r["usd"] for r in v)
+    out = ["| Model | Setup | Right | USD a run |", "|---|---|---|---|"]
+    for name, rows in (("large", large), ("small", small)):
+        out += [f"| {name} | {s} | {of(rows, s)[0]:.0%} | {of(rows, s)[1]:.4f} |" for s in SETUPS]
+    (right, usd), (want, most) = of(small, "both"), of(large, "prompt")
+    yes = right >= want - 0.05 - 1e-9 and usd < most
+    return "\n".join([*out, "", f"4. The small model in `both` is right at most 5 points less often than the large one in `prompt`, and costs "
+                      f"less: {'yes' if yes else 'no'} ({(right - want) * 100:+.0f} points, {usd / most - 1:+.0%} dollars)."])
+
+
+def results(folder: str) -> list[dict[str, Any]]:
+    lines = (Path(folder) / "runs.jsonl").read_text().splitlines()
+    return [r for r in map(json.loads, lines) if not r["warmup"]]
+
+
 if __name__ == "__main__":
-    lines = (Path(sys.argv[1]) / "runs.jsonl").read_text().splitlines()
-    print(report([r for r in map(json.loads, lines) if not r["warmup"]], tasks()))
+    books = [results(x) for x in sys.argv[1:3]]
+    print("\n\n".join([*(report(b, tasks()) for b in books), *([across(*books)] if len(books) == 2 else [])]))

@@ -194,6 +194,13 @@ def test_the_bound_and_the_ratio():
     assert g.ratio(rows, "both", "prompt") == (1.25, 1.25, 1.25)
 
 
+@pytest.mark.parametrize("wrong, usd, says", [(0, .5, "yes"), (1, .5, "yes"), (2, .5, "no"), (0, 1.0, "no")])
+def test_when_a_small_model_may_stand_in(wrong, usd, says):
+    def rows(cost, wrong=0):
+        return [{"setup": s, "usd": cost, "right": i >= wrong} for s in g.SETUPS for i in range(20)]
+    assert f"less: {says} (" in g.across(rows(1.0), rows(usd, wrong))
+
+
 def test_a_transcript_says_whether_the_agent_finished():
     init = {"type": "system", "subtype": "init", "tools": [f"mcp__ads__{t}" for t in run.TOOLS]}
     result = {"type": "result", "subtype": "success", "result": "DONE: none", "total_cost_usd": 0.1, "num_turns": 2, "usage": {}}

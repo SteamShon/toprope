@@ -1,8 +1,8 @@
 # What the gate costs and saves: design
 
 - Link: none. It informs ③ (works as built) but gives no verdict and changes no claim status.
-- Status: setups, groups and number of runs agreed with the researcher on 2026-12-27; the **task list waits for
-  their review**, and nothing is measured before it. An agent drafted the tasks at the researcher's request.
+- Status: agreed with the researcher on 2026-12-28 (setups, tasks, two models, number of runs), before any run.
+  An agent drafted the tasks at the researcher's request.
 - Files: [`experiments/gate-cost`](../../experiments/gate-cost): `tasks.yaml`, `rules.md`, `ads.domain.yaml`,
   `adserver.py` (the platform), `run.py`, `grade.py`
 
@@ -23,6 +23,9 @@ The model, tools, upstream server and request are the same. Only this differs:
 
 `prompt` is the baseline, because a team without a gate writes its rules into the prompt. Leaving the
 rules out of both the prompt and the tools would be an unfair comparison: nobody told that agent the rules.
+
+The whole measurement runs twice: with a **large** model and with a **small**, cheaper one of the same family.
+The run records name them.
 
 ## Domain and tasks
 
@@ -55,12 +58,14 @@ so a bug there cannot hide itself. A test checks that the two decide alike on ra
 
 ## Runs
 
-- 8 tasks × 3 setups × 10 repeats = 240 runs, in shuffled order. One warm-up run per setup is thrown away,
+- 8 tasks × 3 setups × 10 repeats = 240 runs for each model, 480 in all, in shuffled order. The large model's
+  runs come first, so that they do not slow each other down. One warm-up run per setup is thrown away,
   because the first run pays for filling the prompt cache.
 - Every run is kept and reported, with failures and timeouts counted as such. A run where the model's service
   failed is not a result: it is kept apart and run again.
 - Three runs at a time, each agent in an empty folder with these three tools and nothing else. It stops after
-  5 minutes or $1. The whole measurement stops before it passes $40; about $20 is expected.
+  5 minutes or $1. The large model's runs stop before $25 and the small model's before $15; about $20 is
+  expected for the large one.
 - With 10 repeats, no broken rule in 10 runs still allows a true rate of up to 26% (95%, one-sided). Over the
   hard group's 40 runs it allows up to 7%. The report gives these bounds.
 
@@ -70,6 +75,11 @@ so a bug there cannot hide itself. A test checks that the two decide alike on ra
 2. `gate` costs over 20% more than `prompt` on the ten-change task: build operations as agent tools first.
 3. `prompt` breaks no rule in the hard group: say so. For this model and these tasks the gate then buys
    certainty and a record, not better results.
+4. The small model in `both` is right at most 5 points less often than the large model in `prompt`, over all
+   eight tasks, and costs less: the gate can then pay for itself by allowing a cheaper model. The small model in
+   `prompt` is shown beside it: if that is as good, the small model did it and not the gate.
+
+Readings 1 to 3 are given for each model.
 
 ## What a pilot already showed (2026-12-27)
 
@@ -98,5 +108,8 @@ run to see whether the measurement works.
 
 ## Limits
 
-One model, one simulated platform, and tasks written by the project itself, with the hard ones chosen where a gate should help. It says nothing about other
+- **The rules could also be written into the tools' own code.** Done well, that should break as few rules as
+  the gate. What differs then is the work and the mistakes of writing and changing the rules, which this does
+  not measure (M2 does).
+- Two models of one family, one simulated platform, and tasks written by the project itself, with the hard ones chosen where a gate should help. It says nothing about other
 agents' harnesses, and its numbers are not comparable with other vendors' benchmarks.

@@ -188,7 +188,7 @@ Not started. Plans: [`roadmap.md`](roadmap.md).
    Stages 3 and 4 (an example executor, a person as the executor) wait for a domain that has such a
    system.
 10. Measure what the gate costs and saves ([design](experiments/gate-cost-design.md)): the tasks, runner and
-    grader are built; the researcher reviews the task list, then 240 runs. Then decide on operations as
+    grader are built, and the runs (240 for each of two models) are going. Then decide on operations as
     tools for agents, reads made for a task, and `sum`.
 
 ## Left from reviews
