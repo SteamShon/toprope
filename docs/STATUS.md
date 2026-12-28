@@ -187,8 +187,9 @@ Not started. Plans: [`roadmap.md`](roadmap.md).
 9. ADR-0074, systems without an API: stages 1 and 2 are shipped, tried only against a simulated console.
    Stages 3 and 4 (an example executor, a person as the executor) wait for a domain that has such a
    system.
-10. Measure what the gate costs and saves ([design](experiments/gate-cost-design.md)): the tasks, runner and
-    grader are built, and the runs (240 for each of two models) are going. Then decide on operations as
+10. Measure what the gate costs and saves ([design](experiments/gate-cost-design.md),
+    [first round](experiments/gate-cost-results.md)): 480 runs are done; two faults in the setup leave the cost
+    comparison open until part of it is run again. Then decide on operations as
     tools for agents, reads made for a task, and `sum`.
 
 ## Left from reviews
