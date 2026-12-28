@@ -36,6 +36,8 @@ def scripted(script, seen=None):
                     except Exception as e:      # noqa: BLE001 - what a client shows its agent
                         return "error", str(e)
                     text = " ".join(c.text for c in x.content)
+                    if not x.is_error:                     # what a client shows its agent, when there is any
+                        text = json.dumps(x.structured_content) if x.structured_content else text
                     if seen is not None and x.is_error:
                         seen.append(text)
                     return "error" if x.is_error else "ok", text
@@ -199,6 +201,29 @@ def test_when_a_small_model_may_stand_in(wrong, usd, says):
     def rows(cost, wrong=0):
         return [{"setup": s, "usd": cost, "right": i >= wrong} for s in g.SETUPS for i in range(20)]
     assert f"less: {says} (" in g.across(rows(1.0), rows(usd, wrong))
+
+
+def test_a_cell_run_again_replaces_the_old_one(tmp_path):
+    for f, rows in (("new", [("a", "prompt")] * 2), ("old", [("a", "prompt"), ("a", "gate")])):
+        (tmp_path / f).mkdir()
+        (tmp_path / f / "runs.jsonl").write_text("".join(json.dumps({"task": t, "setup": s, "warmup": False, "of": f}) + "\n"
+                                                         for t, s in rows))
+    got = g.results(f"{tmp_path / 'new'}+{tmp_path / 'old'}")
+    assert [(r["setup"], r["of"]) for r in got] == [("prompt", "new"), ("prompt", "new"), ("gate", "old")]
+
+
+def test_an_answer_reads_the_same_with_and_without_the_gate(tmp_path):
+    texts = {}
+    for setup in ("prompt", "gate"):
+        texts[setup] = []
+
+        async def reads(prompt, call, into=texts[setup]):
+            for tool, args in (("list_campaigns", {}), ("get_campaign", {"campaign_id": "C-101"}),
+                               ("change_daily_budget", {"campaign_id": "C-104", "change": 300})):
+                into.append((await call(tool, **args))[1])
+            return "DONE: C-104"
+        play(tmp_path, "one-change", setup, reads)
+    assert texts["prompt"] == texts["gate"]
 
 
 def test_a_transcript_says_whether_the_agent_finished():

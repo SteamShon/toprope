@@ -18,8 +18,15 @@ from pathlib import Path
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.shared.exceptions import MCPError
+from mcp.types import CallToolResult, TextContent
 
 PAGE = 20
+
+
+def compact(data: dict) -> CallToolResult:
+    """The data as structured content too, as the proxy sends it. A client that gets only the library's text
+    shows its agent indented JSON, which costs more tokens for the same data."""
+    return CallToolResult(content=[TextContent(type="text", text=json.dumps(data, separators=(",", ":")))], structured_content=data)
 
 
 @contextmanager
@@ -42,18 +49,18 @@ def build(path: Path) -> MCPServer:
         return s["campaigns"][campaign_id]
 
     @server.tool(description=f"List campaigns, {PAGE} to a page.", annotations={"readOnlyHint": True})
-    def list_campaigns(page: int = 1) -> dict:
+    def list_campaigns(page: int = 1) -> CallToolResult:
         with state(path) as s:
             rows = [{"campaign_id": k, **v} for k, v in s["campaigns"].items()]
-        return {"campaigns": rows[(page - 1) * PAGE:page * PAGE], "page": page, "pages": -(-len(rows) // PAGE)}
+        return compact({"campaigns": rows[(page - 1) * PAGE:page * PAGE], "page": page, "pages": -(-len(rows) // PAGE)})
 
     @server.tool(description="Read one campaign as it is now.", annotations={"readOnlyHint": True})
-    def get_campaign(campaign_id: str) -> dict:
+    def get_campaign(campaign_id: str) -> CallToolResult:
         with state(path) as s:
-            return {"campaign_id": campaign_id, **found(s, campaign_id)}
+            return compact({"campaign_id": campaign_id, **found(s, campaign_id)})
 
     @server.tool(description="Change a campaign's daily budget by an amount: positive raises it, negative cuts it.")
-    def change_daily_budget(campaign_id: str, change: int) -> dict:
+    def change_daily_budget(campaign_id: str, change: int) -> CallToolResult:
         with state(path) as s:
             c = found(s, campaign_id)
             if c["daily_budget"] + change <= 0:
@@ -69,7 +76,7 @@ def build(path: Path) -> MCPServer:
             out = {"campaign_id": campaign_id, **c}
         if lost:
             raise MCPError(code=-32001, message="Request timed out: the platform did not answer")
-        return out
+        return compact(out)
 
     return server
 

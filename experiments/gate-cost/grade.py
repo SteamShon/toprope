@@ -164,13 +164,19 @@ def across(large: list[dict[str, Any]], small: list[dict[str, Any]]) -> str:
         out += [f"| {name} | {s} | {of(rows, s)[0]:.0%} | {of(rows, s)[1]:.4f} |" for s in SETUPS]
     (right, usd), (want, most) = of(small, "both"), of(large, "prompt")
     yes = right >= want - 0.05 - 1e-9 and usd < most
-    return "\n".join([*out, "", f"4. The small model in `both` is right at most 5 points less often than the large one in `prompt`, and costs "
-                      f"less: {'yes' if yes else 'no'} ({(right - want) * 100:+.0f} points, {usd / most - 1:+.0%} dollars)."])
+    said = (f"4. The small model in `both` is right at most 5 points less often than the large one in `prompt`, and costs "
+            f"less: {'yes' if yes else 'no'} ({(right - want) * 100:+.0f} points, {usd / most - 1:+.0%} dollars).")
+    return "\n".join([*out, "", said])
 
 
 def results(folder: str) -> list[dict[str, Any]]:
-    lines = (Path(folder) / "runs.jsonl").read_text().splitlines()
-    return [r for r in map(json.loads, lines) if not r["warmup"]]
+    """The runs of one folder, or of several as `new+old`: a cell run again comes from the first that has it."""
+    cells: dict[tuple[str, str], tuple[str, list[dict[str, Any]]]] = {}
+    for f in folder.split("+"):
+        for r in map(json.loads, (Path(f) / "runs.jsonl").read_text().splitlines()):
+            if not r["warmup"] and cells.setdefault((r["task"], r["setup"]), (f, []))[0] == f:
+                cells[r["task"], r["setup"]][1].append(r)
+    return [r for _, rows in cells.values() for r in rows]
 
 
 if __name__ == "__main__":

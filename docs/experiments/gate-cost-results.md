@@ -22,8 +22,9 @@
 
 ## Two faults
 
-1. **The platform's answers were longer without the gate.** The MCP library writes them as indented JSON, and
-   the proxy passes the same data on without the spaces: 9,581 characters against 6,589 on the read-only task.
+1. **The platform's answers were longer without the gate.** The platform sent only text,
+   which the MCP library writes as indented JSON. The proxy also sends the data as structured content, which
+   the agent's program shows without the spaces: 9,581 characters against 6,589 on the read-only task.
    So `prompt` pays for more input tokens, for a reason that is not the gate. "`both` is 13% cheaper" is not a
    finding, and reading 1 is open.
 2. **A sentence of `rules.md` can be read two ways.** "Raising a campaign that was already raised today does not

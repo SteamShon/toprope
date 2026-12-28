@@ -157,6 +157,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--at-once", type=int, default=3)
     ap.add_argument("--model")
     ap.add_argument("--only", nargs="*", help="only these tasks")
+    ap.add_argument("--setups", nargs="*", choices=SETUPS, default=list(SETUPS), help="only these setups")
     ap.add_argument("--seed", type=int, default=1)
     a = ap.parse_args(argv)
     out = a.out.expanduser().resolve()
@@ -170,8 +171,8 @@ def main(argv: list[str] | None = None) -> int:
     have = {(r["task"], r["setup"], r["n"]) for r in old}
     all_, lost = tasks(), out / "invalid.jsonl"
     names = a.only or list(all_)
-    warm = [(names[0], s, -1) for s in SETUPS]
-    jobs = [(t, s, n) for t in names for s in SETUPS for n in range(a.repeats)]
+    warm = [(names[0], s, -1) for s in a.setups]
+    jobs = [(t, s, n) for t in names for s in a.setups for n in range(a.repeats)]
     random.Random(a.seed).shuffle(jobs)
     gone = [json.loads(x) for x in lost.read_text().splitlines()] if lost.exists() else []
     spent, running, stop, lock = sum(r["usd"] for r in old + gone), 0.0, [], threading.Lock()

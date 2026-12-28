@@ -69,6 +69,11 @@ so a bug there cannot hide itself. A test checks that the two decide alike on ra
 - With 10 repeats, no broken rule in 10 runs still allows a true rate of up to 26% (95%, one-sided). Over the
   hard group's 40 runs it allows up to 7%. The report gives these bounds.
 
+**Second round (2026-12-28, agreed before it ran).** The [first round](gate-cost-results.md) showed two faults:
+the platform's answers cost more tokens without the gate, and one rule could be read two ways. Both are fixed,
+and `prompt` and `both` run again on both models (320 runs), within the same $40. `gate` is not run again: it
+never shows the rules, and its answers are the same byte for byte. The first round stays in the record.
+
 ## How the result will be read, fixed before the runs
 
 1. `both` costs at most 10% more than `prompt` on ordinary tasks: the gate is close to free there.
