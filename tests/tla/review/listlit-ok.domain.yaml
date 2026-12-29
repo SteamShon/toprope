@@ -1,0 +1,32 @@
+domain: listlitok
+version: 1
+purpose: {problem: "list literal items: guard says items whose account cap is null may not"}
+roles: [buyer]
+objects:
+  Account: {description: a, properties: {cap: {type: integer}}}
+  Campaign: {description: c, properties: {budget: {type: integer}}}
+links:
+  account: {from: Campaign, to: Account, cardinality: many-to-one}
+  parent: {from: Campaign, to: Campaign, cardinality: many-to-one}
+actions:
+  set_budget:
+    description: s
+    actor: [buyer]
+    target: Campaign
+    params: {to: {type: integer}}
+    preconditions:
+      - id: p
+        check: "params.to <= 7 or any([target.parent], x, x.account.cap == 5)"
+        reason: r
+    effects: [{set: {target.budget: params.to}}]
+invariants:
+  - id: small
+    on: Campaign
+    scope: cross
+    check: "target.budget <= 7"
+    reason: small
+world:
+  fixtures:
+    - Account: {id: A-1, cap: 5}
+    - Campaign: {id: C-1, account: A-1, parent: C-2, budget: 0}
+    - Campaign: {id: C-2, account: A-1, budget: 0}

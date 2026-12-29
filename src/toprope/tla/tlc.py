@@ -17,32 +17,85 @@ PASSING = ("checked", "violation: known")   # a known break: the harness already
 
 def reads(d: Domain, obj: str, src: str) -> set[str]:
     """The object types an expression on `obj` reads: `obj`, the objects its links lead to
-    (through `target.<link>...`), and those that point at it (`referrers('<link>')`)."""
-    from ..expr import ParseError, parse, paths_read
+    (through `target.<link>...`, or from an item a quantifier binds), and those that point at one
+    (`referrers('<link>')`)."""
+    from ..decl.validate import _item_type
+    from ..expr import Call, ParseError, Path as Ref, parse
+    from ..expr.eval import bound_name
+    from ..expr.text import parts
     out = {obj}
     try:
         node = parse(src)
     except ParseError:
         return out
-    for path in paths_read(node):
-        if path.root != "target":
-            continue
-        here = obj
-        for attr in path.attrs:
-            link = d.links.get(attr)
-            if link is None or link.from_ != here:
-                break
-            here = link.to
-            out.add(here)
+
+    def walk(n: Any, scope: dict[str, str | None]) -> None:
+        if isinstance(n, Ref):
+            here = scope.get(n.root)                  # None: plain data, which leads to no object
+            for attr in n.attrs:
+                link = d.links.get(attr)
+                if here is None or link is None or link.from_ != here:
+                    break
+                here = link.to
+                out.add(here)
+            return
+        if isinstance(n, Call) and (b := bound_name(n)) is not None:
+            item = _item_type(d, n.args[0], obj, scope)
+            walk(n.args[0], scope)
+            for k in n.args[2:]:
+                walk(k, {**scope, b: item})
+            return
+        for k in parts(n):
+            walk(k, scope)
+    walk(node, {"target": obj})
     for name in re.findall(r"""referrers\(\s*['"]([A-Za-z_][A-Za-z0-9_]*)['"]""", src):
         if name in d.links:
             out.add(d.links[name].from_)
     return out
 
 
+def _param_type(op: Any, src: str | None) -> str | None:
+    """The object type of an operation's param, named as `params.p`."""
+    m = re.fullmatch(r"\s*params\.([A-Za-z_][A-Za-z0-9_]*)\s*", src or "")
+    return op.params[m.group(1)].ref if m and m.group(1) in op.params else None
+
+
+def _drives(d: Domain, left_out: Any) -> dict[str, set[str]]:
+    """For each object type, the types whose state decides whether, and how, a modeled move writes it: what its
+    actions' guards and effects read, the reservations they meet, and what sets a reaction, timer or operation off."""
+    from ..decl.models import ActorRule, RuleCheck
+    out: dict[str, set[str]] = {}
+    for name, a in d.actions.items():
+        if a.object_type is None or name in left_out:
+            continue
+        obj = a.object_type
+        srcs = [p.check for p in a.preconditions] + [r.where for r in a.actor if isinstance(r, ActorRule) and r.where]
+        srcs += [v for e in a.effects for v in (e.set or {}).values() if isinstance(v, str)]
+        srcs += [r.requires.check for r in d.rules.values() if isinstance(r.requires, RuleCheck)]
+        got = set().union(*(reads(d, obj, s) for s in srcs)) if srcs else set()
+        for r in d.reservations.values():
+            if name in r.blocks:
+                got.add(r.on)
+            if r.on == obj:
+                got |= reads(d, obj, r.key)
+        for x in d.reactions.values():
+            if x.do == name:
+                got |= {x.on} | reads(d, x.on, x.when) | reads(d, x.on, x.to)
+        for op in d.operations.values():
+            if any(s.do == name for s in op.steps):
+                got |= {p.ref for p in op.params.values() if p.ref is not None}
+                got |= {d.actions[s.do].object_type for s in op.steps if s.do in d.actions}
+                for s in op.steps:                  # a fan-out's list, along each link of its path
+                    of = _param_type(op, s.from_)
+                    if s.for_each is not None:
+                        got |= reads(d, of, s.for_each) if of is not None else set(d.objects)
+        out.setdefault(obj, set()).update(got)
+    return out
+
+
 def partial(d: Domain, e: Any) -> dict[str, list[str]]:
     """The invariants the model checks only in part: each, with the elements the export left out
-    that write an object it reads (an action, or an operation, reaction or timer through its
+    that write an object it reads, or one that decides a modeled move on such an object (an action, or an operation, reaction or timer through its
     actions), or the invariant itself when the export left it out. TLC's "checked" says nothing
     about the flows those elements take, so it is not a pass (ADR-0043)."""
     writes: dict[str, set[str]] = {}
@@ -56,12 +109,18 @@ def partial(d: Domain, e: Any) -> dict[str, list[str]]:
             writes[el] = {d.actions[d.reactions[name].do].object_type}
         elif kind == "timer" and name in d.timers and d.timers[name].do in d.actions:
             writes[el] = {d.actions[d.timers[name].do].object_type}
+    drives = _drives(d, e.left_out)
     out: dict[str, list[str]] = {}
     for inv in d.invariants:
         if f"invariant {inv.id}" in e.left_out:
             out[inv.id] = [f"invariant {inv.id}"]
             continue
-        hit = sorted(el for el, objs in writes.items() if objs & reads(d, inv.on, inv.check))
+        seen: set[str] = set()
+        todo = reads(d, inv.on, inv.check)
+        while todo:
+            seen |= todo
+            todo = set().union(*(drives.get(t, set()) for t in todo)) - seen
+        hit = sorted(el for el, objs in writes.items() if objs & seen)
         if hit:
             out[inv.id] = hit
     return out
@@ -95,7 +154,8 @@ def model_check(d: Domain, jar: Path, out: Path, stem: str) -> dict[str, Any]:
             from ..gaps import record as gap_signal
             gap_signal("gap-error", f"tla:{x.gap}", str(x))
         verdict = fixed(f"not checked: the model cannot hold {x}",
-                        "give the world's objects values TLC can hold (whole numbers for numbers), "
+                        "give the world's objects values TLC can hold (whole numbers for numbers), and a "
+                        "reservation a key that nothing but its own object can change, "
                         "or run the harness without --tlc")
         return {"module": None, "dir": stem, "replay": None, "verdict": verdict, "judged": verdict,
                 "distinct_states": None, "broken": [], "steps": 0, "left_out": {}, "partial": {},

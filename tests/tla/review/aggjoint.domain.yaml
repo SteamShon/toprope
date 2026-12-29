@@ -1,0 +1,17 @@
+domain: aggjoint
+version: 1
+purpose: {problem: x}
+roles: [buyer]
+objects:
+  Account: {description: a, properties: {cap: {type: integer}}}
+  Campaign: {description: c, properties: {budget: {type: integer}}}
+links:
+  account: {from: Campaign, to: Account, cardinality: many-to-one}
+actions:
+  make: {description: s, actor: [buyer], creates: Campaign, params: {account: {ref: Account}, budget: {type: integer}}, effects: [{set: {new.budget: "params.budget * 2"}}]}
+invariants:
+  - {id: small, on: Campaign, check: "target.budget <= 100", reason: r}
+  - {id: tot, on: Account, scope: cross, check: "count(referrers('account')) <= 5", reason: r2}
+world:
+  fixtures:
+    - Account: {id: A-1, cap: 7}

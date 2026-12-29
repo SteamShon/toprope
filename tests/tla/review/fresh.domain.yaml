@@ -1,0 +1,27 @@
+domain: fresh
+version: 1
+purpose: {problem: x}
+roles: [buyer]
+objects:
+  Account: {description: a, properties: {cap: {type: integer}}}
+  Campaign: {description: c, properties: {budget: {type: integer}}}
+links:
+  account: {from: Campaign, to: Account, cardinality: many-to-one}
+actions:
+  make_account:
+    description: s
+    actor: [buyer]
+    creates: Account
+    effects: [{set: {new.cap: 0}}]
+  move:
+    description: s
+    actor: [buyer]
+    target: Campaign
+    params: {to: {ref: Account}}
+    effects: [{set: {target.account: params.to}}]
+invariants:
+  - {id: cap, on: Campaign, scope: cross, check: "target.budget <= target.account.cap", reason: r}
+world:
+  fixtures:
+    - Account: {id: A-1, cap: 7}
+    - Campaign: {id: C-1, account: A-1, budget: 5}

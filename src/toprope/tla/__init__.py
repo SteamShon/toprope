@@ -30,7 +30,8 @@ effect stores it as its ISO string, and every ISO time the model can hold has it
 whole number of days from the clock gives `days_since` an error value, failing closed.
 
 Left out of the model, and named in `Export.left_out`: actions whose object has no matrix, a
-link path to a field some action changes or through a second link, `new.` on a non-creating action, an unknown function, a non-integer number, or a param of a type the model
+link path to a field some action changes (unless the model is joint) or to a field of many,
+`new.` on a non-creating action, an unknown function, a non-integer number, or a param of a type the model
 cannot enumerate, an action no actor of the model may take, and an action with approvals
 (ADR-0066 §2), and an operation with a step that fans out (ADR-0066 §3).
 """
@@ -105,7 +106,7 @@ Kept(x) == Tag(x) # "n"
 LinkOne(F, v) == IF Tag(v) = "e" THEN E ELSE LinkTo(F, v)
 LinkMany(F, v) == IF Tag(v) = "l" THEN L(SelectSeq([k \in 1..Len(v[2]) |-> LinkTo(F, v[2][k])], Kept))
                   ELSE IF Tag(v) = "n" THEN N ELSE E
-LinkWhole(F, v, ids) == IF Tag(v) = "l" /\ \E k \in 1..Len(v[2]) : v[2][k][2] \notin ids THEN E ELSE LinkMany(F, v)
+LinkWhole(F, v, ids) == IF Tag(v) = "l" /\ \E k \in 1..Len(v[2]) : v[2][k][2] \notin (ids \cap DOMAIN F) THEN E ELSE LinkMany(F, v)
 OpCount(a) == IF Tag(a) = "n" THEN I(0) ELSE IF Tag(a) \in {"l", "s"} THEN I(Len(a[2]))
               ELSE IF Tag(a) = "r" THEN I(Cardinality(DOMAIN a[2])) ELSE E
 Pass(v) == v = B(TRUE)
@@ -123,13 +124,17 @@ OpCountP(l, P(_)) == IF Tag(l) # "l" THEN E ELSE LET s == Preds(l, P) IN
 RECURSIVE SumFrom(_, _)
 SumFrom(s, k) == IF k > Len(s) THEN I(0) ELSE IF IsInt(s[k]) THEN OpAdd(s[k], SumFrom(s, k + 1)) ELSE E
 Again(l, k) == Tag(l[2][k]) = "r" /\ \E j \in 1..(k - 1) : Tag(l[2][j]) = "r" /\ Get(l[2][j][2], "id") = Get(l[2][k][2], "id")
-OpSum(l, Val(_), P(_)) == IF Tag(l) # "l" THEN E ELSE LET s == Preds(l, P) IN
-                          SumFrom([k \in 1..Len(l[2]) |-> IF NotBool(s[k]) THEN E
-                                   ELSE IF s[k] = B(FALSE) \/ Again(l, k) THEN I(0) ELSE Val(l[2][k])], 1)
+SumOf(l, Val(_), P(_), once) == IF Tag(l) # "l" THEN E ELSE LET s == Preds(l, P) IN
+                          SumFrom([k \in 1..Len(l[2]) |-> IF once /\ Again(l, k) THEN I(0) ELSE IF NotBool(s[k]) THEN E
+                                   ELSE IF s[k] = B(FALSE) THEN I(0) ELSE Val(l[2][k])], 1)
+OpSum(l, Val(_), P(_)) == SumOf(l, Val, P, TRUE)
+OpSumEach(l, Val(_), P(_)) == SumOf(l, Val, P, FALSE)
 Names(r, l, sid) == LET v == Get(r, l) IN v = sid \/ (Tag(v) = "l" /\ \E k \in 1..Len(v[2]) : v[2][k] = sid)
 Ids(v) == [k \in 1..Len(v[2]) |-> IF Tag(v[2][k]) = "r" THEN Get(v[2][k][2], "id")[2] ELSE v[2][k][2]]
-Refs(F, ids, l, sid) == LET sel == SelectSeq(ids, LAMBDA x : x \in DOMAIN F /\ Names(F[x], l, sid))
-                        IN L([k \in 1..Len(sel) |-> R(F[sel[k]])])
+Refs(F, ids, l, sid) == IF Tag(sid) # "s" THEN L(<<>>)
+                        ELSE LET sel == SelectSeq(ids, LAMBDA x : x \in DOMAIN F /\ Names(F[x], l, sid))
+                             IN L([k \in 1..Len(sel) |-> R(F[sel[k]])])
+RefsOf(F, ids, l, v) == IF Tag(v) = "r" /\ Tag(Get(v[2], "id")) = "s" THEN Refs(F, ids, l, Get(v[2], "id")) ELSE E
 """
 
 
@@ -218,13 +223,15 @@ class Expr:
     """Translate a check expression for one action (or invariant) on one object type."""
 
     def __init__(self, d: Domain, obj: str, actor: str, params: dict[str, str], joint: bool = False,
-                 bound: dict[str, str] | None = None, objvar: str = "obj", old: str | None = None):
+                 bound: dict[str, str] | None = None, objvar: str = "obj", old: str | None = None,
+                 kinds: dict[str, str | None] | None = None):
         self.d, self.obj, self.actor, self.params = d, obj, actor, params
         self.links = {n for n, l in d.links.items() if l.from_ == obj}
         # The joint model (ADR-0060 §3) holds every object in `obj`: a link reads the live object,
         # and referrers() and the quantifiers can be modeled.
         self.joint = joint
         self.bound = dict(bound or {})
+        self.kinds = dict(kinds or {})          # the object type of each bound item, or None for plain data
         # The function of objects a link or referrers() reads (`obj`, or an operator's argument),
         # and, in a reaction's `when`, the record `old` names (ADR-0061 §2).
         self.objvar, self.old = objvar, old
@@ -259,32 +266,35 @@ class Expr:
             case Call("days_since", [x]):
                 return f"DaysSince({self.node(x)})"
             case Call(name, args) if self.joint and (name in ("all", "any", "sum") or (name == "count" and len(args) == 3)):
+                from ..decl.validate import _item_type
                 from ..expr.eval import bound_name
                 b = bound_name(n)
                 if b is None:
                     raise Unsupported(f"the quantifier {name}() without a bare name", gap="quantifier-not-bare")
-                var = f"q_{ident(b)}_{len(self.bound)}"
+                var, kind = f"q_{ident(b)}_{len(self.bound)}", _item_type(self.d, args[0], self.obj, self.kinds)
                 sub = Expr(self.d, self.obj, self.actor, self.params, self.joint, {**self.bound, b: var},
-                           self.objvar, self.old)
+                           self.objvar, self.old, {**self.kinds, b: kind})
                 op = {"all": "OpAll", "any": "OpAny", "count": "OpCountP", "sum": "OpSum"}[name]
                 xs = self.node(args[0])                    # over a many-link: an error when an object is not there
-                src = args[0]
-                if isinstance(src, Path) and xs.startswith("LinkMany("):
-                    xs = f"LinkWhole({xs[len('LinkMany('):-1]}, Ids_{ident(self.d.links[src.attrs[0]].to)})"
-                elif isinstance(src, Path) and src.root in self.bound and src.attrs and src.attrs[-1] in self.d.links:
-                    raise Unsupported(f"the path {src.dotted()} (a link of a bound item)", gap="bound-item-link-path")
+                if kind is not None and xs.startswith("LinkMany("):
+                    xs = f"LinkWhole({xs[len('LinkMany('):-1]}, Ids_{ident(kind)})"
                 if name == "sum":
                     p = sub.node(args[3]) if len(args) == 4 else "B(TRUE)"
-                    return f"OpSum({xs}, LAMBDA {var} : {sub.node(args[2])}, LAMBDA {var} : {p})"
+                    each = "Each" if isinstance(args[0], ListLit) else ""        # of a list written out, each item is added (`_sum`)
+                    return f"OpSum{each}({xs}, LAMBDA {var} : {sub.node(args[2])}, LAMBDA {var} : {p})"
                 return f"{op}({xs}, LAMBDA {var} : {sub.node(args[2])})"
-            case Call("referrers", [Literal(link)]) if self.joint and isinstance(link, str) and link in self.d.links:
+            case Call("referrers", [Literal(link), *of]) if self.joint and isinstance(link, str) and link in self.d.links and len(of) < 2:
                 src = self.d.links[link].from_
                 if not any(src in fx for fx in self.d.world.fixtures) and \
                         not any(a.creates == src for a in self.d.actions.values()):
                     raise Unsupported(f"referrers('{link}'), with no {src} in the model")
-                return f"Refs({self.objvar}, Seq_{ident(self.d.links[link].from_)}, {tla_str(link)}, Get(o, \"id\"))"
-            case Call("referrers", [_, _]):
-                raise Unsupported("referrers() of another object", gap="referrers-of-another")
+                refs = f"({self.objvar}, Seq_{ident(src)}, {tla_str(link)}, "
+                if not of:
+                    return f"Refs{refs}Get(o, \"id\"))"
+                from ..decl.validate import _object_type
+                if _object_type(self.d, of[0], self.obj, self.kinds) != self.d.links[link].to:
+                    raise Unsupported(f"referrers('{link}', …) of what is not one {self.d.links[link].to}", gap="referrers-of-another")
+                return f"RefsOf{refs}{'R(o)' if of[0] == Path('target', ()) else self.node(of[0])})"
             case Call(name, _):
                 raise Unsupported(f"the function {name}()", gap=f"function:{name}")
         raise Unsupported(f"the expression {n!r}", gap=f"expression:{type(n).__name__}")
@@ -295,56 +305,45 @@ class Expr:
         if root == "old" and self.old is not None:
             if attrs and attrs[0] in self.links:
                 raise Unsupported(f"the path old.{'.'.join(attrs)} (a link of the state before)", gap="old-link-path")
-            out = f"R({self.old})"
-            for a in attrs:
-                out = f"Attr({out}, {tla_str(a)})"
-            return out
-        if root in self.bound:                          # an item a quantifier binds: a linked object
-            if len(attrs) > 1 and any(a in self.d.links for a in attrs[:-1]):
+            return self.walk(f"R({self.old})", None, attrs, root)
+        if root in self.bound:                          # an item a quantifier binds
+            if self.kinds.get(root) is None and any(a in self.d.links for a in attrs):    # an object, of a type not known here
                 raise Unsupported(f"the path {root}.{'.'.join(attrs)} (a link of a bound item)", gap="bound-item-link-path")
-            out = self.bound[root]
-            for a in attrs:
-                out = f"Attr({out}, {tla_str(a)})"
-            return out
+            return self.walk(self.bound[root], self.kinds.get(root), attrs, root)
         if root == "target":
             if not attrs:
                 raise Unsupported("the whole target", gap="whole-target")
-            if attrs[0] in self.links:
-                return self.link(attrs)
-            base = "R(o)"
-        elif root == "actor":
-            base = self.actor
-        elif root == "params":
+            return self.walk("R(o)", self.obj, attrs, root)
+        if root == "actor":
+            return self.walk(self.actor, None, attrs, root)
+        if root == "params":
             if not attrs:
                 raise Unsupported("the whole params", gap="whole-params")
             if attrs[0] not in self.params:
-                base, attrs = "N", ()                     # an undeclared or optional param is null
-            else:
-                base, attrs = self.params[attrs[0]], attrs[1:]
-        else:
-            raise Unsupported(f"the root {root}")
-        out = base
-        for a in attrs:
-            out = f"Attr({out}, {tla_str(a)})"
-        return out
+                return "N"                                # an undeclared or optional param is null
+            return self.walk(self.params[attrs[0]], None, attrs[1:], root)
+        raise Unsupported(f"the root {root}")
 
-
-    def link(self, attrs: tuple[str, ...]) -> str:
-        """`target.<link>[.<field>]`: the linked objects are fixtures, read from the constant
-        `Fix_<type>`. Sound only for what no modeled action changes, so a field read through the
-        link must be one no action sets (the instances stay independent, ADR-0043)."""
-        lk = self.d.links[attrs[0]]
-        many = lk.cardinality in ("one-to-many", "many-to-many")
-        src = self.objvar if self.joint else f"Fix_{ident(lk.to)}"
-        out = f"Link{'Many' if many else 'One'}({src}, Get(o, {tla_str(attrs[0])}))"
-        if len(attrs) > 1:
-            if many:
-                raise Unsupported(f"the link path target.{'.'.join(attrs)} (a field of many)", gap="link-path-many")
-            if (not self.joint and attrs[1] in changed_fields(self.d).get(lk.to, set())) or \
-                    any(l.from_ == lk.to and n == attrs[1] for n, l in self.d.links.items()):
-                raise Unsupported(f"the link path target.{'.'.join(attrs)} (a field that changes, or a link)", gap="link-path-changing")
-            for a in attrs[1:]:
-                out = f"Attr({out}, {tla_str(a)})"
+    def walk(self, out: str, kind: str | None, attrs: tuple[str, ...], root: str) -> str:
+        """The value at `attrs`, from a value `out` that is an object of the type `kind` (None: plain
+        data). A link leads to the object it names, as in `ObjectView`. In the joint model that is the
+        live object. Otherwise it is the fixture, a constant (`Fix_<type>`), which is sound only for what
+        no modeled action changes: a field or a link read through a link must be one no action sets, so
+        that the instances stay independent (ADR-0043)."""
+        for k, a in enumerate(attrs):
+            if k and kind is not None and not self.joint and a in changed_fields(self.d).get(kind, set()):
+                raise Unsupported(f"the link path {root}.{'.'.join(attrs)} (a field that changes)", gap="link-path-changing")
+            lk = self.d.links.get(a)
+            if kind is None or lk is None or lk.from_ != kind:
+                out, kind = f"Attr({out}, {tla_str(a)})", None
+                continue
+            got = f"Get(o, {tla_str(a)})" if out == "R(o)" else f"Attr({out}, {tla_str(a)})"
+            src = self.objvar if self.joint else f"Fix_{ident(lk.to)}"
+            if lk.cardinality.endswith("-to-many"):
+                if k + 1 < len(attrs):
+                    raise Unsupported(f"the link path {root}.{'.'.join(attrs)} (a field of many)", gap="link-path-many")
+                return f"LinkMany({src}, {got})"
+            out, kind = f"LinkOne({src}, {got})", lk.to
         return out
 
 
@@ -366,15 +365,56 @@ def changed_fields(d: Domain) -> dict[str, set[str]]:
 
 
 # -- the module --------------------------------------------------------------------------------
-def _candidates(d: Domain, spec: Any, actor_ids: list[str]) -> list[Any]:
-    if spec.ref is not None:
-        return [data["id"] for fx in d.world.fixtures for obj, data in fx.items() if obj == spec.ref]
+def _candidates(d: Domain, spec: Any, actor_ids: list[str], joint: bool = False) -> list[Any]:
+    if spec.ref is not None:         # in the joint model, also the object of that type the model can make
+        return [data["id"] for fx in d.world.fixtures for obj, data in fx.items() if obj == spec.ref] + \
+            ([f"new-{spec.ref}"] if joint and any(a.creates == spec.ref for a in d.actions.values()) else [])
     if spec.enum:
         return list(spec.enum)
     t = spec.type or "string"
     if t in ("integer", "number"):
         return list(INTS)
     return {"boolean": [True, False], "datetime": list(DATES), "string": list(STRS) + actor_ids}[t]
+
+
+def _made_first(d: Domain, required: dict[str, Any], pvars: dict[str, str], cands: dict[str, list[Any]]) -> list[str]:
+    """The guards that keep a `ref` param from naming an object the model has not made yet."""
+    out = []
+    for p, s in required.items():
+        new = [f"new-{s.ref}"] if s.many else f"new-{s.ref}"
+        if s.ref is not None and new in cands[p]:
+            out.append(f"({pvars[p]} # {value(new)} \\/ {tla_str(f'new-{s.ref}')} \\in DOMAIN obj)")
+    return out
+
+
+def _ids(d: Domain, obj: str) -> list[str]:
+    """The ids of a type's objects in the model: its fixtures, and the one a creating action makes."""
+    return [data["id"] for fx in d.world.fixtures for o, data in fx.items() if o == obj] + \
+        ([f"new-{obj}"] if any(a.creates == obj for a in d.actions.values()) else [])
+
+
+def _key(d: Domain, rid: str, r: Any) -> str:
+    """A reservation's key, of an object `o`. A key that ends on an object is its id (ADR-0062 §2). A claim
+    stays on the key it was made with, and the model works the key out again in each state, so a key read
+    through a link must not be able to change there."""
+    from ..expr import paths_read
+    n = parse(r.key)
+    for path in paths_read(n):
+        kind: str | None = r.on if path.root == "target" else None
+        for k, a in enumerate(path.attrs):
+            lk = d.links.get(a)
+            link = kind is not None and lk is not None and lk.from_ == kind
+            if k and kind is not None and (link or a in changed_fields(d).get(kind, set())):
+                raise Unsupported(f"the key of the reservation {rid} (a link of a linked object, or a field of it "
+                                  "that changes)", gap="reservation-key-path")
+            kind = lk.to if link else None
+    if isinstance(n, Path) and n.root == "target" and len(n.attrs) == 1:
+        own = f"Get(o, {tla_str(n.attrs[0])})"
+        if kind is None:
+            return own
+        there = " \\cup ".join(f"{{{tla_str(i)}}}" for i in _ids(d, kind)) or "{}"     # an object not there is no key
+        return f"(IF Tag({own}) = \"s\" /\\ {own}[2] \\in ({there}) \\cap DOMAIN obj THEN {own} ELSE N)"
+    return Expr(d, r.on, "N", {}, True)(r.key)
 
 
 def model_actors(d: Domain) -> dict[str, Any]:
@@ -482,13 +522,12 @@ def export(d: Domain, name: str | None = None, bound: int = BOUND) -> Export:
         tr_on = d.transitions.get(r.on)
         if r.on not in modeled or tr_on is None:
             continue
-        m_ = re.fullmatch(r"\s*target\.([A-Za-z_][A-Za-z0-9_]*)\s*", r.key)
-        key_expr = f"Get(o, {tla_str(m_.group(1))})" if m_ else Expr(d, r.on, "N", {}, True)(r.key)
+        key_expr = _key(d, rid, r)
         q = ident(rid)
         lines.append(f"Key_{q}(o) == {key_expr}")
         lines.append(f"Holders_{q}(k) == {{x \\in Ids_{ident(r.on)} \\cap DOMAIN obj : "
                      f"Get(obj[x], {tla_str(tr_on.field)}) \\in {{{', '.join(f'S({tla_str(w)})' for w in r.while_in)}}} "
-                     f"/\\ Key_{q}(obj[x]) = k}}")
+                     f"/\\ Tag(k) = \"s\" /\\ k # {value('')} /\\ Key_{q}(obj[x]) = k}}")      # a null key holds nothing
         if r.blocks:
             out.left_out[f"reservation {rid}"] = "its claims and blocks are modeled; a key closed by a blocks action is not"
             from ..gaps import record as gap_signal
@@ -609,7 +648,7 @@ def _action(d: Domain, name: str, a: Any, tr: Any, actors: dict[str, Any], ids: 
     cands = {}
     unread = _unread_params(d, a)
     for p, s in required.items():
-        vals = _candidates(d, s, ids)
+        vals = _candidates(d, s, ids, joint)
         if not vals:
             raise Unsupported(f"the param {p} with no candidate value")
         if p in unread:            # only copied into fields nothing reads: one value stands for all
@@ -646,13 +685,12 @@ def _action(d: Domain, name: str, a: Any, tr: Any, actors: dict[str, Any], ids: 
                 if held:
                     pre.append(f"(mv[1] \\notin {{{', '.join(tla_str(st) for st in held)}}} \\/ "
                                f"Pass({ex(rule.requires.check)}))")
+        claims = []
         if joint:                                       # reservations guard the move (ADR-0062 §2)
             for rid, r in sorted(d.reservations.items()):
                 q = ident(rid)
-                w = "{" + ", ".join(tla_str(x) for x in r.while_in) + "}"
                 if r.on == obj and r.capacity is not None and tr is not None:
-                    pre.append(f"(mv[2] \\notin {w} \\/ mv[1] \\in {w} \\/ "
-                               f"Cardinality(Holders_{q}(Key_{q}(o)) \\ {{i}}) < {r.capacity})")
+                    claims.append((q, r.while_in, r.capacity))
                 if name in r.blocks:
                     pre.append(f"Holders_{q}(Get(o, \"id\")) = {{}}")
         sets = {}
@@ -664,8 +702,14 @@ def _action(d: Domain, name: str, a: Any, tr: Any, actors: dict[str, Any], ids: 
                 sets[attr] = f"Store({ex(v)})" if isinstance(v, str) else value(v)
         op = ident("Step", name, role)
         args = ", ".join(f"{pvars[p]} \\in {{{', '.join(value(v) for v in cands[p])}}}" for p in required)
+        pre += _made_first(d, required, pvars, cands)
         params_rec = "<<" + ", ".join(f"<<{tla_str(p)}, {pvars[p]}>>" for p in required) + ">>"
         sf = tla_str(tr.field) if tr is not None else None
+        for q, while_in, cap in claims:            # a new claim, or one on another key: read off the object as the step leaves it
+            after = f"[obj EXCEPT ![i] = {_set_fields(sf, sets)}][i]"
+            held = f"{{{', '.join(f'S({tla_str(x)})' for x in while_in)}}}"
+            pre.append(f"(LET n == {after} IN Get(n, {sf}) \\notin {held} \\/ (Get(o, {sf}) \\in {held} /\\ Key_{q}(o) = Key_{q}(n))"
+                       f" \\/ Cardinality(Holders_{q}(Key_{q}(n)) \\ {{i}}) < {cap})")
         guard = ([f"Get(o, {sf}) = S(mv[1])"] if sf else []) + [who, *pre, *[f"Tag({v}) # \"e\"" for v in sets.values()]]
         sig = "(" + ", ".join(["i", *(pvars[p] for p in required)]) + ")"
         gate = (f"i \\in DOMAIN obj /\\ \\E mv \\in {{{', '.join(moves)}}} :\n    LET o == obj[i] IN\n    /\\ " +
@@ -696,10 +740,10 @@ def _create(d: Domain, name: str, a: Any, actors: dict[str, Any], ids: list[str]
         names.add(tr.field)
     required = {p: s for p, s in a.params.items() if not s.optional}
     pvars = {p: f"p_{ident(p)}" for p in required}
-    read = _reads(d, obj, a)
+    read = _reads(d, obj, a, joint)
     cands = {}
     for p, s in required.items():
-        vals = _candidates(d, s, ids)
+        vals = _candidates(d, s, ids, joint)
         if not vals:
             raise Unsupported(f"the param {p} with no candidate value")
         if p not in read:          # nothing reads it: one value stands for all (a smaller model)
@@ -736,11 +780,15 @@ def _create(d: Domain, name: str, a: Any, actors: dict[str, Any], ids: list[str]
                 sets[attr] = f"Store({ex(v)})" if isinstance(v, str) else value(v)
         new = record(base)
         for attr, v in sorted(sets.items()):
-            new = f"({tla_str(attr)} :> {v}) @@ ({new})"
+            new = f"(({tla_str(attr)} :> {v}) @@ {new})"         # in brackets: `:>` binds tighter than `@@`
         op = ident("Create", name, role)
         args = ", ".join(f"{pvars[p]} \\in {{{', '.join(value(v) for v in cands[p])}}}" for p in required)
         params_rec = "<<" + ", ".join(f"<<{tla_str(p)}, {pvars[p]}>>" for p in required) + ">>"
         empty = f"{tla_str(new_id)} \\notin DOMAIN obj" if joint else "DOMAIN obj = {}"
+        for rid, r in sorted(d.reservations.items()) if joint else ():       # the new object's claim (ADR-0062 §2)
+            if r.on == obj and r.capacity is not None and tr is not None and tr.initial in r.while_in:
+                pre.append(f"Cardinality(Holders_{ident(rid)}(Key_{ident(rid)}({new}))) < {r.capacity}")
+        pre += _made_first(d, required, pvars, cands)
         guard = [empty, who, *pre, *[f"Tag({v}) # \"e\"" for v in sets.values()]]
         body = (f"{op} ==" + (f" \\E {args} :" if args else "") +
                 "\n    LET o == [x \\in {} |-> N] IN\n    /\\ " + "\n    /\\ ".join(guard) +
@@ -770,7 +818,7 @@ def _operation(d: Domain, name: str, op: Any, actors: dict[str, Any], ids: list[
     pvars = {p: f"p_{ident(p)}" for p in required}
     cands = {}
     for p, spec in required.items():
-        vals = _candidates(d, spec, ids)
+        vals = _candidates(d, spec, ids, True)
         if not vals:
             raise Unsupported(f"the param {p} with no candidate value")
         cands[p] = [[v] if spec.many else v for v in vals]
@@ -781,6 +829,7 @@ def _operation(d: Domain, name: str, op: Any, actors: dict[str, Any], ids: list[
     start = ident("Start", name)
     out.append((start, f"{start} ==" + (f" \\E {args} :" if args else "") +
                 f"\n    /\\ runs[{q}].status = \"idle\"" +
+                "".join(f"\n    /\\ {g}" for g in _made_first(d, required, pvars, cands)) +
                 f"\n    /\\ runs' = [runs EXCEPT ![{q}] = [status |-> \"running\", step |-> 0, tries |-> 0, items |-> {{}}, "
                 f"params |-> {params_fn}]]" +
                 f"\n    /\\ UNCHANGED obj\n    /\\ last' = <<\"op\", {q}, \"start\", {tla_str(role)}, {params_rec}>>" +
@@ -1005,9 +1054,18 @@ def _unread_params(d: Domain, action: Any) -> set[str]:
                 own.append(v)
     if not copies:
         return set()
-    texts = list(own)
+    texts = own + _texts(d, but=action)
+    blob = " ".join(texts)
+    return {p for p, fields in copies.items()
+            if not re.search(rf"\bparams\.{p}\b", " ".join(own))
+            and not any(re.search(rf"\b{f}\b", blob) for f in fields)}      # by a path, or by `referrers('f')`
+
+
+def _texts(d: Domain, but: Any = None) -> list[str]:
+    """Every expression of the domain, but those of the action `but`."""
+    texts: list[str] = []
     for a in d.actions.values():
-        if a is action:
+        if a is but:
             continue
         texts += [p.check for p in a.preconditions]
         texts += [r.where for r in a.actor if isinstance(r, ActorRule) and r.where]
@@ -1016,17 +1074,22 @@ def _unread_params(d: Domain, action: Any) -> set[str]:
             texts += [v for v in (e.with_ or {}).values() if isinstance(v, str)]
     texts += [i.check for i in d.invariants]
     texts += [r.requires.check for r in d.rules.values() if isinstance(r.requires, RuleCheck)]
+    texts += [r.key for r in d.reservations.values()]
+    texts += [tr.field for tr in d.transitions.values()]         # the matrix, timers and reservations read the stage
+    for x in d.reactions.values():
+        texts += [x.when, x.to]
     for h in d.handoffs.values():
         texts += [h.target, *h.params.values()]
-    blob = " ".join(texts)
-    return {p for p, fields in copies.items()
-            if not re.search(rf"\bparams\.{p}\b", " ".join(own))
-            and not any(re.search(rf"\.{f}\b", blob) for f in fields)}
+    for op in d.operations.values():
+        for st in op.steps:
+            texts += [st.target, *st.params.values(), st.for_each or "", st.from_ or ""]
+    return texts
 
 
-def _reads(d: Domain, obj: str, creating: Any) -> set[str]:
+def _reads(d: Domain, obj: str, creating: Any, joint: bool = False) -> set[str]:
     """Field and param names an expression may read on objects of `obj`: in the creating
-    action, in any action on `obj`, and in `obj`'s invariants. A param no expression reads
+    action, in any action on `obj`, in the rules, and in `obj`'s invariants; in the joint model anywhere, since
+    a rule on another object may read it too. A param no expression reads
     cannot change any step or check, so creation tries one value for it."""
     texts = [p.check for p in creating.preconditions]
     texts += [r.where for r in creating.actor if isinstance(r, ActorRule) and r.where]
@@ -1038,6 +1101,7 @@ def _reads(d: Domain, obj: str, creating: Any) -> set[str]:
         texts += [r.where for r in a.actor if isinstance(r, ActorRule) and r.where]
         texts += [v for e in a.effects for v in (e.set or {}).values() if isinstance(v, str)]
     texts += [i.check for i in d.invariants if i.on == obj]
+    texts += _texts(d) if joint else [r.requires.check for r in d.rules.values() if isinstance(r.requires, RuleCheck)]
     words = set(re.findall(r"[A-Za-z_][A-Za-z0-9_]*", " ".join(texts)))
     return {p for p in creating.params if p in words}
 

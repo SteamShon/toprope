@@ -26,6 +26,15 @@ Legend: ✅ done · 🟡 in part · ⬜ not started
 No link has a verdict yet: every row of the README
 [claim-status table](../README.md#claim-status) is `untested`.
 
+## Since `v0.6.0`
+
+- **TLC on limits over a total** (ADR-0077 §5): rules over two links and `referrers('LINK', OBJECT)` are modeled, and a test compares what
+  TLC and the interpreter compute on random expressions. Older faults where TLC said "checked" over a break are fixed: a value set on a
+  new object was ignored; a param that only another object's rule, a `check` rule or an operation reads was tried with one value; a `ref`
+  never named an object the model made; a left-out move that a modeled guard depends on did not make the check partial; null
+  reservation keys, and those of objects not recorded, counted as keys; a reservation was asked with the key from before the step; a param
+  that sets the stage was tried with one value.
+
 ## Shipped in `v0.6.0`
 
 - **A rule can limit a total** (ADR-0077, #404–#408): `sum()`, over a list or over `referrers('LINK', OBJECT)`. With `before_sums: true` the proxy
@@ -200,8 +209,8 @@ Not started. Plans: [`roadmap.md`](roadmap.md).
 9. ADR-0074, systems without an API: stages 1 and 2 are shipped, tried only against a simulated console.
    Stages 3 and 4 (an example executor, a person as the executor) wait for a domain that has such a
    system.
-10. TLC on limits over a total: a rule that goes over two links (`target.account.campaigns`) and `referrers('LINK', OBJECT)` are left out of
-    its model today, and the report says so (ADR-0077 §5). The harness and tests cover them.
+10. The harness does not see some breaks TLC finds (`tests/joint/budget-account.kept-list`, `.made` and `tests/tla/review/`, reported
+    as `harness gap`): its joint search takes no creating action, and tries fewer param values.
 
 ## Left from reviews
 
@@ -210,6 +219,13 @@ it; each release's cleanup PR handles items older than one release. At `v0.6.0` 
 is still true and kept: the proxy's changes since `v0.5.0` touched none of what the older items name, and each waits on M0b, an ADR
 or later work.
 
+- **Claims of a world whose reservation key goes over two links** (found 2026-12-29 by the review of TLC's limits over a total): the joint
+  search loads objects in the order of their ids, so a claim is lost when the object its key goes through comes later. TLC does not
+  model such keys (`not checked`).
+- **Replaying TLC's traces** (same review): an aggregate invariant broken by an operation's step, a reaction or a timer, and a fan-out over a
+  kept list that is not in the world's order, are reported as `model mismatch`, where TLC's break is real. It does not pass either way.
+- **TLC never gives an optional param a value** (same review, from the code), so a break that needs one is not found, and the report does not say so.
+- **TLC does not check that a link names an object of the right type** (same review, from the code): the interpreter does.
 - **The harness stops on a `check` rule over a param** (found 2026-12-29 by ADR-0077's review): with the default levels, `toprope-harness`
   raises "an agent caller needs a principal and a grant" for a declaration that has one. `model,execution` alone run. Older than `sum`.
 - **False harness findings, older than `sum`** (found by the same review): a policy `check` over a param gives `param:` findings on a correct

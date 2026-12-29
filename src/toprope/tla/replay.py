@@ -192,6 +192,9 @@ def replay_joint(d: Domain, inv: Any, steps: list[Step]) -> dict[str, Any]:
             row.update(status=o.get("status"), code=o.get("code"), reason=o.get("reason"))
             # Queue what the change triggers and re-arm timers, as the explorer's own move does.
             nxt = j._after_move(state, replace(state, objects=_freeze(after))) if o.get("status") == "ok" else None
+            if (k + 1 == len(steps) and inv.scope == "aggregate" and o.get("code") == "invariant-guard"
+                    and o.get("reason") == refusals.invariant(inv.reason, inv.check, d)):
+                return {"reproduced": True, "invariant": inv.id, "steps": [*out, row]}      # the gate's guard stops it
         else:
             nxt = next((n for mv, n in j.moves(state) if _same(mv, st)), None)
             row.update(status="ok" if nxt is not None else "not a move", code=None, reason=None)

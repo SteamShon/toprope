@@ -1,0 +1,36 @@
+domain: opdrive
+version: 1
+purpose: {problem: x}
+roles: [clerk]
+objects:
+  Team: {description: t, properties: {name: {type: string}}}
+  Account: {description: a, properties: {name: {type: string}}}
+  Campaign: {description: c, properties: {state: {enum: [live, paused]}, vip: {type: boolean}}}
+links:
+  lead: {from: Team, to: Account, cardinality: many-to-one}
+  campaigns: {from: Account, to: Campaign, cardinality: many-to-many}
+actions:
+  relink:
+    description: s
+    actor: [clerk]
+    target: Account
+    params: {list: {ref: Campaign, many: true}}
+    preconditions: [{id: h, check: "hours_since(now()) >= 0", reason: r}]
+    effects: [{set: {target.campaigns: params.list}}]
+  pause: {description: s, actor: [system], target: Campaign}
+transitions:
+  Campaign: {field: state, matrix: {live: {pause: paused}, paused: {pause: {deny: paused}}}}
+operations:
+  pause_team:
+    description: p
+    actor: [clerk]
+    params: {team: {ref: Team}}
+    steps: [{do: pause, for_each: "target.lead.campaigns", from: params.team, target: item}]
+invariants:
+  - {id: vip-live, on: Campaign, scope: cross, check: "target.vip != true or target.state == 'live'", reason: r}
+world:
+  fixtures:
+    - Team: {id: T-1, lead: A-1}
+    - Account: {id: A-1, campaigns: [C-1]}
+    - Campaign: {id: C-1, state: live, vip: false}
+    - Campaign: {id: C-2, state: live, vip: true}

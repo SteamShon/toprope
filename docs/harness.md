@@ -112,7 +112,7 @@ silent pass cannot mean that TLC checks nothing: one break in a step on an exist
 (paid-media without a precondition), one made by creation alone (Delivery creating a request
 already deployed), and one read through a link (Authoring creating an Element that cites no
 Source). Actions that read through a link a field some action changes are left out
-of the model and listed with every run. A fourth seeded break goes through time (an experiment
+of this model (not of the joint one, below) and listed with every run. A fourth seeded break goes through time (an experiment
 approved 60 days after its draft, against a 30-day rule).
 
 Time is the harness's clock, frozen, as in replay: `now()` is that instant, an effect stores it
@@ -120,8 +120,8 @@ as its ISO string, and every ISO time the model can hold (fixtures, the datetime
 clock) has its offset and its whole days in two tables, for comparisons and `days_since`.
 
 A link path reads the linked objects from their fixtures, a constant (`Fix_<Object>`). It is
-sound only for what no modeled action changes, so that is all a link may read: whether the
-linked object exists, and fields no action sets. Then the instances stay independent.
+sound only for what no modeled action changes, so that is all a path may read, over one link or
+several: whether the linked object exists, and fields and links no action sets. Then the instances stay independent.
 
 Creating actions are modeled: each created type gets one fresh id (`new-<Object>`), the empty
 world is one more start, and a creating step runs only from it, so a run follows one created
@@ -129,14 +129,17 @@ object as it follows one fixture. A creating param that no expression reads gets
 receiving domain's actions for `system` (what a handoff acts as) run as that actor.
 
 TLC's model starts from one fixture at a time, or from the empty world. No modeled step or invariant reads another instance
-(link paths are left out, and a `ref` param is only an id), so the instances are independent, and
-checking each alone reaches the same states in a sum instead of a product. Modeling links ends
-this.
+(a link reads a constant, and a `ref` param is only an id), so the instances are independent, and
+checking each alone reaches the same states in a sum instead of a product.
 
 ### The joint model (ADR-0060 §3)
 
 A declaration with operations or cross invariants is exported **jointly**:
-- One state holds every fixture, and a link reads the live object.
+- One state holds every fixture, and a link reads the live object, over several links too. `referrers()` of the target
+  or of another object is modeled.
+- A `ref` param also takes the object of its type the model can make, once it is made.
+- A reservation whose key goes over two links, or reads a linked object's field that changes, makes the declaration
+  `not checked`: a claim stays on the key it was made with, which this model does not hold.
 - `runs` holds each operation's run. `lag` is there when a cross invariant has `within`.
 - Each action's gate is `Can_<action>_<role>(i, params)`, and its effect is
   `Do_<action>_<role>`. A step takes `Do_`. An operation's step uses both, so the gate an

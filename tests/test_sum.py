@@ -284,7 +284,8 @@ def test_referrers_of_another_object():
     def cross(raw):
         raw["invariants"] = [{"id": "day", "on": "Campaign", "scope": "cross", "reason": DAY,
                               "check": "sum(referrers('account', target.account), c, c.budget - c.morning) <= 700"}]
-    assert "referrers() of another object" in str(export(domain(cross)).left_out["invariant day"])
+    e = export(domain(cross))
+    assert "invariant day" not in e.left_out and 'RefsOf(obj, Seq_Campaign, "account", LinkOne(' in e.module
 
 
 def test_the_harness_passes_and_kills_the_short_sum_on_referrers_of_another():

@@ -1,0 +1,17 @@
+domain: dupsum
+version: 1
+purpose: {problem: x}
+roles: [clerk]
+objects:
+  Campaign: {description: c, properties: {budget: {type: integer}}}
+links:
+  a: {from: Campaign, to: Campaign, cardinality: many-to-one}
+  b: {from: Campaign, to: Campaign, cardinality: many-to-one}
+actions:
+  put: {description: s, actor: [clerk], target: Campaign, params: {to: {type: integer}}, preconditions: [{id: p, check: "params.to <= 7", reason: r}], effects: [{set: {target.budget: params.to}}]}
+invariants:
+  - {id: tot, on: Campaign, scope: cross, check: "not exists(target.a) or sum([target.a, target.b], x, x.budget) <= 7", reason: r}
+world:
+  fixtures:
+    - Campaign: {id: C-1, a: C-2, b: C-2, budget: 0}
+    - Campaign: {id: C-2, budget: 0}
