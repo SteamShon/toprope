@@ -265,6 +265,12 @@ def test_referrers_of_another_object():
         of("target.account")(raw)
         raw["actions"]["raise_it"].update(creates=raw["actions"]["raise_it"].pop("target"), effects=[])
     assert "referrers-on-create" in {i.code for i in validate_domain(domain(made))}
+
+    def sent(raw):
+        raw["actions"]["raise_it"].update(
+            creates=raw["actions"]["raise_it"].pop("target"), preconditions=[],
+            effects=[{"call": "mcp:x", "with": {"n": "sum(referrers('account', target.account), c, c.budget)"}, "reply": "raise_it"}])
+    assert "referrers-on-create" not in {i.code for i in validate_domain(domain(sent))}
     ex = run(of("target.account"))
     ex.seed("Campaign", {"id": "C-3", "account": "A", "budget": 90, "morning": 0})        # in no list
     ex.seed("Campaign", {"id": "C-4", "account": "B", "budget": 9000, "morning": 0})

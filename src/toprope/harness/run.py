@@ -135,6 +135,7 @@ class Harness:
         self.interp = Interpreter(d, self.clock)
         self.world: SmallWorld = grow_world(d, self.clock)
         self.planner = Planner(self.world, self.clock)
+        self.planner.interp.own_first = _asks_of_another(d)
         self.findings: list[Finding] = []
         self.warnings: list[Finding] = []
         self._exercised: set[str] = set()

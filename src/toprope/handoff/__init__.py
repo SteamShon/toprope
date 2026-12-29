@@ -116,23 +116,25 @@ def unsettled_elsewhere(d: Any, store: EventStore, reads: set[tuple[str, str]], 
                         unsent: bool = True) -> list[tuple[str, str]]:
     """The upstream calls that may still change what a decision about `oid` reads of other objects:
     (effect id, object), for each that is not settled, one not marked as sent yet included (`unsent`;
-    not for a process that sends none). A call counts if the decision looked at its object, or lists a link's referrers and the call's reply may add or
-    move one."""
+    not for a process that sends none). A call counts if the decision looked at its object, or lists a link's referrers and the call or its
+    reply may add or move one: one that moved an object out of the list may not have happened."""
     unsettled = {WAITING, *OPEN, *([None] if unsent else [])}
     out = [(i, o) for kind, o in sorted(reads) if kind == "object" and o != oid
            for i, last in _upstream_calls(store, o) if last in unsettled]
     links = {name for kind, name in reads if kind == "link"}
 
-    def may_link(reply: Any) -> bool:
-        return reply is not None and any(
-            reply.object_type == d.links[n].from_
-            and (reply.creates is not None or any({n, f"target.{n}"} & set(e.set or {}) for e in reply.effects)) for n in links)
+    def may_link(a: Any, creates: bool = True) -> bool:
+        return any(a.object_type == d.links[n].from_
+                   and (creates and a.creates is not None or any({n, f"target.{n}"} & set(e.set or {}) for e in a.effects)) for n in links)
+    movers = {(e.call, e.reply) for a in d.actions.values() if links and may_link(a, creates=False)
+              for e in a.effects if (e.call or "").startswith(UPSTREAM)}
     # the objects that make calls, if any reply can link: most declarations have none, and nothing is listed then
     linking = {n for n, a in d.actions.items() if links and may_link(a) and KERNEL in {getattr(r, "role", r) for r in a.actor}}
     callers = {a.object_type for a in d.actions.values() if any((e.call or "").startswith(UPSTREAM) for e in a.effects)}
-    for o in [o for t in sorted(callers if linking else ()) for o in store.streams_of(t)]:
+    for o in [o for t in sorted(callers if linking or movers else ()) for o in store.streams_of(t)]:
         if o != oid:
-            calls = [e for e in store.read(o) if e.type == "EffectRequested" and e.payload["reply"] in linking]
+            calls = [e for e in store.read(o) if e.type == "EffectRequested" 
+                     and (e.payload["reply"] in linking or (e.payload["service"], e.payload["reply"]) in movers)]
             last = dict(_upstream_calls(store, o)) if calls else {}
             out += [(i, o) for e in calls if last.get(i := effect_id(e), "") in unsettled and (i, o) not in out]
     return out

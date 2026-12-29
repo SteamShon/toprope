@@ -637,6 +637,12 @@ def check(d: Any, binding: Binding, *, confirmation: bool = True) -> list[str]:
                                       else f"add `load: {rb}`, or leave settle_after out"))
     if binding.screen:
         problems += _screen_problems(d, binding)
+    for action in sorted(n for n, a in d.actions.items() if any((e.call or "").startswith(UPSTREAM) for e in a.effects)):
+        for s in sums_deciding(d, action):
+            if s.link and d.links[s.link].cardinality.endswith("-to-many") and binding.sync.get(s.item, {}).get("before_sums"):
+                problems.append(fixed(f"{s.where} adds up the {s.item} objects by their link {s.link}, which names many, and `before_sums` cannot "
+                                      "tell from a list whether it names them all",
+                                      f"add them up by a link to one, or leave `before_sums` out of the `sync` of {s.item}"))
     for obj, spec in binding.sync.items():
         if obj not in d.objects:
             problems.append(fixed(f"sync names {obj}, which the declaration does not have",
@@ -873,8 +879,9 @@ def _text_numbers(binding: Binding, name: str) -> bool:
 def sync(ex: Any, binding: Binding, upstream: Upstream) -> dict[str, Any]:
     """Read every object the binding's list tools name (ADR-0062 §1): new ones are recorded as the
     server's, changed facts as read from it, a different stage as drift, and objects the server no
-    longer lists as missing (recorded, not removed). `held` lists the objects with an open call,
-    whose stage was not compared (ADR-0074 §2). `unsteady`, when there, names the types whose list moved
+    longer lists as missing (recorded, not removed). `held` lists the objects with a call that is not
+    settled: their stage is not compared, and if the server did not answer, nothing the list says of them is recorded, since it may be
+    from before that call (ADR-0074 §2, ADR-0077 §3). `unsteady`, when there, names the types whose list moved
     during both readings: one may have been missed, so none is called missing (ADR-0076 §1)."""
     report: dict[str, Any] = {"loaded": [], "refreshed": [], "drift": [], "held": [], "missing": [], "unreadable": []}
     again = []                                       # rows with a link to an object that was not recorded yet
@@ -886,6 +893,9 @@ def sync(ex: Any, binding: Binding, upstream: Upstream) -> dict[str, Any]:
         text = _text_numbers(binding, spec["list"])
         report["unreadable"] += [{"type": obj_type, "item": item, "why": f"no `{spec['id']}`"} for item in listed.bare]
         for oid, item in listed.rows.items():
+            if oid in known and ex.unanswered(oid):         # the row may be from before that call
+                report["held"].append(oid)
+                continue
             try:
                 r = record_from_server(ex, obj_type, oid, item, spec["list"], text)
             except ValueError as e:
@@ -1079,7 +1089,9 @@ def guard(ex: Any, binding: Binding, upstream: Upstream, audit: str | Path | Non
                 audit_line(audit, {"tool": name, "caller": who, "for": action, "unreadable": detail})
         done = _READ_FOR_SUMS.get()
         sums = sums_deciding(ex.d, action)
-        for obj_type in sorted({t for s in sums for t in s.types if binding.sync.get(t, {}).get("before_sums")}):
+        owners = {ex.d.links[s.link].to for s in sums if s.link}          # first: a row may name one that is new
+        wanted = {t for s in sums for t in s.types} | owners
+        for obj_type in sorted((t for t in wanted if binding.sync.get(t, {}).get("before_sums")), key=lambda t: (t not in owners, t)):
             if done is not None and obj_type in done:
                 continue
             spec, links = binding.sync[obj_type], sorted({s.link for s in sums if s.item == obj_type and s.link})
@@ -1102,7 +1114,7 @@ def guard(ex: Any, binding: Binding, upstream: Upstream, audit: str | Path | Non
                 moved, open_, got = False, [], {"loaded": [], "refreshed": [], "drift": []}
                 again = []
                 for oid, row in facts.items():
-                    if oid in seen and ex.unsettled(oid):              # the row may be from before that call
+                    if oid in seen and ex.unanswered(oid):              # the row may be from before that call
                         open_.append(oid)
                         continue
                     if ex.store.version(oid) != seen.get(oid, 0):      # it changed here meanwhile: the row may be older
@@ -1523,8 +1535,11 @@ def build_proxy(ex: Any, binding: Binding, upstream: Upstream, credentials: Any,
                     done.append({**which, **got, **which})
                     continue
                 except Told as e:
+                    if (read := _READ_FOR_SUMS.get()) and e.kind != "refused":
+                        read.clear()                              # the record may hold what the call did not do
                     kind, why, stop = e.kind, e.why, e.stop
                 except Exception as e:                            # noqa: BLE001 - what was done before it must still be said
+                    (_READ_FOR_SUMS.get() or set()).clear()
                     kind, why, stop = "unknown", fixed(f"{type(e).__name__}: {e}", f"read {of[i]} before you ask again"), True
                 rest[kind].setdefault(why, []).append(i)
                 if stop or (kind == "unknown" and not asked_before):   # one asked again is only told again

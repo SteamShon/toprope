@@ -134,6 +134,8 @@ class Interpreter:
         # How a person takes a step an agent is refused, in this deployment (for the self domains,
         # the human request): added to such refusals' fix. None: the fix says only to ask a person.
         self.person_route: str | None = None
+        # The harness plans a case on an instance that stands in for its example: `referrers()` then reads that one.
+        self.own_first = False
         # Every object of a type, (id, state): set by the model, read by `referrers()` (ADR-0059).
         self.scan: Callable[[str], list[tuple[str, dict[str, Any]]]] | None = None
         # What a decision reads beyond its target, while `ReferenceModel.preview` asks: each
@@ -254,7 +256,10 @@ class Interpreter:
             if self.scan is None:
                 raise EvalError("referrers() needs the store's objects, and none were given")
             lookup = getattr(subject, "_lookup", None) or (lambda oid: None)
-            found = [(oid, st) for oid, st in self.scan(spec.from_)
+            every = self.scan(spec.from_)
+            if self.own_first and getattr(own, "_t", None) == spec.from_:
+                every = [(oid, own._s if oid == own._s.get("id") else st) for oid, st in every]
+            found = [(oid, st) for oid, st in every
                      if st.get(link) == sid or (isinstance(st.get(link), list) and sid in st[link])]
             if self.reads is not None:
                 self.reads |= {("link", link), *(("object", oid) for oid, _ in found)}

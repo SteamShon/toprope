@@ -231,10 +231,12 @@ class Execution:
         return sorted({o for e, o in unsettled_elsewhere(
             self.d, self.store, reads, cmd.target or "", unsent=self._sends_upstream()) if e not in self._settling})
 
-    def unsettled(self, oid: str) -> bool:
-        """Whether a call on the object may still change it: with no answer, waiting, or allowed and not sent."""
-        from ..handoff import open_effects, unsent_effects, waiting_effects
-        return bool(open_effects(self.store, oid) or waiting_effects(self.store, oid) or unsent_effects(self.store, oid))
+    def unanswered(self, oid: str) -> bool:
+        """Whether a call on the object may still change it on the server: with no answer, waiting, or allowed and
+        not sent. One the server answered is over there, even if its reply was refused here."""
+        from ..handoff import EFFECT_PREFIX, open_effects, unsent_effects, waiting_effects
+        return bool(waiting_effects(self.store, oid) or unsent_effects(self.store, oid)) or any(
+            all(e.type != "EffectAnswered" for e in self.store.read(EFFECT_PREFIX + i)) for i in open_effects(self.store, oid))
 
     @staticmethod
     def another_unsettled(action: str) -> Outcome:

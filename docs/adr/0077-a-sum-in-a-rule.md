@@ -72,7 +72,7 @@ sync:
     campaign of the target's account. Without `OBJECT` it is the object the check is about, as before. An `OBJECT` that is not recorded fails closed.
   - With `before_sums`, a row that does not name a recorded object by the link the sum follows is refused: it may belong to the sum, and
     nobody could tell. So the accounts are to be recorded too.
-  - A row of an object with an unsettled call is not recorded: it may be from before that call.
+  - A row of an object with a call the server has not answered is not recorded, here and in `--sync`: it may be from before that call.
   - A sum over a kept list (`target.account.campaigns`) still adds what the list names. `check` warns that a new object is in it only
     when something records it there, and names the `referrers()` form.
 - This costs one read of the list per request, in time and server calls, not in tokens.

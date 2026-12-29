@@ -6,6 +6,8 @@ import threading
 import pytest
 import yaml
 
+from mcp.server.mcpserver.exceptions import ToolError
+
 from toprope.harness import run_harness
 from toprope.proxy import Binding, build_proxy, cautions, check, lists, record_from_server, sync
 
@@ -142,14 +144,18 @@ def move(to, start):
     return edit
 
 
+@pytest.mark.parametrize("how", ["before_sums", "sync first", "neither"])
 @pytest.mark.parametrize("to, start", [("S-1", "S-2"), ("S-2", "S-1")])
-def test_a_row_does_not_undo_a_call_that_is_not_settled(tmp_path, to, start):
+def test_a_row_does_not_undo_a_call_that_is_not_settled(tmp_path, to, start, how):
     """P-3 is being moved, and nobody knows whether it was: it may count, whatever the list says."""
-    g = gate(tmp_path, edit=move(to, start), products={
+    g = gate(tmp_path, SPEC if how != "neither" else {"list": "list_products", "id": "id"}, edit=move(to, start), products={
         i: {"stage": "live", "stock": 10, "store": s} for i, s in (("P-1", "S-1"), ("P-2", "S-1"), ("P-3", start))})
     g.lose("retire", acts=False, reads=True)
     assert g.call("retire", product="P-3")[0] == "error"
     g.back()
+    if how == "sync first":
+        r = sync(g.ex, g.b, g.up)
+        assert r["held"] == ["P-3"] and r["refreshed"] == []
     status, said = g.call("set_stock", product="P-1", stock=15)                      # 15 + 10, and 10 more if P-3 is there
     assert status == "error", said
     assert g.shop.acts == [] and g.ex.state("P-3")["store"] == to
@@ -175,6 +181,43 @@ def test_a_batch_reads_the_list_once_and_counts_what_it_did(tmp_path):
     assert g.shop.lists == 1
     g.call("set_stock_batch", calls=[{"product": "P-1", "stock": 1}])
     assert g.shop.lists == 2                                                          # each request reads it again
+
+
+def test_a_call_that_failed_in_a_batch_is_not_in_the_total(tmp_path):
+    g = gate(tmp_path)
+    real = g.shop.m._tool_manager._tools["set_stock"].fn
+
+    def refuses(product: str, stock: int):
+        if product == "P-2":
+            raise ToolError("no")
+        return real(product, stock)
+    g.shop.m._tool_manager._tools["set_stock"].fn = refuses
+    status, got = g.call("set_stock_batch", calls=[{"product": "P-2", "stock": 1}, {"product": "P-1", "stock": 29}])
+    assert status == "ok" and got["done"] == [] and g.shop.lists == 2                 # P-2 still has 10 on the server
+
+
+def test_a_store_that_is_new_is_read_before_the_products_that_name_it(tmp_path):
+    g = gate(tmp_path)
+    g.shop.products["P-3"] = {"stage": "live", "stock": 5, "store": "A-9"}
+    assert g.call("set_stock", product="P-1", stock=20, idempotency_key="1")[0] == "error"
+
+    @g.shop.m.tool(annotations={"readOnlyHint": True})
+    def list_stores() -> dict:
+        return {"items": [{"id": s, "name": s} for s in ("S-1", "S-2", "A-9")]}
+    g.b.sync["Store"] = {"list": "list_stores", "id": "id", "before_sums": True}
+    status, said = g.call("set_stock", product="P-1", stock=20, idempotency_key="2")
+    assert status == "ok", said
+
+
+def test_a_link_to_many_cannot_be_followed_before_a_sum(tmp_path):
+    def shelves(raw):
+        rules(raw, "sum(referrers('shelves', target.store), p, p.stock)")
+        raw["links"]["shelves"] = {"from": "Product", "to": "Store", "cardinality": "many-to-many"}
+    g = gate(tmp_path, {"list": "list_products", "id": "id"}, shelves)
+    assert check(g.d, g.b, confirmation=False) == []
+    g.b.sync["Product"] = dict(SPEC)
+    [said] = check(g.d, g.b, confirmation=False)
+    assert "link shelves, which names many" in said
 
 
 def test_only_a_call_whose_rules_add_them_up_reads_the_list(tmp_path):
@@ -304,6 +347,24 @@ def test_the_harness_keeps_the_worlds_ids(extra):
         raw["actions"]["set_stock"]["preconditions"].append({"id": "main", "reason": "Only the main store.", "check": extra})
         raw["reservations"] = {"one": {"on": "Product", "key": "target.id", "while_in": ["live"]}}
     r = run_harness(domain(edit), levels=("model", "execution", "mcp"))
+    assert r.ok, r.findings[:3]
+
+
+def test_the_harness_plans_on_the_object_it_tries():
+    """The only example is a draft; the case tries it live, and so must the plan count it."""
+    def edit(raw):
+        rules(raw)
+        raw["objects"]["Product"]["properties"]["stage"]["enum"].append("draft")
+        m = raw["transitions"]["Product"]["matrix"]
+        m["draft"] = {**{a: "n/a" for a in m["live"]}, "open": "live"}
+        for stage in ("live", "retiring", "retired"):
+            m[stage]["open"] = "n/a"
+        raw["actions"]["open"] = {"description": "Open it.", "actor": ["support"], "target": "Product"}
+        raw["actions"]["set_stock"]["preconditions"][0]["check"] = \
+            "sum(referrers('store', target.store), p, p.stock, p.stage == 'live') + params.stock <= 12"
+        raw["world"]["fixtures"] = [{"Store": {"id": "S-1", "name": "s", "products": ["P-1"]}},
+                                    {"Product": {"id": "P-1", "stage": "draft", "stock": 10, "store": "S-1"}}]
+    r = run_harness(domain(edit), levels=("model", "execution"))
     assert r.ok, r.findings[:3]
 
 

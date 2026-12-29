@@ -109,6 +109,14 @@ class Planner:
     def lookup(self, oid: str):
         return self._fixtures.get(oid)
 
+    def _view(self, obj: str, data: dict[str, Any]) -> Any:
+        """A case's object as the checks read it; where each case has a world of its own, it is in the place of
+        its example there, also when another object leads to it."""
+        from ..semantics.interpreter import ObjectView
+        own = data.get("id") if self.interp.own_first else None
+        return ObjectView(self.d, obj, data, self.lookup if own is None else
+                          lambda oid: (obj, data) if oid == own else self.lookup(oid))
+
     def params(self, a: Action) -> dict[str, Any]:
         return default_params(self.d, a, self.w.fixtures, self.interp.clock)
 
@@ -116,7 +124,7 @@ class Planner:
         """Params read off this target, for preconditions the default params cannot meet."""
         from ..semantics.interpreter import ObjectView
         from .fitparams import fitted_params
-        view = ObjectView(self.d, a.object_type, inst.data, self.lookup)
+        view = self._view(a.object_type, inst.data)
         return fitted_params(a, lambda prm: self.interp._env(view, self.w.actors[role], prm), base)
 
     def rule_refusing(self, name: str, a: Action, role: str, inst: Instance | None,
@@ -130,7 +138,7 @@ class Planner:
         actor = agent_of(person) if agent else person
         tr = self.d.transitions.get(a.object_type)
         frm = inst.data.get(tr.field) if (tr is not None and inst is not None and a.target) else None
-        view = ObjectView(self.d, a.object_type, (inst.data if inst else {}), self.lookup)
+        view = self._view(a.object_type, (inst.data if inst else {}))
 
         prm = self.params(a) if params is None else params
 
@@ -157,7 +165,7 @@ class Planner:
             return False
         # A relation (`where`) depends on the object: evaluated with the expression evaluator.
         from ..semantics.interpreter import ObjectView
-        view = ObjectView(self.d, a.object_type, (inst.data if inst else {}), self.lookup)
+        view = self._view(a.object_type, (inst.data if inst else {}))
         return self.interp.actor_allowed(a, Command(actor, name, inst.data["id"] if inst else "new",
                                                      self.params(a) if params is None else params), view)[0]
 
@@ -166,7 +174,7 @@ class Planner:
         """The id of the first precondition that does not hold, or None."""
         from ..expr import EvalError, evaluate
         from ..semantics.interpreter import ObjectView
-        view = ObjectView(self.d, a.object_type, inst_data, self.lookup)
+        view = self._view(a.object_type, inst_data)
         params = self.params(a) if params is None else params
         for pre in a.preconditions:
             try:
@@ -671,7 +679,7 @@ class Planner:
                 if cell["status"] != "ok":
                     continue
                 for inst in self.w.in_state(obj, state):
-                    view = ObjectView(self.d, obj, inst.data, self.lookup)
+                    view = self._view(obj, inst.data)
 
                     def at(node: Any, prm: dict[str, Any], view: Any = view, role: str = role) -> Any:
                         return evaluate(node, self.interp._env(view, self.w.actors[role], prm))
