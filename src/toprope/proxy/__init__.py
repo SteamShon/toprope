@@ -31,6 +31,8 @@ The binding (YAML):
     # `done` may compare with `before`, the object as it was before the call
     # `read_back: {…, settle_after: 5s}` says how long the server may still work on a call after its answer is
     # lost: an object as before the call, that long after, means that it did not happen
+    # a tool with `batch: true` is offered as `<tool>_batch` too: one request with many calls, each decided and
+    # sent by itself, in order (ADR-0075)
     # `upstream: {…, parallel: true}` says the server takes several calls at once: without it, one at a time
     sync: {Order: {list: list_orders, id: order_id}}    # read the server's objects: `toprope-proxy --sync` (ADR-0062)
     confirmed: {by: dana, at: "2026-11-10T09:00:00+00:00", sha256: 3f…}   # written by --confirm-binding
@@ -67,6 +69,9 @@ from .locks import Gate, StillRunning, StoreLock
 LONGEST = 120.0   # seconds the proxy waits for one answer of the server
 LOOK = 10.0       # seconds one read may take when the proxy looks by itself for what a call did
 PATIENCE = 10.0   # seconds a call that got no answer may wait for its `settle_after` before the agent is told
+BATCH = "_batch"     # the tool that takes many calls of `<tool>` (ADR-0075)
+MOST = 100           # calls in one such request
+AT_ONCE = 60.0       # seconds after which such a request starts no new call
 RUN = "run"       # the argument an executor's tools take the run's id in, when the binding names `run_status`
 JSON_TYPES = {"string": "string", "integer": "integer", "number": "number", "boolean": "boolean"}
 
@@ -87,6 +92,7 @@ class ToolBinding:
     # {tool, done, settle_after}: how to find out an unknown outcome (ADR-0062 §3); for a screen also
     # `unchanged` (ADR-0074 §3)
     read_back: dict[str, Any] | None = None
+    batch: bool = False                # also offer `<tool>_batch`: many calls, each decided by itself (ADR-0075)
 
 
 def digest(upstream: Any, tools: Any, sync: Any = None) -> str:
@@ -175,7 +181,7 @@ class Binding:
                                    "remove it, and let a person confirm with `toprope-proxy --confirm-binding`"))
         tools = {}
         known = {"read", "action", "target", "new_id", "target_value", "text_numbers", "params", "result",
-                 "load", "read_back"}   # `hidden` is computed
+                 "load", "read_back", "batch"}   # `hidden` is computed
         for name, spec in data["tools"].items():
             spec = spec or {}
             bad = sorted(set(spec) - known) if isinstance(spec, dict) else ["(not a mapping)"]
@@ -189,6 +195,9 @@ class Binding:
                                        "name the read tool that shows whether the call happened, and the check over "
                                        "`answer` and `params` that says it did; for a screen, also `unchanged` and "
                                        "`settle_after`"))
+            if not isinstance(tb.batch, bool):
+                raise SystemExit(fixed(f"the binding {path}: tool {name}'s `batch` is not true or false",
+                                       f"write `batch: true` to offer {name}{BATCH} too, or leave it out"))
             keep = (tb.read_back or {}).get("unchanged", [])
             if not (isinstance(keep, list) and all(isinstance(x, str) and x for x in keep)):
                 raise SystemExit(fixed(f"the binding {path}: tool {name}'s `unchanged` is a list of fields",
@@ -435,6 +444,9 @@ def register(binding: Binding, tools: dict[str, Any], d: Any) -> list[str]:
             problems.append(fixed(f"the binding names {name}, which the upstream server does not offer",
                                   f"use one of {', '.join(sorted(tools))}"))
             continue
+        if tb.batch and f"{name}{BATCH}" in tools:
+            problems.append(fixed(f"tool {name} has `batch: true`, but the server has a tool named {name}{BATCH} of its own",
+                                  "leave `batch` out"))
         hint = getattr(getattr(tools[name], "annotations", None), "read_only_hint", None)
         if tb.read:
             if hint is not True:
@@ -569,6 +581,10 @@ def check(d: Any, binding: Binding, *, confirmation: bool = True) -> list[str]:
             problems.append(fixed(f"tool {name}: action {tb.action} {'creates' if a.creates else 'targets'} an object",
                                   f"name its argument with `{'new_id' if a.creates else 'target'}:`"))
     for name, tb in binding.tools.items():
+        if tb.batch and (tb.read or binding.screen):
+            problems.append(fixed(f"tool {name} has `batch: true`, but " + (
+                                  "it only reads" if tb.read else "each call that works a screen takes long, and is looked at by itself"),
+                                  "leave `batch` out"))
         if tb.read_back:
             rb = tb.read_back["tool"]
             if not (rb in binding.tools and binding.tools[rb].read):
@@ -911,7 +927,7 @@ def guard(ex: Any, binding: Binding, upstream: Upstream, audit: str | Path | Non
         return one
 
     def before(action: str, target: str, actor: Any) -> Outcome | None:
-        ex.readings = {}
+        ex.readings, ex.unread = {}, None
         a = ex.d.actions[action]
         tools = [e.call[len(UPSTREAM):] for e in a.effects if (e.call or "").startswith(UPSTREAM)]
         read = set()
@@ -922,16 +938,17 @@ def guard(ex: Any, binding: Binding, upstream: Upstream, audit: str | Path | Non
             read.add(tb.load)
             why = load(name, tb, a.object_type, target, actor.id)
             if why is not None:
-                return Outcome("rejected", "unreadable", why, held=True)
+                ex.unread = why[0]
+                return Outcome("rejected", "unreadable", why[1], held=True)
         if (dr := drift_of(ex, target)) is not None:               # the gate's stage may no longer be true
             return Outcome("denied", "drift", fixed(
                 f"Refused: {target} drifted, its stage is {dr['gate']!r} here and {dr['server']!r} on the server",
                 f"a person decides with `toprope-proxy --resolve-drift {target} --keep gate|server`"), held=True)
         return None
 
-    def load(name: str, tb: ToolBinding, obj_type: str, target: str, who: str) -> str | None:
-        """Read the object, so the gate decides on what the server says now
-        (`record_from_server`). Returns why it could not."""
+    def load(name: str, tb: ToolBinding, obj_type: str, target: str, who: str) -> tuple[str, str] | None:
+        """Read the object, so the gate decides on what the server says now (`record_from_server`). Returns
+        why it could not: `unreachable` (no answer), `changing`, or `unreadable` (asking again does not help)."""
         try:
             for _ in range(3):
                 seen = ex.store.version(target)
@@ -939,21 +956,21 @@ def guard(ex: Any, binding: Binding, upstream: Upstream, audit: str | Path | Non
                 if ex.store.version(target) == seen:
                     break                     # else a timer or a reaction moved it meanwhile: this may be older than that
             else:
-                return fixed(f"{name}: {target} kept changing here while {tb.load} read it",
-                             "ask again in a moment; nothing was sent")
+                return "changing", fixed(f"{name}: {target} kept changing here while {tb.load} read it",
+                                         "ask again in a moment; nothing was sent")
         except Exception as e:                                    # noqa: BLE001 - no answer: refuse, fail closed
-            return fixed(f"{name}: could not read {target} with {tb.load} ({type(e).__name__}: {e})",
-                         "ask again when the server answers; nothing was sent")
+            return "unreachable", fixed(f"{name}: could not read {target} with {tb.load} ({type(e).__name__}: {e})",
+                                        "ask again when the server answers; nothing was sent")
         if getattr(res, "is_error", False):
-            return fixed(f"{name}: {tb.load} could not read {target}: {answer(res).get('result')}",
-                         f"check that {target} exists on the server; nothing was sent")
+            return "unreadable", fixed(f"{name}: {tb.load} could not read {target}: {answer(res).get('result')}",
+                                       f"check that {target} exists on the server; nothing was sent")
         ex.readings[(target, tb.load)] = res
         try:
             if binding.screen and not tb.target_value:
                 _is_page_of(binding, obj_type, target, answer(res), tb.load)
             r = record_from_server(ex, obj_type, target, answer(res), tb.load, tb.text_numbers)
         except ValueError as e:
-            return str(e)
+            return "unreadable", str(e)
         if r["result"] == "loaded":
             audit_line(audit, {"tool": tb.load, "caller": who, "loaded": target, "for": name})
         elif r["result"] == "refreshed":
@@ -1098,9 +1115,19 @@ def build_proxy(ex: Any, binding: Binding, upstream: Upstream, credentials: Any,
     from mcp.server.mcpserver.tools import Tool
     from pydantic import Field, create_model
 
-    from ..adapters.mcp import _RawArgs, _StrictArgs
+    from ..adapters.mcp import _RawArgs, _StrictArgs, describe_rules
     from ..handoff import EFFECT_PREFIX, OPEN, WAITING, effect_id
 
+    class Told(ToolError):
+        """What an agent is told of a gated call that is not done. `kind` is the list a request for many
+        calls puts it in (ADR-0075 §3), with `why` in place of the whole text where that is enough. `stop`: the
+        next call would wait for the same server in vain, so such a request starts none (§4)."""
+
+        def __init__(self, kind: str, text: str, why: str | None = None, stop: bool = False):
+            super().__init__(text)
+            self.kind, self.why, self.stop = kind, why or text, stop
+
+    many: list[Tool] = []                      # the `<tool>_batch` tools
     offered = upstream.tools()
     guard(ex, binding, upstream, audit)
     shared_ex, lock = ex, lock or threading.Lock()
@@ -1131,11 +1158,10 @@ def build_proxy(ex: Any, binding: Binding, upstream: Upstream, credentials: Any,
                 if res.is_error:
                     raise ToolError(str(answer(res).get("result")))
                 return answer(res)
-            ikey = args.pop("idempotency_key", None) or hashlib.sha256(
-                json.dumps([caller.actor.id, name, args], sort_keys=True, default=str).encode()).hexdigest()[:32]
+            ikey = args.pop("idempotency_key", None) or default_key(caller.actor.id, name, args)
             target = tb.target_value or args.get(tb.new_id or tb.target or "")
             if target is None:
-                raise ToolError(fixed(f"{name} needs `{tb.new_id or tb.target}`, the object it acts on",
+                raise Told("refused", fixed(f"{name} needs `{tb.new_id or tb.target}`, the object it acts on",
                                       f"call it again with `{tb.new_id or tb.target}`"))
             action = shared_ex.d.actions[tb.action]
             params = {p: args[arg] for p in action.params
@@ -1146,23 +1172,26 @@ def build_proxy(ex: Any, binding: Binding, upstream: Upstream, credentials: Any,
                     if not ex.store.claimed((caller.actor.id, tb.action, str(target), f"proxy:{ikey}")) and (
                             twin := _worked_unsaid(ex, caller.actor.id, tb.action, str(target), params)):
                         _say(ex, caller.actor.id, str(target), twin)
-                        raise ToolError(fixed(f"{name}: not sent. Your earlier call with the same arguments had got no answer; "
+                        raise Told("refused", fixed(f"{name}: not sent. Your earlier call with the same arguments had got no answer; "
                                               f"reading {target} back showed that it worked ({twin})",
                                               "if that was this change, it is done; to make it once more, ask again"))
                 out = ex.submit(token, tb.action, str(target), params, f"proxy:{ikey}")
                 log({"tool": name, "caller": caller.actor.id, "args": args, "gated": True, "action": tb.action,
                      "status": out.status, "code": out.code})
                 if out.code == "in-progress":
-                    raise ToolError(fixed(f"{name}: the same call is still running", "ask again in a moment"))
+                    raise Told("unknown", fixed(f"{name}: the same call is still running", "ask again in a moment"))
                 if out.held:                              # before any rule was asked
-                    raise ToolError(out.reason)
+                    unread = getattr(ex, "unread", None) if out.code == "unreadable" else None
+                    raise Told("refused" if out.code == "drift" or unread == "unreadable" else "not_tried", str(out.reason),
+                               stop=unread == "unreachable")
                 if not out.ok:
-                    raise ToolError(fixed(f"Refused by the declaration ({out.code}): {out.reason}",
-                                          "if the declaration is wrong, a person changes it"))
+                    raise Told("refused", fixed(f"Refused by the declaration ({out.code}): {out.reason}",
+                                                "if the declaration is wrong, a person changes it"),
+                               str(out.reason).rsplit(" Fix: ", 1)[0])
                 requested = [e for e in out.events if e.type == "EffectRequested"
                              and e.payload.get("service") == f"{UPSTREAM}{name}"]
                 if not requested:
-                    raise ToolError(fixed(f"{name}: {tb.action} was recorded, but calls nothing upstream",
+                    raise Told("failed", fixed(f"{name}: {tb.action} was recorded, but calls nothing upstream",
                                           "check the declaration's effect for this action"))
                 res = ex.store.read(f"{EFFECT_PREFIX}{effect_id(requested[0])}")
                 if not res:                       # the outbox raised before it could answer
@@ -1173,20 +1202,20 @@ def build_proxy(ex: Any, binding: Binding, upstream: Upstream, credentials: Any,
                     _say(ex, caller.actor.id, str(target), effect_id(requested[0]))     # with this answer
             if res and res[-1].type == WAITING:
                 if (w := res[-1].payload.get("for")) is None:
-                    raise ToolError(fixed(f"{name} is not sent yet: {target} could not be read just before it "
+                    raise Told("unknown", fixed(f"{name} is not sent yet: {target} could not be read just before it "
                                           f"({effect_id(requested[0])})",
                                           "send the same call again, with the same key: it is sent once the read works. "
                                           "Or a person drops it with `toprope-proxy --resolve-unknown "
                                           f"{effect_id(requested[0])} --happened no`"))
-                raise ToolError(fixed(f"{name} is not sent yet: it waits for {w}, which is not settled",
+                raise Told("unknown", fixed(f"{name} is not sent yet: it waits for {w}, which is not settled",
                                       "do not ask again with a new key: `toprope-proxy --resolve` settles that one and "
                                       "then sends this"))
             if not res:
-                raise ToolError(fixed(f"{name} was allowed but not sent", "ask again; nothing was sent upstream"))
+                raise Told("not_tried", fixed(f"{name} was allowed but not sent", "ask again; nothing was sent upstream"))
             result = res[-1].payload.get("result") or {}
             eid = effect_id(requested[0])
             if binding.screen and res[-1].payload.get("code") == "unconfirmed" and res[-1].payload.get("ended"):
-                raise ToolError(fixed(f"{name} is not confirmed yet: the run ended, and reading {target} back did not "
+                raise Told("unknown", fixed(f"{name} is not confirmed yet: the run ended, and reading {target} back did not "
                                       f"confirm the change ({eid})",
                                       f"do not send it again: calls on {target} are held while it is read back, at the next "
                                       f"call on {target}, by `toprope-proxy --resolve` or its tick; if that never settles it, "
@@ -1194,13 +1223,13 @@ def build_proxy(ex: Any, binding: Binding, upstream: Upstream, credentials: Any,
             if binding.screen:                            # what was read back or decided, not what the executor said
                 raw = raw if isinstance(raw, Exception) else None
             if res[-1].payload.get("code") == "reply-refused":     # why is for `--resolve`: it may show hidden values (ADR-0073)
-                raise ToolError(fixed(f"{name}: its outcome is known, but {requested[0].payload['reply']} was refused, so the "
+                raise Told("unknown", fixed(f"{name}: its outcome is known, but {requested[0].payload['reply']} was refused, so the "
                                       f"gate has not recorded it ({eid})",
                                       "do not send it again: `toprope-proxy --resolve` reads it back, or a person decides "
                                       f"with `--resolve-unknown {eid} --happened yes|no`; calls on {target} are held "
                                       "until then"))
             if res[-1].type in OPEN and binding.run_status:
-                raise ToolError(fixed(f"{name}: the run did not say that it ended, so it may still be going ({eid})",
+                raise Told("unknown", fixed(f"{name}: the run did not say that it ended, so it may still be going ({eid})",
                                       "ask again later with the same key: whether the run ended is asked and "
                                       f"{target} is read back first, and nothing is sent twice. If that never settles it, a "
                                       f"person decides with `toprope-proxy --resolve-unknown {eid} --happened yes|no`"))
@@ -1211,13 +1240,14 @@ def build_proxy(ex: Any, binding: Binding, upstream: Upstream, credentials: Any,
                 first = (f"ask again in a moment with the same key: {target} is read back first, and nothing is sent twice. "
                          "Or `toprope-proxy --resolve` reads it back, or a" if again else
                          "`toprope-proxy --resolve` reads it back, or a" if tb.read_back else "a")
-                raise ToolError(fixed(f"{name}: the server did not answer ({why}); it may or may not have acted. "
+                raise Told("unknown", fixed(f"{name}: the server did not answer ({why}); it may or may not have acted. "
                                       f"Recorded as unknown ({eid})",
                                       f"{first} person decides with `toprope-proxy --resolve-unknown {eid} --happened yes|no`; "
                                       f"calls on {target} are held until then"))
             if res[-1].type == "EffectFailed":
                 why = (raw is not None and answer(raw).get("result")) or result.get("error") or res[-1].payload.get("reason")
-                raise ToolError(fixed(f"{name} {'changed nothing' if binding.screen else 'failed upstream'}: {why}", "to try again, call with a new `idempotency_key`"))
+                raise Told("failed", fixed(f"{name} {'changed nothing' if binding.screen else 'failed upstream'}: {why}",
+                                           "to try again, call with a new `idempotency_key`"), str(why).rsplit(" Fix: ", 1)[0])
             if raw is not None and not isinstance(raw, Exception):
                 return answer(raw)
             return {k: v for k, v in result.items() if k not in ("ok", "error")}   # answered before: as recorded
@@ -1233,19 +1263,125 @@ def build_proxy(ex: Any, binding: Binding, upstream: Upstream, credentials: Any,
             try:
                 return fn(**{k: v for k, v in kw.items() if v is not None})
             except StillRunning as e:
-                raise ToolError(str(e)) from None
+                raise Told("not_tried", str(e)) from None
 
+        if tb.batch and not tb.read:
+            many.append(batch(name, tb, schema, call, str(up.description or name)))
         return Tool(fn=call, name=name, description=str(up.description or name), parameters=schema,
                     fn_metadata=_RawArgs(arg_model=model, output_schema=out.output_schema,
                                          output_model=out.output_model, wrap_output=out.wrap_output),
                     is_async=False)
 
+    def batch(name: str, tb: ToolBinding, one: dict[str, Any], call: Any, about: str) -> Tool:
+        """`<tool>_batch` (ADR-0075): many calls of `name` in one request, each decided and sent by itself."""
+        item = {**one, "properties": {**one["properties"], "idempotency_key": {
+            "type": "string", "description": "Optional, this call's own. Needed only to make the same call more than once."}}}
+        takes, needs = item["properties"], set(item.get("required") or [])
+        named = tb.new_id or tb.target
+        kinds = ("refused", "failed", "unknown", "not_tried")
+
+        def run(calls: Any = None, idempotency_key: Any = None) -> dict[str, Any]:
+            if not (isinstance(calls, list) and 0 < len(calls) <= MOST):
+                raise ToolError(fixed(f"{name}{BATCH}: `calls` is a list of 1 to {MOST} calls of {name}; nothing was sent",
+                                      "send such a list, in parts if there are more"))
+            wrong = [str(i) for i, c in enumerate(calls, 1)
+                     if not (isinstance(c, dict) and needs <= {k for k, v in c.items() if v is not None} and set(c) <= set(takes))]
+            if wrong:
+                raise ToolError(fixed(f"{name}{BATCH}: call {', '.join(wrong)} does not have the arguments of {name}; nothing was sent",
+                                      f"give each call {', '.join(sorted(needs))}"
+                                      + (f", and only {', '.join(sorted(takes))}" if set(takes) != needs else ", and nothing else")))
+            calls = [{k: v for k, v in c.items() if v is not None and (v or k != "idempotency_key")} for c in calls]
+            same: dict[str, list[int]] = {}
+            for i, c in enumerate(calls, 1):
+                own = c.get("idempotency_key")            # two on one object with one key count as one call, whatever they ask
+                same.setdefault(json.dumps([c.get(named) if named else None, str(own)] if own else c, sort_keys=True, default=str), []).append(i)
+            if twice := [" and ".join(map(str, at)) for at in same.values() if len(at) > 1]:
+                raise ToolError(fixed(f"{name}{BATCH}: calls {'; '.join(twice)} are the same call, or have the same key; nothing was sent",
+                                      "leave one of them, or, to make each, give each its own `idempotency_key`"))
+            until, stopped = time.monotonic() + AT_ONCE, None
+            of = [c.get(named) if named else None for c in calls]
+            done: list[dict[str, Any]] = []
+            rest: dict[str, dict[str, list[int]]] = {k: {} for k in kinds}
+            for i, c in enumerate(calls):
+                if stopped is None and time.monotonic() >= until:
+                    stopped = f"{AT_ONCE:.0f} seconds had passed; ask for these again"
+                if stopped is not None:
+                    rest["not_tried"].setdefault(stopped, []).append(i)
+                    continue
+                try:
+                    caller = shared_ex.identity.resolve(credentials())
+                    if caller is not None:
+                        if idempotency_key:                       # a new one makes every call new, with or without its own
+                            c = {**c, "idempotency_key": "batch:" + default_key(str(idempotency_key), name, c)}
+                        ikey = c.get("idempotency_key") or default_key(caller.actor.id, name, c)
+                        asked_before = shared_ex.store.claimed(
+                            (caller.actor.id, tb.action, str(tb.target_value or of[i]), f"proxy:{ikey}"))
+                except Exception as e:                            # noqa: BLE001 - what was done before it must still be said
+                    stopped = fixed(f"{type(e).__name__}: {e}; nothing was sent", "ask for these again")
+                    rest["not_tried"].setdefault(stopped, []).append(i)
+                    continue
+                if caller is None:                                # the caller, not the call
+                    stopped = fixed("Unknown or missing credentials", "connect with a token the proxy's identity knows")
+                    if i == 0:
+                        raise ToolError(stopped)
+                    rest["not_tried"].setdefault(stopped, []).append(i)
+                    continue
+                try:
+                    got, which = call(**c), _which(of, i, named)
+                    if "place" in got:                            # a field of the server's has the name of ours
+                        which["place"] = i + 1
+                    done.append({**which, **got, **which})
+                    continue
+                except Told as e:
+                    kind, why, stop = e.kind, e.why, e.stop
+                except Exception as e:                            # noqa: BLE001 - what was done before it must still be said
+                    kind, why, stop = "unknown", fixed(f"{type(e).__name__}: {e}", f"read {of[i]} before you ask again"), True
+                rest[kind].setdefault(why, []).append(i)
+                if stop or (kind == "unknown" and not asked_before):   # one asked again is only told again
+                    stopped = "not sent, since the server did not answer an earlier call here; ask for these again, without that one if it stays so"
+            return {"done": done, **{k: [{"why": why, **_which(of, at, named)} for why, at in rest[k].items()] for k in kinds}}
+
+        fields = {"calls": (Any, Field(None)), "idempotency_key": (Any, Field(None))}
+
+        def proto() -> dict[str, Any]: ...
+        out = Tool.from_function(proto, name=name).fn_metadata
+        rules = describe_rules(ex.d, tb.action or "", ex.d.actions[tb.action])
+        return Tool(fn=run, name=f"{name}{BATCH}", description=" ".join([
+                        f"Many calls of {name} in one request: use it for more than one. {about.rstrip('.')}.",
+                        "Each is decided by itself, in the order given, on what the ones before it changed; those refused "
+                        "do not stop the rest, and what is done stays done.", *rules,
+                        "The answer puts every call in one list: done, refused, failed, unknown (it may have happened: do not "
+                        "send it another way), or not_tried (nothing was sent: ask for these again)."]),
+                    parameters={"type": "object", "required": ["calls"], "properties": {
+                        "calls": {"type": "array", "minItems": 1, "maxItems": MOST, "items": item},
+                        "idempotency_key": {"type": "string", "description": (
+                            "Optional. With the same key, a call already made is not made again, wherever it is in the list. Give a "
+                            "new one to try a refused or failed call again.")}}},
+                    fn_metadata=_RawArgs(arg_model=create_model(f"{name}BatchArgs", __base__=_StrictArgs, **fields),
+                                         output_schema=out.output_schema, output_model=out.output_model, wrap_output=out.wrap_output),
+                    is_async=False)
+
+    tools = [make(n, tb) for n, tb in binding.tools.items() if n in offered and offered_to_agents(ex.d, tb)]
     return MCPServer(name=f"toprope-proxy:{ex.d.domain}",
                      instructions=(f"The tools of an existing server, under the Toprope declaration '{ex.d.domain}' "
                                    f"v{ex.d.version}: each call is checked against its rules before it is sent, "
                                    "and recorded."),
-                     tools=[make(n, tb) for n, tb in binding.tools.items()
-                            if n in offered and offered_to_agents(ex.d, tb)], **server_kwargs)
+                     tools=[*tools, *many], **server_kwargs)
+
+
+def default_key(who: str, tool: str, args: dict[str, Any]) -> str:
+    """The key of a call sent without one: the same caller, tool and arguments count as one call."""
+    return hashlib.sha256(json.dumps([who, tool, args], sort_keys=True, default=str).encode()).hexdigest()[:32]
+
+
+def _which(of: list[Any], at: int | list[int], named: str | None) -> dict[str, Any]:
+    """Which call(s) of a request an entry is about: by the object, and by the place in the request where
+    the object does not tell."""
+    ids = [of[i] for i in ([at] if isinstance(at, int) else at)]
+    out: dict[str, Any] = {} if named is None else {named: ids[0] if isinstance(at, int) else ids}
+    if named is None or any(of.count(x) > 1 for x in ids):
+        out["place"] = at + 1 if isinstance(at, int) else [i + 1 for i in at]
+    return out
 
 
 # -- unknown outcomes (ADR-0062 §3) -----------------------------------------------------------------

@@ -45,7 +45,15 @@ def describe_action(d: Domain, name: str, a: Action) -> str:
     """A tool description built only from the declaration's own words."""
     who = [r.role + (f" (where {r.where})" if r.where else "") if isinstance(r, ActorRule) else r
            for r in a.actor]
-    parts = [a.description.rstrip(".") + ".", f"Who: {', '.join(who)}."]
+    parts = [a.description.rstrip(".") + ".", f"Who: {', '.join(who)}.", *describe_rules(d, name, a)]
+    parts.append("Pass a unique idempotency_key and reuse it when retrying. A denial returns "
+                 "status 'denied' with a code and a reason.")
+    return " ".join(parts)
+
+
+def describe_rules(d: Domain, name: str, a: Action) -> list[str]:
+    """When the declaration allows the action, in its own words."""
+    parts: list[str] = []
     tr = d.transitions.get(a.object_type)
     if tr is not None and a.target:
         allowed: list[str] = []
@@ -69,9 +77,7 @@ def describe_action(d: Domain, name: str, a: Action) -> str:
         parts.append("Also requires: " + " ".join(p.reason for p in a.preconditions))
     if a.requires == "human":
         parts.append("Only a person can do this; agents are refused.")
-    parts.append("Pass a unique idempotency_key and reuse it when retrying. A denial returns "
-                 "status 'denied' with a code and a reason.")
-    return " ".join(parts)
+    return parts
 
 
 def param_schema(spec: Param) -> dict[str, Any]:

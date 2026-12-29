@@ -672,6 +672,7 @@ coordinate `error:<id>` (ADR-0063 §1); `toprope gaps` lists them.
 | the binding {…}: tool {…} has unknown key(s) {…} | use only the keys {…} |
 | the binding {…}: tool {…} is either `read: true` or an `action` | bind it to a declared action, or mark it read-only |
 | the binding {…}: tool {…} names exactly one of `target` or `new_id`, or `target_value` for a tool with no object argument | name the argument that identifies the object, or with `target_value:` the one object a tool without such an argument acts on |
+| the binding {…}: tool {…}'s `batch` is not true or false | write `batch: true` to offer {…}_batch too, or leave it out |
 | the binding {…}: tool {…}'s `read_back` is `{tool: <read tool>, done: <check>}` | name the read tool that shows whether the call happened, and the check over `answer` and `params` that says it did; for a screen, also `unchanged` and `settle_after` |
 | the binding {…}: tool {…}'s `settle_after` is not a time | write how long the system may take to show a change, e.g. `30s`, `2m` or `1h` |
 | the binding {…}: tool {…}'s `unchanged` is a list of fields | list the read tool's fields the call must leave as they were, e.g. `[title]` |
@@ -697,6 +698,9 @@ coordinate `error:<id>` (ADR-0063 §1); `toprope gaps` lists them.
 | {…}: the same call is still running | ask again in a moment |
 | {…}: the server did not answer ({…}); it may or may not have acted. Recorded as unknown ({…}) | {…} person decides with `toprope-proxy --resolve-unknown {…} --happened yes\|no`; calls on {…} are held until then |
 | {…}: {…} was recorded, but calls nothing upstream | check the declaration's effect for this action |
+| {…}_batch: `calls` is a list of 1 to {…} calls of {…}; nothing was sent | send such a list, in parts if there are more |
+| {…}_batch: call {…} does not have the arguments of {…}; nothing was sent | give each call {…}{…} |
+| {…}_batch: calls {…} are the same call, or have the same key; nothing was sent | leave one of them, or, to make each, give each its own `idempotency_key` |
 
 ## `src/toprope/proxy/cli.py`
 

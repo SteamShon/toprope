@@ -72,7 +72,8 @@ tools:
 - Every call is in exactly one list. When one object has several calls, each entry also gives its place in the request.
 
 ### 4. It stops when the server stops answering, or after a minute
-- After a call that stays unknown, the rest are `not_tried`: the next would likely wait 120 seconds too.
+- After a call sent here that got no answer, or a read that got none, the rest are `not_tried`: the next would likely
+  wait 120 seconds too. A call that was already unknown before this request does not stop it: nothing waits for it.
 - After 60 seconds no new call starts, since the agent's own client may give up on a long one.
 - `not_tried` calls were never sent. The agent asks for them again.
 
@@ -81,7 +82,9 @@ tools:
   arguments, so a single call after the request does not repeat it either.
 - With one, the key is made from it and the call's arguments, not its place. The agent may send the whole list again,
   or only what was not tried, with the same key.
-- The same call twice in one list is two calls: the second counts as the second in its key.
+- **The same call twice in one list needs its own `idempotency_key` for each**; otherwise nothing is sent. Nor may two calls on one object share a key. (As first
+  accepted, the second counted as "the second". The review of the code showed that an agent asking only for that one
+  again, as the answer told it to, was told it was done though it was never sent.)
 
 ### 6. The tool tells its rules
 - The description of `<tool>_batch` lists the reasons of the action's own rules, as `toprope-server`'s tools do.

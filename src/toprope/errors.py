@@ -42,7 +42,7 @@ def covered(root: Path = ROOT) -> tuple[str, ...]:
 SHOWN = {"SystemExit", "ValueError", "RuntimeError", "KeyError", "AuthoringError", "CommitError",
          "MergeConflict", "FetchError", "ToolError"}
 # Exceptions whose message is not their first argument: the position of the one shown.
-SHOWN_AT = {"DeployRefused": 1}
+SHOWN_AT = {"Told": 1, "DeployRefused": 1}
 # A reply's keys that hold a message shown to its caller (`{"error": "…"}`, `{"reason": "…"}`).
 REPLY_KEYS = ("error", "reason")
 TYPE_NAMES = {"string", "strings", "boolean", "integer", "number", "datetime"}   # a schema's dict, not a reply

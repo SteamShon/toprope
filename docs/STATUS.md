@@ -192,9 +192,9 @@ Not started. Plans: [`roadmap.md`](roadmap.md).
     broken rule. The one task where the gate did worse, a call that got no answer, is fixed: the proxy reads it
     back by itself, and with `settle_after` it also settles that it did not happen (5 of 40 runs right before,
     40 of 40 after). All eight tasks were then measured again: right in 160 of 160 runs
-    behind the gate. Next, one
-    request for many calls ([ADR-0075](adr/0075-several-calls-in-one-request.md), accepted, not built: a prototype brought the
-    gate's cost on bulk changes to about none), then reads made for a task, and `sum`.
+    behind the gate. One request for many calls ([ADR-0075](adr/0075-several-calls-in-one-request.md)) is built and
+    not measured yet; a prototype brought the gate's cost on bulk changes to about none. Next, measure it
+    (it needs a budget), then reads made for a task, and `sum`.
 
 ## Left from reviews
 
@@ -212,6 +212,8 @@ store lock's item (#235), and each other item waits on M0b, an ADR or later work
   imperatives without one ("Keep PRs small") are missed, and some descriptive sentences ("these
   cannot be enforced") become questions. A sentence parser, or a model behind the same port, could
   do better; the interview covers the gap until then.
+- `<tool>_batch` (ADR-0075, review 2026-12-29): a call recorded but not sent, because the proxy died between, is taken for one asked
+  before, so a request that sends it and gets no answer goes on to the next. Nothing is sent twice.
 - `toprope-proxy` (#395, review 2026-12-28): a call set off beside a reaction that called upstream first, or an
   action's second call, has no record of its object before it, so a person decides when `--resolve` cannot. A tick on
   a server that hangs waits 10 seconds for each open call.
