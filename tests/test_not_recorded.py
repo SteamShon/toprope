@@ -162,6 +162,6 @@ def test_the_joint_model_refuses_as_the_gate_does():
     assert "LinkWhole(obj, Get(o, \"campaigns\"), Ids_Campaign)" in m
     raw["links"]["partners"] = {"from": "Account", "to": "Account", "cardinality": "many-to-many"}
     raw["invariants"][0]["check"] = "all(target.partners, a, all(a.campaigns, c, c.raised == true))"
-    left = export(Domain.model_validate(raw)).left_out                # a link of a bound item is not modeled: named, not guessed
-    assert any("a.campaigns" in str(v) for v in left.values())
+    e = export(Domain.model_validate(raw))                # a link of a bound item refuses in the same way
+    assert e.left_out == {} and 'OpAll(LinkWhole(obj, Attr(q_a_0, "campaigns"), Ids_Campaign), ' in e.module
     assert 'OpCountP(LinkWhole(obj, Get(o, "campaigns"), Ids_Campaign)' in m and 'OpCount(LinkMany(obj, Get(o, "campaigns")))' in m
