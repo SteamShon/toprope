@@ -193,7 +193,7 @@ Not started. Plans: [`roadmap.md`](roadmap.md).
     back by itself, and with `settle_after` it also settles that it did not happen (5 of 40 runs right before,
     40 of 40 after). All eight tasks were then measured again: right in 160 of 160 runs
     behind the gate. Next, one
-    request for many calls ([ADR-0075](adr/0075-several-calls-in-one-request.md), proposed: a prototype brought the
+    request for many calls ([ADR-0075](adr/0075-several-calls-in-one-request.md), accepted, not built: a prototype brought the
     gate's cost on bulk changes to about none), then reads made for a task, and `sum`.
 
 ## Left from reviews

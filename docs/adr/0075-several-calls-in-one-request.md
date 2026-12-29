@@ -1,8 +1,8 @@
 # ADR-0075: Several calls in one request, each decided by itself
 
 - Link: ③ works as built (the same gate, for many calls at once); it also bears on what the gate costs · Status:
-  **proposed**, 2026-12-29. Drafted by the assistant at the researcher's request ("어 진행해줘"). Three open
-  points are at the end.
+  **accepted**, 2026-12-29. Drafted by the assistant at the researcher's request ("어 진행해줘"). The
+  researcher decided the three open points as recommended ("어 그렇게 해줘", at the end).
 - Builds on: ADR-0052 (`toprope-proxy`), ADR-0060 §2 (operations), ADR-0062 §3 and ADR-0074 §2 (calls
   with no answer), ADR-0073 (read visibility). Changes no link or hypothesis.
 
@@ -37,7 +37,7 @@ name, where a refusal must not stop the rest.
 - These are 3 to 5 runs on two tasks, enough to choose a design and not to claim a saving. The prompt-only platform has
   no tool for many changes; one that has would be cheaper there too.
 
-## Decision (proposed)
+## Decision
 
 ### 1. A binding may offer a tool for many calls
 ```yaml
@@ -108,9 +108,9 @@ tools:
 - **One upstream call for many**, where the server has such a tool. One lost answer would leave every object
   unknown, and the server may do a part.
 
-## Open points
+## The three points, decided on 2026-12-29 as recommended
 
-1. **After a call with no answer, stop or go on?** Recommended: stop (§4). Going on would finish more when only one object
+1. **After a call with no answer, stop or go on?** Stop (§4). Going on would finish more when only one object
    is stuck, but may hold the agent for minutes.
-2. **Tell the rules in the description?** Recommended: only for the new tool (§6).
-3. **Off unless the binding asks?** Recommended: yes (§1), since a person confirms what agents may do at once.
+2. **Tell the rules in the description?** Only for the new tool (§6).
+3. **Off unless the binding asks?** Yes (§1), since a person confirms what agents may do at once.
