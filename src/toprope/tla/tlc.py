@@ -54,9 +54,38 @@ def reads(d: Domain, obj: str, src: str) -> set[str]:
     return out
 
 
+def _drives(d: Domain, left_out: Any) -> dict[str, set[str]]:
+    """For each object type, the types whose state decides whether, and how, a modeled move writes it: what its
+    actions' guards and effects read, the reservations they meet, and what sets a reaction, timer or operation off."""
+    from ..decl.models import ActorRule, RuleCheck
+    out: dict[str, set[str]] = {}
+    for name, a in d.actions.items():
+        if a.object_type is None or name in left_out:
+            continue
+        obj = a.object_type
+        srcs = [p.check for p in a.preconditions] + [r.where for r in a.actor if isinstance(r, ActorRule) and r.where]
+        srcs += [v for e in a.effects for v in (e.set or {}).values() if isinstance(v, str)]
+        srcs += [r.requires.check for r in d.rules.values() if isinstance(r.requires, RuleCheck)]
+        got = set().union(*(reads(d, obj, s) for s in srcs)) if srcs else set()
+        for r in d.reservations.values():
+            if name in r.blocks:
+                got.add(r.on)
+            if r.on == obj:
+                got |= reads(d, obj, r.key)
+        for x in d.reactions.values():
+            if x.do == name:
+                got |= {x.on} | reads(d, x.on, x.when) | reads(d, x.on, x.to)
+        for op in d.operations.values():
+            if any(s.do == name for s in op.steps):
+                got |= {p.ref for p in op.params.values() if p.ref is not None}
+                got |= {d.actions[s.do].object_type for s in op.steps if s.do in d.actions}
+        out.setdefault(obj, set()).update(got)
+    return out
+
+
 def partial(d: Domain, e: Any) -> dict[str, list[str]]:
     """The invariants the model checks only in part: each, with the elements the export left out
-    that write an object it reads (an action, or an operation, reaction or timer through its
+    that write an object it reads, or one that decides a modeled move on such an object (an action, or an operation, reaction or timer through its
     actions), or the invariant itself when the export left it out. TLC's "checked" says nothing
     about the flows those elements take, so it is not a pass (ADR-0043)."""
     writes: dict[str, set[str]] = {}
@@ -70,12 +99,18 @@ def partial(d: Domain, e: Any) -> dict[str, list[str]]:
             writes[el] = {d.actions[d.reactions[name].do].object_type}
         elif kind == "timer" and name in d.timers and d.timers[name].do in d.actions:
             writes[el] = {d.actions[d.timers[name].do].object_type}
+    drives = _drives(d, e.left_out)
     out: dict[str, list[str]] = {}
     for inv in d.invariants:
         if f"invariant {inv.id}" in e.left_out:
             out[inv.id] = [f"invariant {inv.id}"]
             continue
-        hit = sorted(el for el, objs in writes.items() if objs & reads(d, inv.on, inv.check))
+        seen: set[str] = set()
+        todo = reads(d, inv.on, inv.check)
+        while todo:
+            seen |= todo
+            todo = set().union(*(drives.get(t, set()) for t in todo)) - seen
+        hit = sorted(el for el, objs in writes.items() if objs & seen)
         if hit:
             out[inv.id] = hit
     return out
@@ -109,7 +144,8 @@ def model_check(d: Domain, jar: Path, out: Path, stem: str) -> dict[str, Any]:
             from ..gaps import record as gap_signal
             gap_signal("gap-error", f"tla:{x.gap}", str(x))
         verdict = fixed(f"not checked: the model cannot hold {x}",
-                        "give the world's objects values TLC can hold (whole numbers for numbers), "
+                        "give the world's objects values TLC can hold (whole numbers for numbers), and a "
+                        "reservation a key that nothing but its own object can change, "
                         "or run the harness without --tlc")
         return {"module": None, "dir": stem, "replay": None, "verdict": verdict, "judged": verdict,
                 "distinct_states": None, "broken": [], "steps": 0, "left_out": {}, "partial": {},

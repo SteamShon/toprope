@@ -1,0 +1,32 @@
+domain: foreach
+version: 1
+purpose: {problem: x}
+roles: [buyer]
+objects:
+  Account: {description: a, properties: {name: {type: string}}}
+  Campaign: {description: c, properties: {state: {enum: [live, paused]}, vip: {type: boolean}}}
+links:
+  campaigns: {from: Account, to: Campaign, cardinality: many-to-many}
+actions:
+  relink:
+    description: s
+    actor: [buyer]
+    target: Account
+    params: {list: {ref: Campaign, many: true}}
+    effects: [{set: {target.campaigns: params.list}}]
+  pause: {description: s, actor: [system], target: Campaign}
+transitions:
+  Campaign: {field: state, matrix: {live: {pause: paused}, paused: {pause: {deny: paused}}}}
+operations:
+  pause_all:
+    description: p
+    actor: [buyer]
+    params: {account: {ref: Account}}
+    steps: [{do: pause, for_each: "target.campaigns", from: params.account, target: item}]
+invariants:
+  - {id: vip-live, on: Campaign, scope: cross, check: "target.vip != true or target.state == 'live'", reason: r}
+world:
+  fixtures:
+    - Account: {id: A-1, campaigns: []}
+    - Campaign: {id: C-1, state: live, vip: false}
+    - Campaign: {id: C-2, state: live, vip: true}

@@ -12,7 +12,7 @@ import pytest
 from toprope.decl import Domain
 from toprope.expr import EvalError, evaluate, parse
 from toprope.semantics.interpreter import Interpreter, ObjectView
-from toprope.tla import PRELUDE, Expr, ident, record, tla_str, value
+from toprope.tla import PRELUDE, Expr, Unsupported, ident, record, tla_str, value
 
 JAR = os.environ.get("TOPROPE_TLC_JAR")
 WORLDS, EACH = 60, 40
@@ -65,6 +65,10 @@ def obj(r, scope, want=None, deep=2):
 
 
 def items(r, scope):
+    if r.random() < .1:                             # a list written out: what its items are is not told
+        path, t = obj(r, scope)
+        if path:
+            return f"[{path}]", t
     if r.random() < .5:
         for _ in range(20):
             path, t = obj(r, scope)
@@ -145,6 +149,7 @@ def test_tlc_and_the_interpreter_compute_the_same(tmp_path):
     if not JAR:
         pytest.skip("no TOPROPE_TLC_JAR")
     d, r, lines, asked, kinds = domain(), random.Random(int(os.environ.get("SEED", "77"))), [], [], {"E": 0, "I": 0, "B": 0}
+    left = 0
     for w in range(WORLDS):
         objects = world(r)
         lines.append(f"W{w} == " + " @@ ".join(f"({tla_str(i)} :> {record({k: value(v) for k, v in s.items()})})" for i, (_, s) in objects.items()))
@@ -153,9 +158,14 @@ def test_tlc_and_the_interpreter_compute_the_same(tmp_path):
             target = r.choice(list(objects))
             t = objects[target][0]
             src = (num if r.random() < .5 else boolean)(r, {"target": t}, 2)
+            try:
+                tla = Expr(d, t, "N", {}, True, objvar=f"W{w}")(src)
+            except Unsupported as x:
+                assert x.gap in ("bound-item-link-path", "referrers-of-another") and "[" in src, src     # left out and named, not guessed
+                left += 1
+                continue
             want = said(d, objects, target, src)
             kinds[want[0]] = kinds.get(want[0], 0) + 1
-            tla = Expr(d, t, "N", {}, True, objvar=f"W{w}")(src)
             for k in NUMS:
                 tla = re.sub(rf"\b(Ids|Seq)_{ident(k)}\b", lambda m, k=k: ("{%s}" if m[1] == "Ids" else "<<%s>>") % ", ".join(map(tla_str, ids[k])), tla)
             lines.append(f"ASSUME LET o == W{w}[{tla_str(target)}] IN LET got == {tla} IN got = {want} \\/ PrintT(<<\"DIFFERS\", {len(asked)}, got>>)")
@@ -164,4 +174,5 @@ def test_tlc_and_the_interpreter_compute_the_same(tmp_path):
     differs = [(m[2][:60], *asked[int(m[1])]) for m in re.finditer(r'<<"DIFFERS", (\d+), (.*)>>', out)]
     assert not differs, (len(differs), min(differs, key=lambda x: len(x[1])))
     assert "Model checking completed. No error" in out, out[-1500:]
+    assert 0 < left < WORLDS * EACH / 10
     assert min(kinds["E"], kinds["I"], kinds["B"]) > 150, kinds       # each kind of answer is really compared

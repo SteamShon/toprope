@@ -1,0 +1,20 @@
+domain: njrule
+version: 1
+purpose: {problem: x}
+roles: [buyer]
+objects:
+  Campaign: {description: c, properties: {state: {enum: [draft, live]}, tier: {enum: [low, gold]}, ok: {type: boolean}}}
+actions:
+  make:
+    description: s
+    actor: [buyer]
+    creates: Campaign
+    params: {tier: {enum: [low, gold]}}
+  launch: {description: s, actor: [buyer], target: Campaign}
+transitions:
+  Campaign: {field: state, initial: draft, matrix: {draft: {launch: live}, live: {launch: {deny: live}}}}
+rules:
+  gold-only: {on: Campaign.live, requires: {check: "target.tier == 'gold'"}, reason: r}
+invariants:
+  - {id: ok-live, on: Campaign, check: "target.state != 'live' or target.ok == true", reason: r}
+world: {fixtures: [{Campaign: {id: c-1, state: draft, tier: gold, ok: true}}]}

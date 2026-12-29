@@ -47,6 +47,12 @@ jobs:
             tests/joint/budget-account.domain.yaml \
             "tests/joint/budget-account.kept-list.domain.yaml=breaks:Inv_total" \
             "tests/joint/budget-account.made.domain.yaml=breaks:Inv_total" \
+            "tests/tla/review/foreach.domain.yaml=breaks:Inv_vip_live" \
+            "tests/tla/review/fresh.domain.yaml=breaks:Inv_cap" \
+            "tests/tla/review/njrule.domain.yaml=breaks:Inv_ok_live" \
+            "tests/tla/review/resnull1.domain.yaml=breaks:Inv_one" \
+            "tests/tla/review/aggjoint.domain.yaml=breaks:Inv_small" \
+            tests/tla/review/rescreate.domain.yaml \
             "tests/joint/late-view.domain.yaml=breaks:Inv_view_is_current" \
             "tests/joint/late-view.two-views.domain.yaml=breaks:Inv_view_is_current" \
             "tests/joint/late-view.timer.domain.yaml=breaks:Inv_view_is_current" \

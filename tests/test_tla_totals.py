@@ -75,3 +75,54 @@ def test_an_invariant_reads_what_its_items_lead_to():
     r["objects"]["Team"] = {"description": "A team.", "properties": {"cap": {"type": "integer"}}}
     r["links"]["team"] = {"from": "Campaign", "to": "Team", "cardinality": "many-to-one"}
     assert "Team" in reads(Domain.model_validate(r), "Account", "all(target.campaigns, c, c.team.cap > 0)")
+
+
+# Declarations the review of this change found (2026-12-29): TLC said "checked", and the interpreter breaks each.
+REVIEW = Path(__file__).resolve().parent / "tla" / "review"
+
+
+def found(name):
+    d = load_domain(REVIEW / f"{name}.domain.yaml")
+    assert not [i for i in validate_domain(d) if i.severity != "warning"]
+    return d, export(d)
+
+
+def line(e, start):
+    return next(x for x in e.module.splitlines() if x.startswith(start))
+
+
+def test_the_links_of_an_item_of_unknown_type_are_not_guessed():
+    d, e = found("listlit-ok")                       # any([target.parent], x, x.account.cap == 5)
+    assert "a link of a bound item" in e.left_out["set_budget"] and list(partial(d, e)) == ["small"]
+
+
+def test_a_left_out_move_that_a_modeled_guard_reads_makes_the_check_partial():
+    d, e = found("leftguard")                        # `raise_cap` is left out, and `set_budget` asks for the cap
+    assert set(e.left_out) == {"raise_cap"} and partial(d, e) == {"small": ["raise_cap"]}
+
+
+def test_a_reservations_key_that_can_change_under_its_claim_is_not_modeled():
+    import pytest
+    from toprope.tla import Unsupported
+    with pytest.raises(Unsupported, match="the key of the reservation"):
+        export(load_domain(REVIEW / "reskey.domain.yaml"))
+
+
+def test_a_null_key_holds_nothing_and_a_new_object_needs_a_free_one():
+    _, e = found("resnull1")
+    assert 'Tag(k) = "s" /\\ k # S("")' in line(e, "Holders_")
+    _, e = found("rescreate")
+    made = e.module[e.module.index("\nCreate_"):]
+    assert "Cardinality(Holders_" in made[:made.index("obj' =")]
+
+
+def test_params_that_an_operation_or_a_rule_reads_keep_their_values():
+    _, e = found("foreach")                          # only `for_each: target.campaigns` reads the list `relink` sets
+    assert 'S("C-1")' in line(e, "Step_relink") and 'S("C-2")' in line(e, "Step_relink")
+    _, e = found("njrule")                           # only a rule reads `tier`
+    assert 'S("gold")' in line(e, "Create_make")
+
+
+def test_a_ref_can_name_an_object_the_model_made_once_it_is_made():
+    _, e = found("fresh")
+    assert 'S("new-Account")' in line(e, "Step_move") and '(p_to # S("new-Account") \\/ "new-Account" \\in DOMAIN obj)' in e.module
