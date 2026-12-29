@@ -1,0 +1,23 @@
+domain: optional-in-a-step
+version: 1
+purpose: {problem: "An operation hands its optional param on to a step. TLC must find the break that only a given one reaches."}
+roles: [buyer, system]
+objects:
+  Campaign: {description: c, properties: {budget: {type: integer}, seen: {type: boolean}}}
+actions:
+  set_budget:
+    description: Set the budget.
+    actor: [system]
+    target: Campaign
+    params: {to: {type: integer}}
+    effects: [{set: {target.budget: params.to, target.seen: "true"}}]
+operations:
+  plan:
+    description: Set a campaign's budget, if one is given.
+    actor: [buyer]
+    params: {campaign: {ref: Campaign}, to: {type: integer, optional: true}}
+    steps: [{do: set_budget, target: params.campaign, params: {to: params.to}}]
+invariants:
+  - {id: small-budget, on: Campaign, scope: cross, check: "not exists(target.budget) or target.budget <= 7", reason: At most 7.}
+world:
+  fixtures: [{Campaign: {id: C-1}}]

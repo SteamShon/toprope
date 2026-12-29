@@ -34,6 +34,9 @@ No link has a verdict yet: every row of the README
   never named an object the model made; a left-out move that a modeled guard depends on did not make the check partial; null
   reservation keys, and those of objects not recorded, counted as keys; a reservation was asked with the key from before the step; a param
   that sets the stage was tried with one value.
+- **TLC on optional params**: each is tried left out and given, in actions, creation and operations, so a break that needs one is found. A link
+  that names an object of another type leads nowhere, as in the interpreter. TLC no longer tells states apart by the last move, which cuts
+  the self domains' states (Authoring 3,185 → 176).
 
 ## Shipped in `v0.6.0`
 
@@ -170,6 +173,12 @@ Not started. Plans: [`roadmap.md`](roadmap.md).
 
 ## Next
 
+**The order of the tool's own work** (2026-12-29): first what says "no problem" over a problem, then what reports a problem that is not there,
+then what checks more. (a) The harness's stop and false findings on `check` rules over params; (b) a fan-out that skips an object not recorded,
+which needs a decision; (c) the breaks TLC finds and the harness does not, with the replays that say `model mismatch` (10); (d) approvals in TLC
+and one invariant at a time (3); (e) `v0.7.0`; (f) the proxy's items under *Left from reviews*. The rest waits on the researcher (1, 2, 4, 5)
+or on a domain that needs it (6 to 9).
+
 1. Make `tla` and `cla` required checks (`v0.2.0` is released and tagged).
 2. M2's new domain: the researcher's refined spec and a separate repository; an ADR superseding
    ADR-0054; the preregistration and held-out items set again.
@@ -178,7 +187,6 @@ Not started. Plans: [`roadmap.md`](roadmap.md).
    reservation expectations shipped in `v0.3.0` (ADR-0066). Left:
    - a precondition that compares an instance's id with a stored string disagrees with the
      harness's copies (objects that link to it are now copied; other stored ids are not);
-   - TLC's trace for an operation with a string param does not replay;
    - TLC does not model approvals yet (`left-out` signals); its verdict there is `checked in part`,
      which does not pass, naming each invariant those moves can change. Fan-out steps are modeled
      in `v0.3.1`. TLC also names a move it never took (`checked, but never took`, from its coverage
@@ -224,8 +232,6 @@ or later work.
   model such keys (`not checked`).
 - **Replaying TLC's traces** (same review): an aggregate invariant broken by an operation's step, a reaction or a timer, and a fan-out over a
   kept list that is not in the world's order, are reported as `model mismatch`, where TLC's break is real. It does not pass either way.
-- **TLC never gives an optional param a value** (same review, from the code), so a break that needs one is not found, and the report does not say so.
-- **TLC does not check that a link names an object of the right type** (same review, from the code): the interpreter does.
 - **The harness stops on a `check` rule over a param** (found 2026-12-29 by ADR-0077's review): with the default levels, `toprope-harness`
   raises "an agent caller needs a principal and a grant" for a declaration that has one. `model,execution` alone run. Older than `sum`.
 - **False harness findings, older than `sum`** (found by the same review): a policy `check` over a param gives `param:` findings on a correct

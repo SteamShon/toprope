@@ -40,7 +40,7 @@ def test_preconditions_actor_rules_and_effects_become_the_step():
     assert ('Pass(OpNe(Attr(R(o), "proposed_by"), Attr(Attr(Actor_media_lead, "principal"), "id")))'
             in approve)                                                    # not-the-proposer
     assert '("daily_budget" :> Store(Attr(R(o), "proposed_budget")))' in approve   # a set effect, on the old state
-    assert 'last\' = <<"approve_budget_change", "media_lead", i, <<>>>>' in approve
+    assert 'last\' = <<"approve_budget_change", "media_lead", i, <<<<"rationale", p_rationale>>>>>>' in approve
     propose = m[m.index("Can_propose_budget_change_analyst("):m.index("Can_approve_budget_change_media_lead(")]
     assert "OpLe(OpSub(p_daily_budget, Attr(R(o), \"daily_budget\")), I(500))" in propose   # step-limit, over params
     assert "p_daily_budget \\in {I(0), I(1)" in propose
@@ -69,14 +69,14 @@ def test_a_link_reads_fixtures_and_only_what_no_action_changes():
     """A link path reads the linked fixtures from a constant. That is sound only for what no
     modeled action changes, so a field that changes stays left out, named."""
     e = export(load_domain(ROOT / "domains/authoring/authoring.domain.yaml"))
-    assert 'Pass(OpExists(LinkOne(Fix_Source, Get(o, "origin"))))' in e.module      # elements-cite-a-source
+    assert 'Pass(OpExists(LinkOne(Fix_Source, DOMAIN Fix_Source, Get(o, "origin"))))' in e.module      # elements-cite-a-source
     assert e.module.count("Fix_Source ==") == 1 and '"S-docs" :>' in e.module
     raw = schema_doc_domain()
     raw["actions"]["approve_experiment"]["preconditions"].append(
         {"id": "metric-named", "check": "exists(target.primary_metric.name)", "reason": "A named metric."})
     ok = export(Domain.model_validate(raw))
     assert "approve_experiment" not in ok.left_out                        # Metric.name: no action sets it
-    assert 'Attr(LinkOne(Fix_Metric, Get(o, "primary_metric")), "name")' in ok.module
+    assert 'Attr(LinkOne(Fix_Metric, DOMAIN Fix_Metric, Get(o, "primary_metric")), "name")' in ok.module
     raw["actions"]["approve_experiment"]["preconditions"][-1]["check"] = "target.primary_metric.stage == 'x'"
     raw["objects"]["Metric"]["properties"]["stage"] = {"enum": ["x", "y"]}
     raw["actions"]["retire_metric"] = {"description": "Retire.", "actor": ["approver"], "target": "Metric",

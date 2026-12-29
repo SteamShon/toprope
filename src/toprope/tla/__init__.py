@@ -101,12 +101,12 @@ OpNot(a) == IF Tag(a) = "b" THEN B(~a[2]) ELSE E
 OpAnd(a, b) == IF Tag(a) # "b" THEN E ELSE IF ~a[2] THEN B(FALSE) ELSE IF Tag(b) # "b" THEN E ELSE b
 OpOr(a, b) == IF Tag(a) # "b" THEN E ELSE IF a[2] THEN B(TRUE) ELSE IF Tag(b) # "b" THEN E ELSE b
 OpExists(a) == IF Tag(a) = "e" THEN E ELSE B(Tag(a) # "n")
-LinkTo(F, x) == IF Tag(x) = "s" /\ x[2] \in DOMAIN F THEN R(F[x[2]]) ELSE N
+LinkTo(F, ids, x) == IF Tag(x) = "s" /\ x[2] \in ids /\ x[2] \in DOMAIN F THEN R(F[x[2]]) ELSE N
 Kept(x) == Tag(x) # "n"
-LinkOne(F, v) == IF Tag(v) = "e" THEN E ELSE LinkTo(F, v)
-LinkMany(F, v) == IF Tag(v) = "l" THEN L(SelectSeq([k \in 1..Len(v[2]) |-> LinkTo(F, v[2][k])], Kept))
+LinkOne(F, ids, v) == IF Tag(v) = "e" THEN E ELSE LinkTo(F, ids, v)
+LinkMany(F, ids, v) == IF Tag(v) = "l" THEN L(SelectSeq([k \in 1..Len(v[2]) |-> LinkTo(F, ids, v[2][k])], Kept))
                   ELSE IF Tag(v) = "n" THEN N ELSE E
-LinkWhole(F, v, ids) == IF Tag(v) = "l" /\ \E k \in 1..Len(v[2]) : v[2][k][2] \notin (ids \cap DOMAIN F) THEN E ELSE LinkMany(F, v)
+LinkWhole(F, ids, v) == IF Tag(v) = "l" /\ \E k \in 1..Len(v[2]) : v[2][k][2] \notin (ids \cap DOMAIN F) THEN E ELSE LinkMany(F, ids, v)
 OpCount(a) == IF Tag(a) = "n" THEN I(0) ELSE IF Tag(a) \in {"l", "s"} THEN I(Len(a[2]))
               ELSE IF Tag(a) = "r" THEN I(Cardinality(DOMAIN a[2])) ELSE E
 Pass(v) == v = B(TRUE)
@@ -277,7 +277,7 @@ class Expr:
                 op = {"all": "OpAll", "any": "OpAny", "count": "OpCountP", "sum": "OpSum"}[name]
                 xs = self.node(args[0])                    # over a many-link: an error when an object is not there
                 if kind is not None and xs.startswith("LinkMany("):
-                    xs = f"LinkWhole({xs[len('LinkMany('):-1]}, Ids_{ident(kind)})"
+                    xs = f"LinkWhole({xs[len('LinkMany('):]}"
                 if name == "sum":
                     p = sub.node(args[3]) if len(args) == 4 else "B(TRUE)"
                     each = "Each" if isinstance(args[0], ListLit) else ""        # of a list written out, each item is added (`_sum`)
@@ -338,7 +338,11 @@ class Expr:
                 out, kind = f"Attr({out}, {tla_str(a)})", None
                 continue
             got = f"Get(o, {tla_str(a)})" if out == "R(o)" else f"Attr({out}, {tla_str(a)})"
-            src = self.objvar if self.joint else f"Fix_{ident(lk.to)}"
+            src = f"Fix_{ident(lk.to)}"               # and the ids of the objects of the type it leads to
+            if self.joint:
+                src = f"{self.objvar}, " + (f"Ids_{ident(lk.to)}" if _ids(self.d, lk.to) else "{}")
+            else:
+                src += f", DOMAIN {src}"
             if lk.cardinality.endswith("-to-many"):
                 if k + 1 < len(attrs):
                     raise Unsupported(f"the link path {root}.{'.'.join(attrs)} (a field of many)", gap="link-path-many")
@@ -375,6 +379,22 @@ def _candidates(d: Domain, spec: Any, actor_ids: list[str], joint: bool = False)
     if t in ("integer", "number"):
         return list(INTS)
     return {"boolean": [True, False], "datetime": list(DATES), "string": list(STRS) + actor_ids}[t]
+
+
+def _values(d: Domain, params: dict[str, Any], actor_ids: list[str], joint: bool, one: Any, asked: set[str]) -> dict[str, list[Any]]:
+    """The values to try for each param. An optional param is also left out (null): only that where nothing the
+    model reads asks for it (`asked`), or it has no value to take. A param in `one` gets a single value."""
+    out = {}
+    for p, s in params.items():
+        vals = _candidates(d, s, actor_ids, joint)
+        if not vals and not s.optional:
+            raise Unsupported(f"the param {p} with no candidate value")
+        if p in one:
+            vals = [] if s.optional else vals[:1]
+        if s.optional and p not in asked:
+            vals = []
+        out[p] = ([None] if s.optional else []) + [[v] if s.many else v for v in vals]
+    return out
 
 
 def _made_first(d: Domain, required: dict[str, Any], pvars: dict[str, str], cands: dict[str, list[Any]]) -> list[str]:
@@ -466,7 +486,9 @@ def export(d: Domain, name: str | None = None, bound: int = BOUND) -> Export:
     names = ["obj", "last"] + (["runs"] if d.operations else []) + (["lag"] if lag_keys else []) + \
         (["pending", "fired"] if sysmoves else [])
     lines = [f"---- MODULE {mod} ----", "EXTENDS Integers, Sequences, FiniteSets, TLC",
-             f"VARIABLES {', '.join(names)}", f"vars == <<{', '.join(names)}>>", *_time_tables(d), PRELUDE]
+             f"VARIABLES {', '.join(names)}", f"vars == <<{', '.join(names)}>>",
+             # What tells two states apart: not `last`, which only names the move for a trace. Nothing reads it.
+             f"View == <<{', '.join(n for n in names if n != 'last')}>>", *_time_tables(d), PRELUDE]
     for obj in modeled:
         ids_ = ids_of[obj]
         lines.append(f"Ids_{ident(obj)} == {{{', '.join(tla_str(i) for i in ids_)}}}")
@@ -631,7 +653,7 @@ def export(d: Domain, name: str | None = None, bound: int = BOUND) -> Export:
     lines += [f"Next == {nxt}", "Spec == Init /\\ [][Next]_vars",
               f"Bound == TLCGet(\"distinct\") < {bound}", "===="]
     out.module = "\n".join(lines) + "\n"
-    out.cfg = "\n".join(["INIT Init", "NEXT Next", "CONSTRAINT Bound", "CHECK_DEADLOCK FALSE",
+    out.cfg = "\n".join(["INIT Init", "NEXT Next", "CONSTRAINT Bound", "VIEW View", "CHECK_DEADLOCK FALSE",
                          *[f"INVARIANT {i}" for i in invs]]) + "\n"
     return out
 
@@ -643,17 +665,10 @@ def _action(d: Domain, name: str, a: Any, tr: Any, actors: dict[str, Any], ids: 
     happens), which an operation's step uses (ADR-0060 §3); those are definitions, not steps
     (`None`). In the joint model `system` takes no step on its own: it acts as a worker."""
     obj = a.object_type
-    required = {p: s for p, s in a.params.items() if not s.optional}
+    required = dict(a.params)
     pvars = {p: f"p_{ident(p)}" for p in required}
-    cands = {}
-    unread = _unread_params(d, a)
-    for p, s in required.items():
-        vals = _candidates(d, s, ids, joint)
-        if not vals:
-            raise Unsupported(f"the param {p} with no candidate value")
-        if p in unread:            # only copied into fields nothing reads: one value stands for all
-            vals = vals[:1]
-        cands[p] = [[v] if s.many else v for v in vals]
+    # Only copied into fields nothing reads: one value stands for all.
+    cands = _values(d, required, ids, joint, _unread_params(d, a), _asked(d, a))
     out = []
     for role, actor in sorted(actors.items()):
         if a.requires == "human" and actor.kind != "person":
@@ -738,17 +753,10 @@ def _create(d: Domain, name: str, a: Any, actors: dict[str, Any], ids: list[str]
     names = set(d.objects[obj].properties) | {n for n, l in d.links.items() if l.from_ == obj}
     if tr is not None:
         names.add(tr.field)
-    required = {p: s for p, s in a.params.items() if not s.optional}
+    required = dict(a.params)
     pvars = {p: f"p_{ident(p)}" for p in required}
     read = _reads(d, obj, a, joint)
-    cands = {}
-    for p, s in required.items():
-        vals = _candidates(d, s, ids, joint)
-        if not vals:
-            raise Unsupported(f"the param {p} with no candidate value")
-        if p not in read:          # nothing reads it: one value stands for all (a smaller model)
-            vals = vals[:1]
-        cands[p] = [[v] if s.many else v for v in vals]
+    cands = _values(d, required, ids, joint, set(required) - read, read)      # one nothing reads: one value stands for all
     base = {k: "N" for k in sorted(names)}
     base["id"] = value(new_id)
     for p in required:
@@ -814,14 +822,10 @@ def _operation(d: Domain, name: str, op: Any, actors: dict[str, Any], ids: list[
         raise Unsupported("steps with no `system` actor in the model")
     lagged = list(post)            # the lag count, and the reactions and timers a step moves
     out = []
-    required = {p: s for p, s in op.params.items() if not s.optional}
+    required = dict(op.params)
     pvars = {p: f"p_{ident(p)}" for p in required}
-    cands = {}
-    for p, spec in required.items():
-        vals = _candidates(d, spec, ids, True)
-        if not vals:
-            raise Unsupported(f"the param {p} with no candidate value")
-        cands[p] = [[v] if spec.many else v for v in vals]
+    text = " ".join(x or "" for s in op.steps for x in (s.target, *s.params.values(), s.for_each, s.from_))
+    cands = _values(d, required, ids, True, set(), {p for p in required if re.search(rf"\bparams\.{p}\b", text)})
     q = tla_str(name)
     args = ", ".join(f"{pvars[p]} \\in {{{', '.join(value(v) for v in cands[p])}}}" for p in sorted(required))
     params_fn = " @@ ".join(f"({tla_str(p)} :> {pvars[p]})" for p in sorted(required)) or "[x \\in {} |-> N]"
@@ -839,31 +843,28 @@ def _operation(d: Domain, name: str, op: Any, actors: dict[str, Any], ids: list[
         a = d.actions[step.do]
         if not any(o.startswith(ident("Do", step.do, "system") + "(") for o in defined):
             raise Unsupported(f"the step {step.do}, which the model leaves out")
-        if any(p not in a.params or a.params[p].optional for p in step.params):
-            raise Unsupported(f"an optional param of {step.do} in a step", gap="optional-param-in-step")
         if step.for_each is not None:                   # ADR-0066 §3: one move per item
             out.append(_fan_out_step(d, name, op, k, step, a, ex_params, defined, lagged))
             continue
         ex = Expr(d, a.object_type, "Actor_system", ex_params, True)
         tid = ex(step.target)
-        sargs = [ex(step.params[p]) for p, s in a.params.items() if not s.optional]
-        call = "(t[2]" + "".join(f", {x}" for x in sargs) + ")"
+        call, given = _step_params(a, step, ex)
         is_last = k + 1 == len(op.steps)
         nxt = '"done"' if is_last else '"running"'
         tgt = 'IF Tag(t) = "s" THEN t[2] ELSE "?"'
         def moved(outcome: str) -> str:
             return f"last' = <<\"op\", {q}, \"step\", {k + 1}, \"{outcome}\", {tla_str(step.do)}, {tgt}>>"
         branches = [
-            f"/\\ Tag(t) = \"s\" /\\ {ident('Do', step.do, 'system')}{call}\n"
+            f"/\\ Tag(t) = \"s\"{given} /\\ {ident('Do', step.do, 'system')}{call}\n"
             f"          /\\ runs' = [runs EXCEPT ![{q}].step = {k + 1}, ![{q}].tries = 0, ![{q}].status = {nxt}]\n"
             f"          /\\ {moved('written')}"]
         if not is_last:
             branches.append(
-                f"/\\ Tag(t) = \"s\" /\\ {ident('Do', step.do, 'system')}{call}\n"
+                f"/\\ Tag(t) = \"s\"{given} /\\ {ident('Do', step.do, 'system')}{call}\n"
                 f"          /\\ runs' = [runs EXCEPT ![{q}].step = {k + 1}, ![{q}].tries = 0, ![{q}].status = \"stopped\"]\n"
                 f"          /\\ {moved('stopped')}")
         branches.append(
-            f"/\\ ~(Tag(t) = \"s\" /\\ {ident('Can', step.do, 'system')}{call})\n"
+            f"/\\ ~(Tag(t) = \"s\"{given} /\\ {ident('Can', step.do, 'system')}{call})\n"
             f"          /\\ runs' = [runs EXCEPT ![{q}].status = \"refused\"] /\\ UNCHANGED obj\n"
             f"          /\\ {moved('refused')}")
         branches.append(
@@ -882,6 +883,15 @@ def _operation(d: Domain, name: str, op: Any, actors: dict[str, Any], ids: list[
     return out
 
 
+def _step_params(a: Any, step: Any, ex: Expr) -> tuple[str, str]:
+    """An operation's step as a call: the target and each param of its action, null for one the step leaves out,
+    and the gate's own check on them: a required one is there (`invalid_params`), and each could be worked out."""
+    args = {p: ex(step.params[p]) if p in step.params else "N" for p in a.params}
+    given = "".join(f" /\\ Tag({v}) " + ("# \"e\"" if a.params[p].optional else "\\notin {\"n\", \"e\"}")
+                    for p, v in args.items() if v != "N" or not a.params[p].optional)
+    return "(t[2]" + "".join(f", {v}" for v in args.values()) + ")", given
+
+
 def _fan_out_step(d: Domain, name: str, op: Any, k: int, step: Any, a: Any, ex_params: dict[str, str],
                   defined: list[str], lagged: list[str]) -> tuple[str, str]:
     """A step with `for_each` (ADR-0066 §3), as the explorer takes it: the set is read from the
@@ -898,9 +908,7 @@ def _fan_out_step(d: Domain, name: str, op: Any, k: int, step: Any, a: Any, ex_p
     fid = Expr(d, a.object_type, "Actor_system", ex_params, True)(step.from_)
     items = Expr(d, spec.ref, "Actor_system", ex_params, True)(step.for_each)
     tid = Expr(d, a.object_type, "Actor_system", ex_params, True, {"item": "S(it)"})(step.target)
-    sargs = [Expr(d, a.object_type, "Actor_system", ex_params, True, {"item": "S(it)"})(step.params[p])
-             for p, s in a.params.items() if not s.optional]
-    call = "(t[2]" + "".join(f", {x}" for x in sargs) + ")"
+    call, given = _step_params(a, step, Expr(d, a.object_type, "Actor_system", ex_params, True, {"item": "S(it)"}))
     last_step = k + 1 == len(op.steps)
     after = '"done"' if last_step else '"running"'
 
@@ -911,14 +919,14 @@ def _fan_out_step(d: Domain, name: str, op: Any, k: int, step: Any, a: Any, ex_p
           f"![{q}].items = IF more THEN @ \\cup {{it}} ELSE {{}}")
     tgt = 'IF Tag(t) = "s" THEN t[2] ELSE "?"'
     branches = [
-        (f"/\\ Tag(t) = \"s\" /\\ {ident('Do', step.do, 'system')}{call}\n"
+        (f"/\\ Tag(t) = \"s\"{given} /\\ {ident('Do', step.do, 'system')}{call}\n"
          f"                      /\\ runs' = {on}, ![{q}].status = IF more THEN \"running\" ELSE {after}]\n"
          f"                      /\\ {moved('written', tgt)}"),
-        (f"/\\ Tag(t) = \"s\" /\\ {ident('Do', step.do, 'system')}{call}"
+        (f"/\\ Tag(t) = \"s\"{given} /\\ {ident('Do', step.do, 'system')}{call}"
          + (" /\\ more" if last_step else "") + "\n"
          f"                      /\\ runs' = {on}, ![{q}].status = \"stopped\"]\n"
          f"                      /\\ {moved('stopped', tgt)}"),
-        (f"/\\ ~(Tag(t) = \"s\" /\\ {ident('Can', step.do, 'system')}{call})\n"
+        (f"/\\ ~(Tag(t) = \"s\"{given} /\\ {ident('Can', step.do, 'system')}{call})\n"
          f"                      /\\ runs' = [runs EXCEPT ![{q}].status = \"refused\"] /\\ UNCHANGED obj\n"
          f"                      /\\ {moved('refused', tgt)}"),
         (f"/\\ runs' = [runs EXCEPT ![{q}].tries = @ + 1, ![{q}].status = "
@@ -1014,22 +1022,23 @@ def _system_move(d: Domain, kind: str, xid: str, x: Any, defined: list[str], kee
     a = d.actions[x.do]
     if any(not p.optional for p in a.params.values()):
         raise Unsupported(f"its action {x.do}, which takes params", gap="system-move-params")
+    with_ = "(i" + ", N" * len(a.params) + ")"               # it gives none of the action's params, all optional
     rest = [k for k in keep if not k.startswith(("pending'", "fired'"))]
     tail = "".join(f"\n    /\\ {k}" for k in rest)
     q = tla_str(xid)
     if kind == "reaction":
         op = ident("Deliver", xid)
         body = (f"{op} == \\E q \\in pending : q[1] = {q} /\\ LET i == q[2] IN\n"
-                f"    /\\ \\/ /\\ {do}(i) /\\ pending' = (pending \\ {{q}}) \\cup Trig(obj, obj') "
+                f"    /\\ \\/ /\\ {do}{with_} /\\ pending' = (pending \\ {{q}}) \\cup Trig(obj, obj') "
                 f"/\\ fired' = Rearm(obj', fired)\n          /\\ last' = <<\"reaction\", {q}, i, \"delivered\">>\n"
-                f"       \\/ /\\ ~{can}(i) /\\ pending' = pending \\ {{q}} /\\ UNCHANGED <<obj, fired>>\n"
+                f"       \\/ /\\ ~{can}{with_} /\\ pending' = pending \\ {{q}} /\\ UNCHANGED <<obj, fired>>\n"
                 f"          /\\ last' = <<\"reaction\", {q}, i, \"refused\">>" + tail)
     else:
         op = ident("Fire", xid)
         body = (f"{op} == \\E i \\in Ids_{ident(x.on)} \\cap DOMAIN obj : Armed({q}, obj[i]) /\\ <<{q}, i>> \\notin fired /\\\n"
-                f"    /\\ \\/ /\\ {do}(i) /\\ pending' = pending \\cup Trig(obj, obj') "
+                f"    /\\ \\/ /\\ {do}{with_} /\\ pending' = pending \\cup Trig(obj, obj') "
                 f"/\\ fired' = Rearm(obj', fired \\cup {{<<{q}, i>>}})\n          /\\ last' = <<\"timer\", {q}, i, \"fired\">>\n"
-                f"       \\/ /\\ ~{can}(i) /\\ fired' = fired \\cup {{<<{q}, i>>}} /\\ UNCHANGED <<obj, pending>>\n"
+                f"       \\/ /\\ ~{can}{with_} /\\ fired' = fired \\cup {{<<{q}, i>>}} /\\ UNCHANGED <<obj, pending>>\n"
                 f"          /\\ last' = <<\"timer\", {q}, i, \"refused\">>" + tail)
     return [(op, body)]
 
@@ -1054,11 +1063,21 @@ def _unread_params(d: Domain, action: Any) -> set[str]:
                 own.append(v)
     if not copies:
         return set()
+    own += [r.requires.check for r in d.rules.values() if isinstance(r.requires, RuleCheck)]
     texts = own + _texts(d, but=action)
     blob = " ".join(texts)
     return {p for p, fields in copies.items()
             if not re.search(rf"\bparams\.{p}\b", " ".join(own))
             and not any(re.search(rf"\b{f}\b", blob) for f in fields)}      # by a path, or by `referrers('f')`
+
+
+def _asked(d: Domain, action: Any) -> set[str]:
+    """The params some expression that decides or makes the action's move reads."""
+    text = [p.check for p in action.preconditions]
+    text += [r.where for r in action.actor if isinstance(r, ActorRule) and r.where]
+    text += [v for e in action.effects for v in (e.set or {}).values() if isinstance(v, str)]
+    text += [r.requires.check for r in d.rules.values() if isinstance(r.requires, RuleCheck)]
+    return {p for p in action.params if re.search(rf"\bparams\.{p}\b", " ".join(text))}
 
 
 def _texts(d: Domain, but: Any = None) -> list[str]:

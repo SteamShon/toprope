@@ -56,6 +56,9 @@ jobs:
             "tests/tla/review/statefield2.domain.yaml=breaks:Inv_ok" \
             "tests/tla/review/dangle.domain.yaml=breaks:Inv_one" \
             "tests/tla/review/dupsum.domain.yaml=breaks:Inv_tot" \
+            "tests/tla/review/optional.domain.yaml=breaks:Inv_small_budget" \
+            "tests/tla/review/optional-in-a-step.domain.yaml=breaks:Inv_small_budget" \
+            tests/tla/review/optional-left-out.domain.yaml \
             tests/tla/review/rescreate.domain.yaml \
             tests/tla/review/keyset-false.domain.yaml \
             "tests/joint/late-view.domain.yaml=breaks:Inv_view_is_current" \

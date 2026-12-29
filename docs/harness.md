@@ -137,7 +137,8 @@ checking each alone reaches the same states in a sum instead of a product.
 A declaration with operations or cross invariants is exported **jointly**:
 - One state holds every fixture, and a link reads the live object, over several links too. `referrers()` of the target
   or of another object is modeled.
-- A `ref` param also takes the object of its type the model can make, once it is made.
+- An optional param is tried left out and given. Where nothing the model reads asks for it, only left out.
+- A `ref` param takes the ids of recorded objects of its type, not one that names nothing, which the gate would take. It also takes the object of its type the model can make, once it is made.
 - A reservation whose key goes over two links, or reads a linked object's field that changes, makes the declaration
   `not checked`: a claim stays on the key it was made with, which this model does not hold.
 - `runs` holds each operation's run. `lag` is there when a cross invariant has `within`.

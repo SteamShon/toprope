@@ -34,16 +34,16 @@ def domain() -> Domain:
 
 
 def world(r: random.Random) -> dict[str, tuple[str, dict]]:
-    """A few objects of each type; a link may be null, or name an object that is not there."""
+    """A few objects of each type; a link may be null, or name an object that is not there or of another type."""
     ids = {t: [f"{t[0]}-{k}" for k in range(1, r.choice((1, 2, 3)) + 1)] for t in NUMS}
     out = {}
     for t, mine in ids.items():
         for i in mine:
             data: dict = {"id": i, "on": r.choice([True, True, False, None])}
             data |= {n: r.choice([0, 1, 2, 5, 7, None] if r.random() < .3 else [0, 1, 2, 5, 7]) for n in NUMS[t]}
-            data |= {n: r.choice([*ids[to], *ids[to], None, f"{to[0]}-9"]) for n, to in ONE[t].items()}
+            data |= {n: r.choice([*ids[to], *ids[to], None, f"{to[0]}-9", r.choice([*ids["Team"], *ids["Campaign"]])]) for n, to in ONE[t].items()}
             for n, to in MANY[t].items():
-                pool = [*ids[to], *([f"{to[0]}-9"] if r.random() < .2 else [])]
+                pool = [*ids[to], *([f"{to[0]}-9", *ids["Team"]] if r.random() < .2 else [])]
                 data[n] = None if r.random() < .1 else [r.choice(pool) for _ in range(r.randrange(4))]
             out[i] = (t, data)
     return out
