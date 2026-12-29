@@ -132,7 +132,19 @@ tools:
 sync: {Order: {list: list_orders, id: order_id}}
 ```
 
-`toprope-proxy --sync` reads every listed order:
+When the list comes in pages, or under another field than `items`, say so, and with `query: true` the
+agent also gets `list_orders_query` ([ADR-0076](../../docs/adr/0076-one-question-over-a-list.md)):
+
+```yaml
+sync: {Order: {list: list_orders, id: order_id, items: orders, page: page, pages: pages, query: true}}
+```
+
+It answers one question over the whole list, as the server has it now:
+`{"where": {"status": "paid", "days_since_purchase": {"at_most": 7}}, "total": ["amount"]}` gives a count and a sum, and
+`show` gives rows. If a page cannot be read it answers with an error, never with a part. To offer only the question,
+leave `list_orders` out of `tools`.
+
+`toprope-proxy --sync` reads every listed order, from every page:
 - A new order is recorded as the server's.
 - A changed fact is recorded as read from the server.
 - A different stage is **drift**: the stage stays the gate's, and a `DriftObserved` event records

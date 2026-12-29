@@ -44,7 +44,8 @@ sync:
     pages: pages             # new: the answer's field with the number of pages
     query: true              # new: also offer list_campaigns_query
 ```
-- `--sync` reads every page too, which repairs the fault above.
+- `--sync` reads every page too, which repairs the fault above. Before it calls an object missing it reads a paged list once more,
+  as the object may have moved to a page already read. A list that says it has more pages than the binding knows of is an error.
 - `query` is off unless the binding says so, and a person confirms the binding as for any change.
 - A server that pages by cursor waits for one that needs it. `check` refuses `page` without `pages`.
 
@@ -54,7 +55,8 @@ sync:
 {"where": {"status": "active"}, "total": ["daily_budget"]}
 ```
 - `where` takes the object type's declared properties: a value for equal, or one of `not`, `in`, `contains`, `at_least`,
-  `at_most`. All of them must hold.
+  `at_most`. All of them must hold. `null` is a missing value, `contains` ignores upper and lower case, and the id is
+  asked about under the server's name for it.
 - `show` names the properties to return. The id always comes. Without it, all declared ones.
 - `total` returns the count and the sum of number properties, and no rows unless `show` is given too.
 - Its schema and description come from the declaration: property names, types, enum values, descriptions. A name or type
@@ -67,6 +69,10 @@ sync:
   total.** At most 100 rows are returned; more is said as `more: 37`, and the count and sums always cover all.
 - A row without a value for a property in `total` is counted in `without`, not taken as 0.
 - An id that comes twice, as when the list moved between two pages, is counted once, and the answer says `changed_while_read`.
+  If the number of pages falls while it reads, a row may have been missed, and that is an error too.
+- **What it cannot see:** one row that is removed from a page already read, while the number of pages stays. The first row of the next
+  page then moves back, and is missed without a sign. A server that pages by number gives nothing to notice it by.
+- A row whose value is not of its declared kind, or lacks one that is not optional, is an error if the question uses that property.
 
 ### 4. It decides nothing and records nothing
 - It is a read, marked `readOnlyHint`, written to the audit log like one. It loads no object and records no drift: `--sync` does.

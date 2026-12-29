@@ -195,8 +195,8 @@ Not started. Plans: [`roadmap.md`](roadmap.md).
     behind the gate. One request for many calls ([ADR-0075](adr/0075-several-calls-in-one-request.md)) is built
     and measured: with the rules only in the gate, bulk changes cost 52% less than with a prompt alone (large
     model; small: 29%), and no rule was broken in 60 runs. Next, reads made for
-    a task ([ADR-0076](adr/0076-one-question-over-a-list.md), accepted, not built), and `sum`. Until then `--sync` reads only the first
-    page of a list that comes in pages.
+    a task ([ADR-0076](adr/0076-one-question-over-a-list.md), built, not
+    measured), and `sum`.
 
 ## Left from reviews
 
