@@ -64,6 +64,12 @@ How it works:
   with `upstream: {…, parallel: true}` (not for a `screen: true` server), and a person confirms the
   binding again. Calls on one object still go one after another. A call that waits 30 seconds for
   others is refused with "still running": ask again with the same key.
+- With `batch: true` on a bound tool, the agent also gets `<tool>_batch`: up to 100 calls in one
+  request, each decided and sent by itself, in the order given
+  ([ADR-0075](../../docs/adr/0075-several-calls-in-one-request.md)). It is not all or nothing: a refused
+  call does not stop the rest. The answer puts every call in `done`, `refused` (each reason once),
+  `failed`, `unknown` or `not_tried`. It stops at a call that got no answer, and starts none after 60
+  seconds. The same list sent again makes no call twice. Not for a read tool or a `screen: true` server.
 - Every argument the agent may send is either checked by the gate and passed on by the effect's
   `with`, or not offered. An optional argument outside both is left to the server's default. A
   required one stops the start.

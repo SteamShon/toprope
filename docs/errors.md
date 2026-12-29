@@ -653,8 +653,8 @@ coordinate `error:<id>` (ADR-0063 §1); `toprope gaps` lists them.
 |---|---|
 | --keep {…} | keep `gate` (the gate's stage) or `server` (the server's) |
 | --tick-every must be a number of seconds above 0, not {…} | give how often to tick, e.g. `--tick-every 300` |
-| Refused by the declaration ({…}): {…} | if the declaration is wrong, a person changes it |
 | Refused: {…} drifted, its stage is {…} here and {…} on the server | a person decides with `toprope-proxy --resolve-drift {…} --keep gate\|server` |
+| Unknown or missing credentials | connect with a token the proxy's identity knows |
 | Unknown or missing credentials | connect with a token the proxy's identity knows |
 | cannot read the binding {…}: {…} | give the binding's YAML file |
 | it did not happen | send the call again with a new key |
@@ -672,6 +672,7 @@ coordinate `error:<id>` (ADR-0063 §1); `toprope gaps` lists them.
 | the binding {…}: tool {…} has unknown key(s) {…} | use only the keys {…} |
 | the binding {…}: tool {…} is either `read: true` or an `action` | bind it to a declared action, or mark it read-only |
 | the binding {…}: tool {…} names exactly one of `target` or `new_id`, or `target_value` for a tool with no object argument | name the argument that identifies the object, or with `target_value:` the one object a tool without such an argument acts on |
+| the binding {…}: tool {…}'s `batch` is not true or false | write `batch: true` to offer {…}_batch too, or leave it out |
 | the binding {…}: tool {…}'s `read_back` is `{tool: <read tool>, done: <check>}` | name the read tool that shows whether the call happened, and the check over `answer` and `params` that says it did; for a screen, also `unchanged` and `settle_after` |
 | the binding {…}: tool {…}'s `settle_after` is not a time | write how long the system may take to show a change, e.g. `30s`, `2m` or `1h` |
 | the binding {…}: tool {…}'s `unchanged` is a list of fields | list the read tool's fields the call must leave as they were, e.g. `[title]` |
@@ -682,21 +683,11 @@ coordinate `error:<id>` (ADR-0063 §1); `toprope gaps` lists them.
 | {…} did not answer with a list of {…} | make it return a list of objects, or `{items: [...]}` |
 | {…} from {…} cannot be checked: {…} | make {…} return {…} with their declared types; nothing was sent |
 | {…} is an agent; only a person confirms a binding (ADR-0041) | ask the person the agent acts for to run it |
-| {…} is not confirmed yet: the run ended, and reading {…} back did not confirm the change ({…}) | do not send it again: calls on {…} are held while it is read back, at the next call on {…}, by `toprope-proxy --resolve` or its tick; if that never settles it, a person decides with `--resolve-unknown {…} --happened yes\|no` |
-| {…} is not sent yet: it waits for {…}, which is not settled | do not ask again with a new key: `toprope-proxy --resolve` settles that one and then sends this |
-| {…} is not sent yet: {…} could not be read just before it ({…}) | send the same call again, with the same key: it is sent once the read works. Or a person drops it with `toprope-proxy --resolve-unknown {…} --happened no` |
-| {…} needs `{…}`, the object it acts on | call it again with `{…}` |
-| {…} was allowed but not sent | ask again; nothing was sent upstream |
 | {…} was asked for {…} and answered about {…} | make {…} open the page of the object it is asked for, and return its id as `{…}` (or name the field in `sync: {{…}: {id: ...}}`) |
 | {…} works a system's screen, and nothing says its terms allow that | check the system's terms, then confirm with `--terms "<link or note>"` |
-| {…} {…}: {…} | to try again, call with a new `idempotency_key` |
-| {…}: its outcome is known, but {…} was refused, so the gate has not recorded it ({…}) | do not send it again: `toprope-proxy --resolve` reads it back, or a person decides with `--resolve-unknown {…} --happened yes\|no`; calls on {…} are held until then |
-| {…}: not sent. Your earlier call with the same arguments had got no answer; reading {…} back showed that it worked ({…}) | if that was this change, it is done; to make it once more, ask again |
 | {…}: the confirmation could not be written so that it reads back | write `upstream:`, `tools:` and `sync:` as top-level keys, then confirm again |
-| {…}: the run did not say that it ended, so it may still be going ({…}) | ask again later with the same key: whether the run ended is asked and {…} is read back first, and nothing is sent twice. If that never settles it, a person decides with `toprope-proxy --resolve-unknown {…} --happened yes\|no` |
-| {…}: the same call is still running | ask again in a moment |
-| {…}: the server did not answer ({…}); it may or may not have acted. Recorded as unknown ({…}) | {…} person decides with `toprope-proxy --resolve-unknown {…} --happened yes\|no`; calls on {…} are held until then |
-| {…}: {…} was recorded, but calls nothing upstream | check the declaration's effect for this action |
+| {…}_batch: `calls` is a list of 1 to {…} calls of {…}; nothing was sent | send such a list, in parts if there are more |
+| {…}_batch: call {…} does not have the arguments of {…}; nothing was sent | give each call {…}{…} |
 
 ## `src/toprope/proxy/cli.py`
 
