@@ -21,7 +21,8 @@ PAGE_COUNTS = ("pages", "total_pages", "totalPages", "page_count", "pageCount")
 TOTALS = ("total_count", "totalCount", "total")
 PARTS = {"offset", "limit", "skip", "after", "starting_after", "per_page", "perpage", "size", "count", "first", "top",
          "take", "start", "startat", "start_index", "startindex", "max_results", "maxresults", "max_items", "maxitems", "marker", "num_results", "startingafter"}   # arguments of one
-KEYS = {"list", "id", "items", "page", "pages", "query"}
+FLAGS = {"query": "to offer the question tool", "before_sums": "to read the list before a call whose rules add up its objects"}
+KEYS = {"list", "id", "items", "page", "pages", *FLAGS}
 TESTS = {"not", "in", "contains", "at_least", "at_most"}
 NUMBERS = ("integer", "number")
 
@@ -35,10 +36,11 @@ def check_shape(obj: str, spec: Any) -> None:
     if not (isinstance(spec, dict) and {"list", "id"} <= set(spec) <= KEYS):
         raise ValueError(fixed(f"`sync` maps {obj} to `{{list: <read tool>, id: <field>}}`, and may add {', '.join(sorted(KEYS - {'list', 'id'}))}",
                      "give the read tool that lists them and the field that holds the id"))
-    if not all(isinstance(spec[k], str) and spec[k] for k in KEYS - {"query"} if k in spec):
+    if not all(isinstance(spec[k], str) and spec[k] for k in KEYS - set(FLAGS) if k in spec):
         raise ValueError(fixed(f"`sync` of {obj}: each of list, id, items, page and pages is a name", "write the tool's, field's or argument's name"))
-    if not isinstance(spec.get("query", False), bool):
-        raise ValueError(fixed(f"`sync` of {obj}: `query` is not true or false", "write `query: true` to offer the question tool, or leave it out"))
+    for k, what in FLAGS.items():
+        if not isinstance(spec.get(k, False), bool):
+            raise ValueError(fixed(f"`sync` of {obj}: `{k}` is not true or false", f"write `{k}: true` {what}, or leave it out"))
     if ("page" in spec) != ("pages" in spec):
         raise ValueError(fixed(f"`sync` of {obj}: `page` and `pages` go together",
                      "name both: the argument that takes the page number, and the answer's field with the number of pages"))
@@ -57,18 +59,21 @@ def tool_problems(sync: dict[str, dict[str, Any]], bound: Any, tools: dict[str, 
         args = (up.input_schema or {}).get("properties") or {}
         if page and page not in args:
             out.append(fixed(f"sync of {obj}: {name} takes no `{page}` argument", "name the argument that takes the page number"))
+        if not (flags := [k for k in FLAGS if spec.get(k)]):
+            continue
+        flag = flags[0]
+        if name not in bound and getattr(getattr(up, "annotations", None), "read_only_hint", None) is not True:
+            out.append(fixed(f"sync of {obj} has `{flag}: true`, but the server does not mark {name} read-only (readOnlyHint)",
+                             f"name a read tool, or leave `{flag}` out"))
+        if not page and (part := sorted(a for a in args if a.lower() in PARTS or "cursor" in a.lower() or a.lower().startswith("page") or a.lower().endswith("token"))):
+            out.append(fixed(f"sync of {obj} has `{flag}: true`, and {name} takes {', '.join(part)}, so it may answer with a part",
+                             "add `page:` (the argument that takes the page number) and `pages:` (the answer's field with the number "
+                             f"of pages); if the server pages in another way, leave `{flag}` out"))
+        if need := sorted(set((up.input_schema or {}).get("required") or []) - {page}):
+            out.append(fixed(f"sync of {obj} has `{flag}: true`, and {name} needs {', '.join(need)}, which the gate does not give",
+                             f"use a list tool that needs no argument but the page, or leave `{flag}` out"))
         if not spec.get("query"):
             continue
-        if name not in bound and getattr(getattr(up, "annotations", None), "read_only_hint", None) is not True:
-            out.append(fixed(f"sync of {obj} has `query: true`, but the server does not mark {name} read-only (readOnlyHint)",
-                             "name a read tool, or leave `query` out"))
-        if not page and (part := sorted(a for a in args if a.lower() in PARTS or "cursor" in a.lower() or a.lower().startswith("page") or a.lower().endswith("token"))):
-            out.append(fixed(f"sync of {obj} has `query: true`, and {name} takes {', '.join(part)}, so it may answer with a part",
-                             "add `page:` (the argument that takes the page number) and `pages:` (the answer's field with the number "
-                             "of pages); if the server pages in another way, leave `query` out"))
-        if need := sorted(set((up.input_schema or {}).get("required") or []) - {page}):
-            out.append(fixed(f"sync of {obj} has `query: true`, and {name} needs {', '.join(need)}, which a question does not give",
-                             "use a list tool that needs no argument but the page, or leave `query` out"))
         if f"{name}{QUERY}" in tools:
             out.append(fixed(f"sync of {obj} has `query: true`, but the server has a tool named {name}{QUERY} of its own",
                              "leave `query` out"))

@@ -283,6 +283,8 @@ class Expr:
                         not any(a.creates == src for a in self.d.actions.values()):
                     raise Unsupported(f"referrers('{link}'), with no {src} in the model")
                 return f"Refs({self.objvar}, Seq_{ident(self.d.links[link].from_)}, {tla_str(link)}, Get(o, \"id\"))"
+            case Call("referrers", [_, _]):
+                raise Unsupported("referrers() of another object", gap="referrers-of-another")
             case Call(name, _):
                 raise Unsupported(f"the function {name}()", gap=f"function:{name}")
         raise Unsupported(f"the expression {n!r}", gap=f"expression:{type(n).__name__}")

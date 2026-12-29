@@ -198,9 +198,9 @@ Not started. Plans: [`roadmap.md`](roadmap.md).
     list ([ADR-0076](adr/0076-one-question-over-a-list.md)) is built and measured too: it costs 62% less than
     reading the list (small model: 57%), right in 20 of 20 runs. Next, a sum in
     a rule ([ADR-0077](adr/0077-a-sum-in-a-rule.md), accepted): the rule,
-    its checks and its TLC model are built, and `count`, `all` and `any` refuse over an object the gate does not know. Not built: reading the
-    other objects before the call (§3). Decided 2026-12-29: links are read from the
-    server too, and `referrers('LINK', OBJECT)` finds them, since one made in the console is in no sum today. After that, the measurement.
+    its checks and its TLC model are built, and `count`, `all` and `any` refuse over an object the gate does not know. So is
+    reading the other objects before the call (§3): `before_sums: true` in the binding, links read from the server too, and
+    `referrers('LINK', OBJECT)` in a rule. Next, the measurement: two agents under one limit on a sum.
 
 ## Left from reviews
 
@@ -211,6 +211,8 @@ store lock's item (#235), and each other item waits on M0b, an ADR or later work
 
 - **The harness stops on a `check` rule over a param** (found 2026-12-29 by ADR-0077's review): with the default levels, `toprope-harness`
   raises "an agent caller needs a principal and a grant" for a declaration that has one. `model,execution` alone run. Older than `sum`.
+- **False harness findings, older than `sum`** (found by the same review): a policy `check` over a param gives `param:` findings on a correct
+  declaration, and so does a kept list (`target.store.products`) together with a reservation.
 - **An operation's fan-out** (found 2026-12-29 with ADR-0077's first point): `for_each` over a many-link leaves out an object that is
   not recorded, takes the step for the others, and says nothing. A quantifier now refuses there; the fan-out needs its own decision.
 - **ADR-0076's code** (review 2026-12-29): the question tool's description and example name every declared property, also one a

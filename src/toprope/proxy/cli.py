@@ -85,6 +85,12 @@ def _problems(binding, domain, upstream, confirmation: bool = True) -> list[str]
     return register(binding, upstream.tools(), domain) + check(domain, binding, confirmation=confirmation)
 
 
+def _caution(binding, domain) -> None:
+    from . import cautions
+    for c in cautions(domain, binding):
+        print(f"warning: {c}", file=sys.stderr)
+
+
 def _confirm(a, binding, domain) -> None:
     """A person confirms a binding as it is now: only one the proxy would start with, as themselves."""
     from pathlib import Path
@@ -115,6 +121,7 @@ def _confirm(a, binding, domain) -> None:
             print(f"error: {p}", file=sys.stderr)
         raise SystemExit(fixed(f"{a.binding} would not start, so it was not confirmed", "fix what is listed, then "
                                "confirm it again"))
+    _caution(binding, domain)
     terms = a.terms
     if binding.screen and not terms and sys.stdin.isatty():
         terms = input("This server works a system's screen. Where did you check that its terms allow automated use? ")
@@ -223,6 +230,7 @@ def main(argv: list[str] | None = None) -> None:
             print(f"error: {p}", file=sys.stderr)
         if problems:
             raise SystemExit(1)
+        _caution(binding, domain)
         gated = sum(1 for t in binding.tools.values() if not t.read)
         print(f"ok: {a.binding}, the server's tools and {a.domain} agree; {gated} tool(s) gated, "
               f"{len(binding.tools) - gated} read through")

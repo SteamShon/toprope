@@ -43,3 +43,12 @@ def test_the_harness_expects_the_refusals_reservations_give():
     assert "unheld:cell:Booking.released.hold.keeper" not in expect                   # the holder is another booking
     r = h.run(explore_examples=0, races=False, mechanical=0)
     assert r.ok, [(f.kind, f.case) for f in r.findings]
+
+
+def test_referrers_of_another_object_keep_the_claims():
+    """The harness runs each case in a world of its own then, with the claims its objects hold (ADR-0077 §3)."""
+    raw = rooms_domain()
+    raw["actions"]["hold"].setdefault("preconditions", []).append(
+        {"id": "few", "reason": "At most 5.", "check": "count(referrers('room', target.room), b, b.state == 'held') <= 5"})
+    r = Harness(Domain.model_validate(raw), levels=("model", "execution")).run(explore_examples=0, races=False)
+    assert r.ok, r.findings[:3]

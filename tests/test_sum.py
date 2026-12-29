@@ -247,3 +247,50 @@ def test_a_read_back_does_not_take_it():
     from toprope.proxy import decide_done
     says = decide_done(parse("sum(answer.xs, x, x.n) == 1"), {"answer": {"xs": [{"n": 1}]}, "params": {}})
     assert says not in (True, False) and "sum()" in says
+
+
+def test_referrers_of_another_object():
+    """`referrers('account', target.account)`: every campaign of the target's account (ADR-0077 §3)."""
+    def of(arg):
+        return lambda raw: raw["actions"]["raise_it"]["preconditions"][0].update(
+            check=f"params.change <= 0 or sum(referrers('account', {arg}), c, c.budget - c.morning) + params.change <= 700")
+
+    def wrong(arg):
+        return {i.code for i in validate_domain(domain(of(arg)))}
+    assert wrong("target.account") == set()
+    for arg in ("target", "target.name", "target.account.campaigns", "'A'", "x.account"):
+        assert "unknown-link" in wrong(arg), arg
+
+    def made(raw):
+        of("target.account")(raw)
+        raw["actions"]["raise_it"].update(creates=raw["actions"]["raise_it"].pop("target"), effects=[])
+    assert "referrers-on-create" in {i.code for i in validate_domain(domain(made))}
+
+    def sent(raw):
+        raw["actions"]["raise_it"].update(
+            creates=raw["actions"]["raise_it"].pop("target"), preconditions=[],
+            effects=[{"call": "mcp:x", "with": {"n": "sum(referrers('account', target.account), c, c.budget)"}, "reply": "raise_it"}])
+    assert "referrers-on-create" not in {i.code for i in validate_domain(domain(sent))}
+    ex = run(of("target.account"))
+    ex.seed("Campaign", {"id": "C-3", "account": "A", "budget": 90, "morning": 0})        # in no list
+    ex.seed("Campaign", {"id": "C-4", "account": "B", "budget": 9000, "morning": 0})
+    ex.seed("Campaign", {"id": "C-5", "budget": 1, "morning": 0})
+    assert ex.submit("b", "raise_it", "C-1", {"change": 511}, "k").code == "day"
+    assert ex.submit("b", "raise_it", "C-1", {"change": 510}, "k2").ok
+    for c in ("C-4", "C-5"):                                                             # B is not recorded; none named
+        out = ex.submit("b", "raise_it", c, {"change": 1}, "k3" + c)
+        assert out.code == "day" and "not recorded here" in out.reason
+
+    def cross(raw):
+        raw["invariants"] = [{"id": "day", "on": "Campaign", "scope": "cross", "reason": DAY,
+                              "check": "sum(referrers('account', target.account), c, c.budget - c.morning) <= 700"}]
+    assert "referrers() of another object" in str(export(domain(cross)).left_out["invariant day"])
+
+
+def test_the_harness_passes_and_kills_the_short_sum_on_referrers_of_another():
+    def edit(raw):
+        raw["actions"]["raise_it"]["preconditions"][0]["check"] = \
+            "params.change <= 0 or sum(referrers('account', target.account), c, c.budget - c.morning) + params.change <= 700"
+    r = run_harness(domain(edit))
+    assert r.ok and not [w for w in r.warnings if w.kind == "limit"], r.findings[:2]
+    assert "short-sum:raise_it.day" in {m["mutant"] for m in run_mutants(domain(edit))["killed"]}

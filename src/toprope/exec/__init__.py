@@ -56,6 +56,8 @@ class Execution:
         # (action, target, actor) -> why it may not be sent, or None. `toprope.proxy.guard` sets it
         # to read the object from the server and to stop at drift.
         self.before_call: Callable[[str, str, Actor], Outcome | None] | None = None
+        # Asked after it, on what it read: why the call may still not be made (ADR-0077 §3).
+        self.after_read: Callable[[Command], Outcome | None] | None = None
         # What `before_call` just read, by (object, read tool), for the one call it was read for.
         self.readings: dict[tuple[str, str], Any] = {}
         # Asked just before an upstream call is sent, with those readings: (entry, readings) ->
@@ -177,7 +179,7 @@ class Execution:
             return why
         if (others := self._reads_unsettled(cmd)):
             if self.look_again is None or self._dispatching or self._settling:
-                return self._other_unsettled(cmd)
+                return self.another_unsettled(cmd.action)
             depth, self._reaction_depth = self._reaction_depth, 0       # what they set off is not this command's
             try:
                 for oid in others:             # the server may show by now what they did
@@ -187,10 +189,12 @@ class Execution:
             if (why := self._own_unsettled(cmd.target)) is not None:     # settling them may set a call off here
                 return why
             if self._reads_unsettled(cmd):
-                return self._other_unsettled(cmd)
+                return self.another_unsettled(cmd.action)
         if self.before_call is not None and (why := self.before_call(cmd.action, cmd.target, cmd.actor)) is not None:
             return why
-        return self._other_unsettled(cmd) if self._reads_unsettled(cmd) else None
+        if self._reads_unsettled(cmd):
+            return self.another_unsettled(cmd.action)
+        return self.after_read(cmd) if self.after_read is not None else None
 
     def _own_unsettled(self, oid: str) -> Outcome | None:
         from ..handoff import open_effects, unsent_effects, waiting_effects
@@ -227,11 +231,18 @@ class Execution:
         return sorted({o for e, o in unsettled_elsewhere(
             self.d, self.store, reads, cmd.target or "", unsent=self._sends_upstream()) if e not in self._settling})
 
+    def unanswered(self, oid: str) -> bool:
+        """Whether a call on the object may still change it on the server: with no answer, waiting, or allowed and
+        not sent. One the server answered is over there, even if its reply was refused here."""
+        from ..handoff import EFFECT_PREFIX, open_effects, unsent_effects, waiting_effects
+        return bool(waiting_effects(self.store, oid) or unsent_effects(self.store, oid)) or any(
+            all(e.type != "EffectAnswered" for e in self.store.read(EFFECT_PREFIX + i)) for i in open_effects(self.store, oid))
+
     @staticmethod
-    def _other_unsettled(cmd: Command) -> Outcome:
+    def another_unsettled(action: str) -> Outcome:
         # which object is not said: the caller may not see it (ADR-0073)
         return Outcome("denied", "unknown", fixed(
-            f"Refused: a rule of {cmd.action} reads another object, which has an earlier call that is not settled",
+            f"Refused: a rule of {action} reads another object, which has an earlier call that is not settled",
             "it may still be running: ask again in a moment. If it stays, `toprope-proxy --resolve` lists such calls and settles those it can, or a person decides with "
             "`--resolve-unknown <effect> --happened yes|no`; then ask again"), held=True)
 
