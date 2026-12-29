@@ -1,8 +1,8 @@
 # ADR-0076: One question over a list, answered at the gate
 
 - Link: ④ shared language (a question is asked in the declaration's own terms); it also bears on what the gate costs ·
-  Status: **proposed**, 2026-12-29. Drafted by the assistant at the researcher's request ("업무에 맞춘 읽기 도구
-  설계 시작하자"). Three open points are at the end.
+  Status: **accepted**, 2026-12-29. Drafted by the assistant at the researcher's request ("업무에 맞춘 읽기 도구
+  설계 시작하자"). The researcher decided the three open points as recommended ("어 추천대로", at the end).
 - Builds on: ADR-0052 (`toprope-proxy`), ADR-0062 §1 (`sync`), ADR-0073 (read visibility), ADR-0075 (many calls in one
   request). Changes no link or hypothesis.
 
@@ -31,7 +31,7 @@ of that task, so the measurement shows no error that this would fix.
 server that answers in pages it reads the first page only. Tried with five products on three pages: an object on the
 third, which the gate knew, was recorded as missing from the server, and two were never loaded.
 
-## Decision (proposed)
+## Decision
 
 ### 1. The binding says how the list is read, once
 ```yaml
@@ -101,9 +101,9 @@ sync:
 - **`toprope-server`** has no list tool at all: an agent there must know ids. The same question tool would fit, over the
   gate's own objects.
 
-## Open points
+## The three points, decided on 2026-12-29 as recommended
 
-1. **Agents compose the question, or people write each one?** Recommended: agents compose (§2).
-2. **When a page cannot be read, an error or a partial answer that says so?** Recommended: an error (§3). A total that is a
+1. **Agents compose the question, or people write each one?** Agents compose (§2).
+2. **When a page cannot be read, an error or a partial answer that says so?** An error (§3). A total that is a
    little low looks right.
-3. **Give `toprope-server` the same tool in the same work?** Recommended: not yet. Measure it in the proxy first.
+3. **Give `toprope-server` the same tool in the same work?** Not yet. Measure it in the proxy first.
