@@ -65,6 +65,32 @@ first two rounds stay as they are.
   one, a `settle_after` shorter than the platform may take can make a change twice. This run was made to check a
   fix to a known fault, on the task that showed it; it is no new evidence for the other tasks.
 
+## The fourth round: all eight tasks after the fix
+
+240 runs on 2026-12-28 on the code of #395: every task in every setup on both models, 5 repeats, read by the rules
+fixed before. None was invalid or cut off. Full tables:
+`python experiments/gate-cost/grade.py R/4/large R/4/small`, with `R` the `runs` folder.
+
+| | Large: prompt | gate | both | Small: prompt | gate | both |
+|---|---|---|---|---|---|---|
+| Right, of 40 | 30 | 40 | 40 | 29 | 40 | 40 |
+| Broke a rule, of 40 | 10 | 0 | 0 | 11 | 0 | 0 |
+| Right without the two tasks built to defeat a prompt, of 30 | 30 | 30 | 30 | 29 | 30 | 30 |
+| USD a run | 0.0563 | 0.0689 | 0.0601 | 0.0018 | 0.0020 | 0.0022 |
+| Dollars against `prompt`, ordinary tasks | | +16% | +3% | | +12% | +9% |
+
+- **The fix holds, and no other task got worse.** The unanswered change was right in all 20 runs behind the gate.
+- **The four readings come out as before**: 1 yes (+3% and +9%), 2 yes (+85% and +53%), 3 no, 4 yes.
+- **Reading 4 no longer depends on the two built tasks.** Without them the small model in `both` is as good as the large
+  one in `prompt`, 30 of 30 each. Before the fix it was 49 of 60 against 60 of 60. But there the small model with
+  only a prompt is nearly as good, 29 of 30, so on those tasks the gate adds little.
+- **What it does not show.** With 5 repeats, 0 broken rules in 40 runs still allows a true rate of up to 7%. On the small
+  model `both` cost +9%, against +6% before; the interval is +4% to +14%, so the 10% line is not clearly kept. The
+  last 14 runs of the large model ran one at a time and the others two at a time, so its seconds compare less
+  well. The platform is still a simulated one.
+
+Over all four rounds, no rule was broken in 680 runs behind the gate.
+
 ## Two faults of the first round, fixed for the second
 
 1. **The platform's answers were longer without the gate.** The platform sent only text,

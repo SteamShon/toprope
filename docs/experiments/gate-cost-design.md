@@ -74,6 +74,12 @@ the platform's answers cost more tokens without the gate, and one rule could be 
 and `prompt` and `both` run again on both models (320 runs), within the same $40. `gate` is not run again: it
 never shows the rules, and its answers are the same byte for byte. The first round stays in the record.
 
+**Fourth round (2026-12-28, written before it ran).** After the unanswered call was fixed (#395; the third round
+measured that task alone), all eight tasks run again in all three setups on both models, on the same code: 5
+repeats, 240 runs, since the $40 leaves about $11. It is read by the same rules 1 to 4. It asks two things:
+whether the fix holds, and whether it changed any other task. With 5 repeats a difference on one task is only a
+hint, so the groups are read, not single tasks.
+
 ## How the result will be read, fixed before the runs
 
 1. `both` costs at most 10% more than `prompt` on ordinary tasks: the gate is close to free there.

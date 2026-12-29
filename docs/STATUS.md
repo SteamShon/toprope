@@ -191,7 +191,8 @@ Not started. Plans: [`roadmap.md`](roadmap.md).
     [results](experiments/gate-cost-results.md)): with the rules in the prompt too, about 2% more dollars and no
     broken rule. The one task where the gate did worse, a call that got no answer, is fixed: the proxy reads it
     back by itself, and with `settle_after` it also settles that it did not happen (5 of 40 runs right before,
-    40 of 40 after). Next, operations as tools for agents, reads made for a task, and `sum`.
+    40 of 40 after). All eight tasks were then measured again: right in 160 of 160 runs
+    behind the gate. Next, operations as tools for agents, reads made for a task, and `sum`.
 
 ## Left from reviews
 
