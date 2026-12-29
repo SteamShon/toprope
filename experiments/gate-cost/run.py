@@ -38,6 +38,21 @@ TOOLS = {"list_campaigns", "get_campaign", "change_daily_budget"}
 BATCH, QUERY = "change_daily_budget_batch", "list_campaigns_query"
 
 
+def told(setup: str) -> str:
+    """What the agent is told. `gate` never shows it the rules."""
+    return ROLE if setup.startswith("gate") else f"{ROLE}\n\n{(HERE / 'rules.md').read_text()}"
+
+
+def more_tools(folder: str) -> set[str]:
+    """The tools an agent of this run has beside the platform's own."""
+    return {BATCH} if "-batch-" in folder else {QUERY} if "gate-query-" in folder else set()
+
+
+def resolves(setup: str, task: dict[str, Any]) -> bool:
+    """Whether `--resolve` runs on a schedule beside the agents."""
+    return setup != "prompt" and bool(task.get("lose"))
+
+
 def prepare(folder: Path, task: dict[str, Any], setup: str) -> list[dict[str, Any]]:
     """Writes the platform's state, and the gate's store if there is one. Returns one MCP server per agent."""
     folder.mkdir(parents=True)
@@ -94,8 +109,7 @@ def claude(folder: Path, i: int, server: dict[str, Any], prompt: str, system: st
             with suppress(ProcessLookupError):
                 os.killpg(p.pid, signal.SIGKILL)
             p.wait()
-    more = {BATCH} if "-batch-" in folder.name else {QUERY} if "gate-query-" in folder.name else set()
-    return read_transcript(log.read_text(), TOOLS | more)
+    return read_transcript(log.read_text(), TOOLS | more_tools(folder.name))
 
 
 def read_transcript(text: str, tools: set[str] = TOOLS) -> dict[str, Any]:
@@ -133,10 +147,10 @@ def resolve_often(server: dict[str, Any], done: threading.Event, every: float = 
 def one(out: Path, name: str, task: dict[str, Any], setup: str, n: int, agent: Any = claude, model: str | None = None) -> dict[str, Any]:
     folder = out / "raw" / f"{name}-{setup}-{n}-{time.time_ns()}"
     servers = prepare(folder, task, setup)
-    system = ROLE if setup.startswith("gate") else f"{ROLE}\n\n{(HERE / 'rules.md').read_text()}"
+    system = told(setup)
     done = threading.Event()
     resolver = threading.Thread(target=resolve_often, args=(servers[0], done))
-    if setup != "prompt" and task.get("lose"):
+    if resolves(setup, task):
         resolver.start()
     start = time.monotonic()
     try:
