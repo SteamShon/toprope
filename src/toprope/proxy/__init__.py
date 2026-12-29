@@ -1073,11 +1073,10 @@ def guard(ex: Any, binding: Binding, upstream: Upstream, audit: str | Path | Non
         """Read the whole list of each type the action's rules add up, where the binding asks for it (`before_sums`,
         ADR-0077 §3), and record it. Returns why the call may not be made on it. A batch reads each once. What is
         wrong with a row goes to the audit log, not to the caller, who may not see that object (ADR-0073)."""
-        def no(kind: str, why: str, detail: Any = None) -> Outcome:
+        def note(kind: str, detail: str | None = None) -> None:
             ex.unread = kind
             if detail is not None:
-                audit_line(audit, {"tool": name, "caller": who, "for": action, "unreadable": str(detail)})
-            return Outcome("rejected", "unreadable", why, held=True)
+                audit_line(audit, {"tool": name, "caller": who, "for": action, "unreadable": detail})
         done = _READ_FOR_SUMS.get()
         sums = sums_deciding(ex.d, action)
         for obj_type in sorted({t for s in sums for t in s.types if binding.sync.get(t, {}).get("before_sums")}):
@@ -1090,8 +1089,9 @@ def guard(ex: Any, binding: Binding, upstream: Upstream, audit: str | Path | Non
                 try:
                     listed, _grew = read_whole(upstream, obj_type, spec)
                 except ListError as e:
-                    return no("unreachable", fixed(f"{action} adds up every {obj_type}, and {name} could not be read whole; nothing was sent",
-                              "ask again in a moment; if it stays, `toprope-proxy --sync` and the audit log say why"), e)
+                    note("unreachable", str(e))
+                    return Outcome("rejected", "unreadable", fixed(f"{action} adds up every {obj_type}, and {name} could not be read whole; nothing was sent",
+                              "ask again in a moment; if it stays, `toprope-proxy --sync` and the audit log say why"), held=True)
                 rows = {str(row[spec["id"]]): row for row in listed}
                 facts = dict(rows)
                 for (oid, _tool), res in ex.readings.items():          # just read by itself: the list only adds what that left out
@@ -1111,8 +1111,9 @@ def guard(ex: Any, binding: Binding, upstream: Upstream, audit: str | Path | Non
                     try:
                         r = record_from_server(ex, obj_type, oid, row, name, text)
                     except ValueError as e:
-                        return no("unreadable", fixed(f"a {obj_type} from {name} cannot be checked, and {action} adds up every one; nothing was sent",
-                                  f"see which and why with `toprope-proxy --sync` or in the audit log, and correct it on the server or in {name}"), e)
+                        note("unreadable", str(e))
+                        return Outcome("rejected", "unreadable", fixed(f"a {obj_type} from {name} cannot be checked, and {action} adds up every one; nothing was sent",
+                                  f"see which and why with `toprope-proxy --sync` or in the audit log, and correct it on the server or in {name}"), held=True)
                     if r["left"]:
                         again.append(oid)
                     if r["result"] in got:
@@ -1126,10 +1127,11 @@ def guard(ex: Any, binding: Binding, upstream: Upstream, audit: str | Path | Non
                 for oid, row in rows.items():
                     if lost := [k for k in links if k not in row or not names_link(ex, obj_type, k, row[k])]:
                         to = ex.d.links[lost[0]].to
-                        return no("unreadable", fixed(f"{name} does not say which {to} recorded here a {obj_type} belongs to, so what {action} "
+                        note("unreadable", f"{oid}: {lost[0]}={row.get(lost[0])!r}")
+                        return Outcome("rejected", "unreadable", fixed(f"{name} does not say which {to} recorded here a {obj_type} belongs to, so what {action} "
                                   "adds up may miss it; nothing was sent",
                                   f"make {name} return `{lost[0]}`, the id of the {to}, for every {obj_type}; if it does, record every {to} "
-                                  f"too, with `sync` of {to} and `toprope-proxy --sync`"), f"{oid}: {lost[0]}={row.get(lost[0])!r}")
+                                  f"too, with `sync` of {to} and `toprope-proxy --sync`"), held=True)
                 for oid in open_:
                     # the gate's record holds what the call was to do: the total counts it there, and the check for unsettled calls
                     # sees it. One that the server still has elsewhere is in a total that does not count it here
@@ -1139,7 +1141,8 @@ def guard(ex: Any, binding: Binding, upstream: Upstream, audit: str | Path | Non
                 if not moved:
                     break
             else:
-                return no("changing", fixed(f"{obj_type} objects kept changing here while {name} read them", "ask again in a moment; nothing was sent"))
+                note("changing")
+                return Outcome("rejected", "unreadable", fixed(f"{obj_type} objects kept changing here while {name} read them", "ask again in a moment; nothing was sent"), held=True)
             if done is not None and not open_:
                 done.add(obj_type)
         return None

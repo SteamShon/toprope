@@ -659,6 +659,7 @@ coordinate `error:<id>` (ADR-0063 §1); `toprope gaps` lists them.
 | Refused: {…} drifted, its stage is {…} here and {…} on the server | a person decides with `toprope-proxy --resolve-drift {…} --keep gate\|server` |
 | Unknown or missing credentials | connect with a token the proxy's identity knows |
 | Unknown or missing credentials | connect with a token the proxy's identity knows |
+| a {…} from {…} cannot be checked, and {…} adds up every one; nothing was sent | see which and why with `toprope-proxy --sync` or in the audit log, and correct it on the server or in {…} |
 | cannot read the binding {…}: {…} | give the binding's YAML file |
 | it did not happen | send the call again with a new key |
 | no kernel services in this proxy for {…} | call only `mcp:` tools from a declaration served by toprope-proxy |
@@ -681,7 +682,9 @@ coordinate `error:<id>` (ADR-0063 §1); `toprope gaps` lists them.
 | the binding {…}: tool {…}'s `unchanged` is a list of fields | list the read tool's fields the call must leave as they were, e.g. `[title]` |
 | the executor submitted nothing: {…} | deal with what it names, then send the call again with a new key |
 | the upstream MCP server did not start: {…} | check the binding's `upstream` command or URL, and that the server runs on its own |
+| {…} adds up every {…}, and {…} could not be read whole; nothing was sent | ask again in a moment; if it stays, `toprope-proxy --sync` and the audit log say why |
 | {…} answered with text, not an object: {…} | run `--resolve` again once it answers, or let a person decide |
+| {…} does not say which {…} recorded here a {…} belongs to, so what {…} adds up may miss it; nothing was sent | make {…} return `{…}`, the id of the {…}, for every {…}; if it does, record every {…} too, with `sync` of {…} and `toprope-proxy --sync` |
 | {…} from {…} cannot be checked: {…} | make {…} return {…} with their declared types; nothing was sent |
 | {…} is an agent; only a person confirms a binding (ADR-0041) | ask the person the agent acts for to run it |
 | {…} is hidden from you | ask someone who may read it |
@@ -689,6 +692,7 @@ coordinate `error:<id>` (ADR-0063 §1); `toprope gaps` lists them.
 | {…} is not sent yet: it waits for {…}, which is not settled | do not ask again with a new key: `toprope-proxy --resolve` settles that one and then sends this |
 | {…} is not sent yet: {…} could not be read just before it ({…}) | send the same call again, with the same key: it is sent once the read works. Or a person drops it with `toprope-proxy --resolve-unknown {…} --happened no` |
 | {…} needs `{…}`, the object it acts on | call it again with `{…}` |
+| {…} objects kept changing here while {…} read them | ask again in a moment; nothing was sent |
 | {…} was allowed but not sent | ask again; nothing was sent upstream |
 | {…} was asked for {…} and answered about {…} | make {…} open the page of the object it is asked for, and return its id as `{…}` (or name the field in `sync: {{…}: {id: ...}}`) |
 | {…} works a system's screen, and nothing says its terms allow that | check the system's terms, then confirm with `--terms "<link or note>"` |
