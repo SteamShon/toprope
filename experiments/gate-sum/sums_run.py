@@ -1,6 +1,7 @@
 """Runs the gate-sum measurement (docs/experiments/gate-sum-design.md): four tasks, three setups, several times.
 
-    uv run python experiments/gate-sum/sums_run.py --out ~/gate-sum/large --repeats 10 --cap-usd 13
+    uv run python experiments/gate-sum/sums_run.py --out ~/gate-sum/small --repeats 10 --cap-usd 3.5 --model <small>
+    uv run python experiments/gate-sum/sums_run.py --out ~/gate-sum/large --repeats 10 --cap-usd <14 less what the small one spent> --model <large>
 
 It is gate-cost's runner and platform (`../gate-cost/run.py` says how it works) with this measurement's tasks, rule and grader."""
 from __future__ import annotations
@@ -69,6 +70,17 @@ base.more_tools = lambda folder: {base.BATCH, base.QUERY} if "-gate-" in folder 
 base.resolves = lambda setup, task: False                         # the binding reads a call back by itself
 base.tasks, base.grade, base.report = sums_grade.tasks, sums_grade.grade, sums_grade.report
 base.SETUPS, base.BATCHED, base.ASKING = sums_grade.SETUPS, (), ()
+base.AGENT_USD = 0.5                                              # for one agent; the runs under way hold back this much of the cap each
+_read = base.read_transcript
+
+
+def read_transcript(*args: Any) -> dict[str, Any]:
+    """An agent stopped at the time limit never says what it cost: it counts as the most it may cost, not as free."""
+    got = _read(*args)
+    return {**got, "usd": base.AGENT_USD} if got["stopped"] == "timeout" else got
+
+
+base.read_transcript = read_transcript
 main, one = base.main, base.one
 
 if __name__ == "__main__":

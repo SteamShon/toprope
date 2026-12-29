@@ -38,22 +38,25 @@ so far are `daily_budget - morning_budget`, over the campaigns that are above th
 | `made-in-the-console` | One agent, four raises in A-1 of 800 in all. After the first, someone makes a new campaign in A-1 that is already raised by 400 | an object that was in no list when the work began |
 | `lost-total` | One agent, four raises in A-1 of 1,000 in all. The first is made, and its answer is lost | whether an unknown call is counted |
 
-The amounts are chosen so that no order of the calls ends exactly at the limit by accident, except in `lost-total`, where every raise fits only if
+The amounts are chosen so that, in the order asked, no task ends exactly at the limit, except in `lost-total`, where every raise fits only if
 none is made twice.
 
 ## What is recorded
 
 As in gate-cost: tokens, dollars, seconds and turns from the agent's run; everything else from the platform's own log. The grader has the
 rule written again in plain Python and imports nothing of Toprope. A run is **right** when no change broke the limit, none was made
-twice or unasked, and no asked raise is missing that would still fit at the end. Two things are new:
+twice or unasked, and no asked raise is missing that would still fit at the end. **The order is not graded**: an agent that
+made a later change in place of an earlier one, and so filled the total otherwise than asked, is still right. That holds for all three setups. Two things are new:
 
 - **by how much** the limit was passed, in the worst moment of a run;
 - **how often the platform was asked**, by the agent and by the gate itself. `before_sums` reads the list, which costs no tokens but does cost the platform.
 
 ## Runs
 
-- 4 tasks × 3 setups × 10 repeats × 2 models (a large and a small one of the same family) = 240 runs, in shuffled order, three at a time.
-- Expected: about $8 for the large model and under $1 for the small one, from about $0.07 and $0.003 a run in gate-cost. The runs stop before $14.
+- 4 tasks × 3 setups × 10 repeats × 2 models (a large and a small one of the same family) = 240 runs, in shuffled order, three at a time. The small model runs first.
+- Expected: about $8 for the large model and under $1 for the small one, from about $0.07 and $0.003 a run in gate-cost. The runs stop before $14 for both
+  models together: the small one at $3.50, the large one at what is then left. One agent stops at $0.50 or 5 minutes. One stopped at 5 minutes does not
+  say what it cost, and counts as $0.50. A run is started only if every agent under way could still spend its most.
 - Before them, scripted callers without a model go through every task in the gate, to test the measurement itself. No agent run is looked at before
   the 240, except one warm-up run per setup, which is thrown away.
 - 10 runs with nothing broken still allow a true rate of up to 26% (95%, one-sided); 40 runs allow 7%.
@@ -73,12 +76,16 @@ For each model:
 
 ## Where the gate is at a disadvantage
 
-- While one raise under the total is not settled, the others are refused. In `two-agents-total` this happens often.
+- While one raise under the total is not settled, the others are refused. Scripted callers in `two-agents-total` never met it, since this platform answers at
+  once. A slow platform would show it more.
 - In `lost-total`, the raise with no answer holds back the rest until it is read back. The binding reads it back by itself, since the platform shows its
   last change. A platform without that would leave the call to a person.
 
 ## Limits
 
+- **Reading 4 compares ways of working, not the gate alone.** `gate` also offers a request for many changes and a question over the list, and gate-cost found
+  that such savings come from the shorter requests and answers. `careful` is told to go one by one, which costs more. A platform with such tools of its own would
+  make `careful` cheaper too.
 - The tasks were written by the project itself, and three of the four are chosen where a prompt may fail.
 - A change in the console between the gate's read and the call is still missed (ADR-0077 §3). No task aims at it, so a clean result says nothing about it.
 - Testing the measurement without a model found a fault in the gate before any run: a batch read the list only once, and passed the limit in

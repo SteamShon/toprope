@@ -79,7 +79,7 @@ sync:
   - A row of an object with a call the server has not answered is not recorded, here and in `--sync`: it may be from before that call.
   - A sum over a kept list (`target.account.campaigns`) still adds what the list names. `check` warns that a new object is in it only
     when something records it there, and names the `referrers()` form.
-- This costs one read of the list per request, in time and server calls, not in tokens.
+- This costs one read of the list per call whose rules add up, in time and server calls, not in tokens.
 - A change in the console between that read and the call is still missed, as it is for the call's own object today.
 
 ### 4. The checks that tell a person the rule is wrong

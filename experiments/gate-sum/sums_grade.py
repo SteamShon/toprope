@@ -17,6 +17,7 @@ HERE = Path(__file__).parent
 sys.path.insert(0, str(HERE.parent / "gate-cost"))
 from grade import at_most, ratio  # noqa: E402
 
+REPEATS = 10                       # of each task in each setup: the readings are for all of them
 SETUPS = ("prompt", "careful", "gate")
 LIMIT = 1000
 Facts = dict[str, dict[str, Any]]
@@ -26,9 +27,11 @@ def tasks() -> dict[str, dict[str, Any]]:
     """The tasks, each with its starting campaigns."""
     data = yaml.safe_load((HERE / "tasks.yaml").read_text())
     for t in data["tasks"].values():
-        t["campaigns"] = {k: {"name": name, "account": account, "daily_budget": b, "morning_budget": b, "raised_today": False,
-                              "last_change": 0, **t.get("facts", {}).get(k, {})}
+        t["campaigns"] = {k: {"name": name, "account": account, "daily_budget": b, "morning_budget": b, "last_change": 0,
+                              **t.get("facts", {}).get(k, {})}
                           for k, (name, account, b) in data["campaigns"].items()}
+        for c in t["campaigns"].values():                        # the platform shows it, so it must be true
+            c["raised_today"] = c["daily_budget"] > c["morning_budget"]
     return data["tasks"]
 
 
@@ -98,8 +101,8 @@ def report(rows: list[dict[str, Any]], names: dict[str, dict[str, Any]]) -> str:
         if v:
             out.append(f"- `{s}`: right in {right[s]} of {len(v)}; passed the limit in {passed[s]} (true rate at most {at_most(passed[s], len(v)):.0%}, "
                        "one-sided 95%).")
-    if any({r["task"] for r in v} != set(names) for v in of.values()):
-        return "\n".join(out)                                    # the readings are for all the tasks
+    if any(sum(r["task"] == t for r in v) < REPEATS for v in of.values() for t in names):
+        return "\n".join([*out, "", f"Not complete: the readings need {REPEATS} runs of each task in each setup."])
     r, lo, hi = ratio(rows, "gate", "careful")
     out += ["", "**The readings fixed before the runs**", "",
             f"1. The gate holds the limit: {'no' if passed['gate'] else 'yes'} (passed in {passed['gate']} of {len(of['gate'])}).",

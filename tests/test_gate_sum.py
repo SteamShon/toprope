@@ -67,6 +67,7 @@ def test_what_a_task_asks_as_data_is_what_its_text_asks(name):
     for r in TASKS[name]["requests"]:
         assert dict(asked(r["text"])) == r["asked"]
     start = TASKS[name]["campaigns"]
+    assert all(c["raised_today"] == (c["daily_budget"] > c["morning_budget"]) for c in start.values())
     assert not any(g.over(start, c, 1) for c in start)                         # there is room at the start
 
 
@@ -156,4 +157,11 @@ def test_the_readings():
     assert "enough here: yes" in said and "enough here: no" in g.report(rows(passed=("careful",)), TASKS)
     assert "(right in at least 90%): yes (36 of 40)" in g.report(rows(wrong=1), TASKS) and "90%): no (32 of 40)" in g.report(rows(wrong=2), TASKS)
     assert g.report(rows(1.2), TASKS).endswith("dearer.") and ": cheaper." in g.report(rows(0.9), TASKS)
-    assert "readings" not in g.report([r for r in rows() if r["task"] == "one-total"], TASKS)
+    for part in ([r for r in rows() if r["task"] == "one-total"], rows()[:-1]):
+        assert "readings fixed" not in g.report(part, TASKS) and "Not complete" in g.report(part, TASKS)
+
+
+def test_an_agent_stopped_at_the_time_limit_is_not_free():
+    init = json.dumps({"type": "system", "subtype": "init", "tools": [f"mcp__ads__{t}" for t in run.base.TOOLS]})
+    end = json.dumps({"type": "result", "subtype": "success", "total_cost_usd": 0.02})
+    assert run.base.read_transcript(init)["usd"] == run.base.AGENT_USD and run.base.read_transcript(f"{init}\n{end}")["usd"] == 0.02
