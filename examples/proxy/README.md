@@ -64,6 +64,12 @@ How it works:
   with `upstream: {…, parallel: true}` (not for a `screen: true` server), and a person confirms the
   binding again. Calls on one object still go one after another. A call that waits 30 seconds for
   others is refused with "still running": ask again with the same key.
+- With `batch: true` on a bound tool, the agent also gets `<tool>_batch`: up to 100 calls in one
+  request, each decided and sent by itself, in the order given
+  ([ADR-0075](../../docs/adr/0075-several-calls-in-one-request.md)). It is not all or nothing: a refused
+  call does not stop the rest. The answer puts every call in `done`, `refused` (each reason once),
+  `failed`, `unknown` or `not_tried`. It stops at a call that got no answer, and starts none after 60
+  seconds. The same list sent again makes no call twice. Not for a read tool or a `screen: true` server.
 - Every argument the agent may send is either checked by the gate and passed on by the effect's
   `with`, or not offered. An optional argument outside both is left to the server's default. A
   required one stops the start.
@@ -126,7 +132,24 @@ tools:
 sync: {Order: {list: list_orders, id: order_id}}
 ```
 
-`toprope-proxy --sync` reads every listed order:
+When the list comes in pages, or under another field than `items`, say so, and with `query: true` the
+agent also gets `list_orders_query` ([ADR-0076](../../docs/adr/0076-one-question-over-a-list.md)):
+
+```yaml
+sync: {Order: {list: list_orders, id: order_id, items: orders, page: page, pages: pages, query: true}}
+```
+
+It answers one question over the whole list, as the server has it now:
+`{"where": {"status": "paid", "days_since_purchase": {"at_most": 7}}, "total": ["amount"]}` gives a count and a sum, and
+`show` gives rows. If a page cannot be read it answers with an error, never with a part. To offer only the question,
+leave `list_orders` out of `tools`.
+
+A rule may limit a total over several orders with `sum()`. The console may have changed the others, so `before_sums: true`
+there reads the whole list before each call whose rules add up its objects
+([ADR-0077](../../docs/adr/0077-a-sum-in-a-rule.md)). It costs the agent no tokens and the server one more reading of the list for each
+such call. A change between that read and the call is still missed. How to write the rule: [`domain-schema.md`](../../docs/domain-schema.md).
+
+`toprope-proxy --sync` reads every listed order, from every page:
 - A new order is recorded as the server's.
 - A changed fact is recorded as read from the server.
 - A different stage is **drift**: the stage stays the gate's, and a `DriftObserved` event records
@@ -174,6 +197,23 @@ tools:
 ```bash
 uv run toprope-proxy --resolve --domain shop.domain.yaml --binding binding.yaml --store sqlite:shop.db
 ```
+
+The proxy also reads it back by itself: right after the answer is lost, when something is asked of the order
+again, and at each `--tick-every`. If the read-back shows that the call worked, the agent gets its answer. If it
+does not, or the read no longer shows a field it showed before, the server may still be working on it, so the call stays unknown until `--resolve` or a person
+decides. Say how long the server may take, and the proxy can settle that by itself too:
+
+```yaml
+    load: get_order          # read before each call: only an order as it was then shows that nothing happened
+    read_back: {tool: get_order, done: "answer.status == 'refunded'", settle_after: 5s}
+```
+
+An order that is as it was before the call, that long after its answer was lost, was not refunded. With 10
+seconds or less the proxy waits it out in the same call, and the agent is told to try again with a new key.
+Choose a time after which the server never still acts: if it does, a second call may act twice.
+It needs `load:`, and a call for which the order was not read just before (an action's second call, or one whose
+reaction called the server first) still waits for a person.
+`--resolve` waits for that time too; without `settle_after` it does not, so run it only once the server is done.
 
 `--resolve` reads back each unknown call:
 - **It happened:** its reply takes the read-back answer, and the order moves.

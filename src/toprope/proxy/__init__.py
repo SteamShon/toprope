@@ -27,8 +27,16 @@ The binding (YAML):
       get_order: {read: true}
       list_orders: {read: true}
     # `upstream: {…, screen: true}` says the server works a screen (ADR-0074 §3): what it answers is not
-    # taken as the result, only a read-back is. `read_back` may then add `unchanged: [fields]` and
-    # `settle_after: 2m`, and `done` may compare with `before`, the object as it was before the call
+    # taken as the result, only a read-back is. `read_back` may then add `unchanged: [fields]`, and
+    # `done` may compare with `before`, the object as it was before the call
+    # `read_back: {…, settle_after: 5s}` says how long the server may still work on a call after its answer is
+    # lost: an object as before the call, that long after, means that it did not happen
+    # `sync: {Order: {…, items: orders, page: page, pages: pages, query: true}}` names the list's field and its pages, and offers
+    # `list_orders_query`: one question over the whole list, answered at the gate (ADR-0076)
+    # `before_sums: true` there reads the whole list before each call whose rules add up its objects with `sum()`, each call of a batch too,
+    # and records it, links included: a total then holds what was changed outside the gate too (ADR-0077)
+    # a tool with `batch: true` is offered as `<tool>_batch` too: one request with many calls, each decided and
+    # sent by itself, in order (ADR-0075)
     # `upstream: {…, parallel: true}` says the server takes several calls at once: without it, one at a time
     sync: {Order: {list: list_orders, id: order_id}}    # read the server's objects: `toprope-proxy --sync` (ADR-0062)
     confirmed: {by: dana, at: "2026-11-10T09:00:00+00:00", sha256: 3f…}   # written by --confirm-binding
@@ -46,21 +54,30 @@ import json
 import os
 import re
 import threading
+import time
 import uuid
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from ..decl.reads import sums_deciding
 from ..errors import fixed
 from ..expr.deps import paths_read
 from ..kernel import UPSTREAM, Service, register_upstream
 from ..kernel.services import KernelServices, NotSent
 from ..types import Outcome
+from .lists import QUERY, ListError, ask, check_shape, describe, read_known, read_whole, tool_problems
 from .locks import Gate, StillRunning, StoreLock
 
+LONGEST = 120.0   # seconds the proxy waits for one answer of the server
+LOOK = 10.0       # seconds one read may take when the proxy looks by itself for what a call did
+PATIENCE = 10.0   # seconds a call that got no answer may wait for its `settle_after` before the agent is told
+BATCH = "_batch"     # the tool that takes many calls of `<tool>` (ADR-0075)
+MOST = 100           # calls in one such request
+AT_ONCE = 60.0       # seconds after which such a request starts no new call
 RUN = "run"       # the argument an executor's tools take the run's id in, when the binding names `run_status`
 JSON_TYPES = {"string": "string", "integer": "integer", "number": "number", "boolean": "boolean"}
 
@@ -78,9 +95,10 @@ class ToolBinding:
     result: dict[str, str] = field(default_factory=dict)   # answer field -> service type
     hidden: set[str] = field(default_factory=set)          # optional arguments the gate never sees: not offered
     load: str | None = None            # a read tool that returns an object the gate has not seen yet
-    # {tool, done}: how to find out an unknown outcome (ADR-0062 §3); for a screen also `unchanged` and
-    # `settle_after` (ADR-0074 §3)
+    # {tool, done, settle_after}: how to find out an unknown outcome (ADR-0062 §3); for a screen also
+    # `unchanged` (ADR-0074 §3)
     read_back: dict[str, Any] | None = None
+    batch: bool = False                # also offer `<tool>_batch`: many calls, each decided by itself (ADR-0075)
 
 
 def digest(upstream: Any, tools: Any, sync: Any = None) -> str:
@@ -97,7 +115,8 @@ class Binding:
     tools: dict[str, ToolBinding]
     digest: str = ""                   # of `upstream`, `tools` and `sync` as loaded
     confirmed: dict[str, Any] | None = None   # {by, at, sha256}: who confirmed which content
-    sync: dict[str, dict[str, str]] = field(default_factory=dict)   # object type -> {list, id} (ADR-0062 §1)
+    # object type -> {list, id} (ADR-0062 §1), and {items, page, pages, query} (ADR-0076)
+    sync: dict[str, dict[str, Any]] = field(default_factory=dict)
 
     @property
     def screen(self) -> bool:
@@ -160,16 +179,21 @@ class Binding:
                                    "keep only `upstream`, `tools`, `sync` and the `confirmed` record `toprope-proxy "
                                    "--confirm-binding` writes"))
         sync = data.get("sync") or {}
-        if not (isinstance(sync, dict) and all(isinstance(v, dict) and set(v) == {"list", "id"} for v in sync.values())):
+        if not isinstance(sync, dict):
             raise SystemExit(fixed(f"the binding {path}: `sync` maps an object type to `{{list: <read tool>, id: <field>}}`",
                                    "give each object type the read tool that lists them and the field that holds the id"))
+        for obj, spec in sync.items():
+            try:
+                check_shape(str(obj), spec)
+            except ValueError as e:
+                raise SystemExit(f"the binding {path}: {e}") from None
         conf = data.get("confirmed")
         if conf is not None and not (isinstance(conf, dict) and {"by", "at", "sha256"} <= set(conf)):
             raise SystemExit(fixed(f"the binding {path}: `confirmed` is not a confirmation record",
                                    "remove it, and let a person confirm with `toprope-proxy --confirm-binding`"))
         tools = {}
         known = {"read", "action", "target", "new_id", "target_value", "text_numbers", "params", "result",
-                 "load", "read_back"}   # `hidden` is computed
+                 "load", "read_back", "batch"}   # `hidden` is computed
         for name, spec in data["tools"].items():
             spec = spec or {}
             bad = sorted(set(spec) - known) if isinstance(spec, dict) else ["(not a mapping)"]
@@ -183,6 +207,9 @@ class Binding:
                                        "name the read tool that shows whether the call happened, and the check over "
                                        "`answer` and `params` that says it did; for a screen, also `unchanged` and "
                                        "`settle_after`"))
+            if not isinstance(tb.batch, bool):
+                raise SystemExit(fixed(f"the binding {path}: tool {name}'s `batch` is not true or false",
+                                       f"write `batch: true` to offer {name}{BATCH} too, or leave it out"))
             keep = (tb.read_back or {}).get("unchanged", [])
             if not (isinstance(keep, list) and all(isinstance(x, str) and x for x in keep)):
                 raise SystemExit(fixed(f"the binding {path}: tool {name}'s `unchanged` is a list of fields",
@@ -263,7 +290,7 @@ class Upstream:
             return cls(str(spec["url"]))
         return cls(stdio_params(spec))
 
-    def _run(self, coro: Any, timeout: float = 120) -> Any:
+    def _run(self, coro: Any, timeout: float = LONGEST) -> Any:
         return asyncio.run_coroutine_threadsafe(coro, self._loop).result(timeout=timeout)
 
     def tools(self) -> dict[str, Any]:
@@ -271,6 +298,12 @@ class Upstream:
 
     def call(self, tool: str, args: dict[str, Any]) -> Any:
         return self._run(self.client.call_tool(tool, args), self.wait)
+
+    def within(self, seconds: float) -> Upstream:
+        """The same server, waited for no longer than this."""
+        one = copy.copy(self)
+        one.wait = min(self.wait, seconds)
+        return one
 
     def close(self) -> None:
         try:
@@ -301,8 +334,11 @@ def typed(value: Any, kind: str | None) -> Any:
     if not isinstance(value, str):
         return value
     v = value.strip()
-    if kind == "integer" and v.lstrip("+-").isdigit():
-        return int(v)
+    if kind == "integer" and v.isascii() and v.lstrip("+-").isdigit():
+        try:
+            return int(v)
+        except ValueError:                 # `--5`
+            return value
     if kind == "number":
         try:
             n = float(v)
@@ -367,6 +403,21 @@ class _Away:
         with self._gate.away():
             return self._upstream.call(tool, args)
 
+    def within(self, seconds: float) -> _Away:
+        return _Away(self._upstream.within(seconds), self._gate)
+
+
+@contextmanager
+def _then_held(ex: Any) -> Iterator[None]:
+    """Afterwards, take the reactions that were held behind a call the proxy has now settled by itself:
+    nobody runs `--resolve` for it any more."""
+    try:
+        yield
+    finally:
+        if ex.looked:
+            ex.looked = []
+            ex.retry_held()
+
 
 @contextmanager
 def one_call(ex: Any, lock: Any) -> Iterator[Any]:
@@ -402,12 +453,15 @@ def register(binding: Binding, tools: dict[str, Any], d: Any) -> list[str]:
     what the agent is offered. Every argument the agent can send must be one the gate sees (the
     target, or an action param) and the call passes on (the effect's `with`); an optional one
     that is neither is not offered. Returns the problems, each with its fix."""
-    problems = _run_status_problems(d, binding, tools)
+    problems = _run_status_problems(d, binding, tools) + tool_problems(binding.sync, binding.tools, tools)
     for name, tb in binding.tools.items():
         if name not in tools:
             problems.append(fixed(f"the binding names {name}, which the upstream server does not offer",
                                   f"use one of {', '.join(sorted(tools))}"))
             continue
+        if tb.batch and f"{name}{BATCH}" in tools:
+            problems.append(fixed(f"tool {name} has `batch: true`, but the server has a tool named {name}{BATCH} of its own",
+                                  "leave `batch` out"))
         hint = getattr(getattr(tools[name], "annotations", None), "read_only_hint", None)
         if tb.read:
             if hint is not True:
@@ -542,6 +596,10 @@ def check(d: Any, binding: Binding, *, confirmation: bool = True) -> list[str]:
             problems.append(fixed(f"tool {name}: action {tb.action} {'creates' if a.creates else 'targets'} an object",
                                   f"name its argument with `{'new_id' if a.creates else 'target'}:`"))
     for name, tb in binding.tools.items():
+        if tb.batch and (tb.read or binding.screen):
+            problems.append(fixed(f"tool {name} has `batch: true`, but " + (
+                                  "it only reads" if tb.read else "each call that works a screen takes long, and is looked at by itself"),
+                                  "leave `batch` out"))
         if tb.read_back:
             rb = tb.read_back["tool"]
             if not (rb in binding.tools and binding.tools[rb].read):
@@ -549,7 +607,13 @@ def check(d: Any, binding: Binding, *, confirmation: bool = True) -> list[str]:
                                       f"bind {rb} as a read-only tool"))
             try:
                 from ..expr import parse
-                reads = paths_read(parse(tb.read_back["done"]))
+                from ..expr.ast import Call
+                from ..expr.text import nodes
+                tree = parse(tb.read_back["done"])
+                if any(isinstance(n, Call) and n.name == "sum" for n in nodes(tree)):
+                    problems.append(fixed(f"tool {name}: read_back `done` uses sum(), which is for a domain's rules",
+                                          "compare the fields the read tool returns with `params`"))
+                reads = paths_read(tree)
                 roots = {"answer", "params", *(["before"] if binding.screen else [])}
                 if (other := sorted({p.root for p in reads} - roots)):
                     problems.append(fixed(f"tool {name}: read_back `done` reads {', '.join(other)}",
@@ -561,15 +625,28 @@ def check(d: Any, binding: Binding, *, confirmation: bool = True) -> list[str]:
             except Exception as e:                                   # noqa: BLE001
                 problems.append(fixed(f"tool {name}: read_back `done` does not parse ({e})",
                                       "write a check over `answer` (the read tool's answer) and `params` (the call's)"))
-            if not binding.screen and (only := sorted({"unchanged", "settle_after"} & set(tb.read_back))):
-                problems.append(fixed(f"tool {name}: read_back has {', '.join(only)}, which only a screen uses",
+            if not binding.screen and "unchanged" in tb.read_back:
+                problems.append(fixed(f"tool {name}: read_back has unchanged, which only a screen uses",
                                       "set `upstream.screen: true` if the server works a screen, or remove it"))
+            if not binding.screen and "settle_after" in tb.read_back and (tb.new_id or tb.load != rb):
+                problems.append(fixed(f"tool {name}: read_back has settle_after, but the object is not read before the call, so "
+                                      "nothing can show that the call did not happen",
+                                      "leave settle_after out: a tool that creates an object has nothing to read before" if tb.new_id
+                                      else f"add `load: {rb}`, or leave settle_after out"))
     if binding.screen:
         problems += _screen_problems(d, binding)
+    for action in sorted(n for n, a in d.actions.items() if any((e.call or "").startswith(UPSTREAM) for e in a.effects)):
+        for s in sums_deciding(d, action):
+            if s.link and d.links[s.link].cardinality.endswith("-to-many") and binding.sync.get(s.item, {}).get("before_sums"):
+                problems.append(fixed(f"{s.where} adds up the {s.item} objects by their link {s.link}, which names many, and `before_sums` cannot "
+                                      "tell from a list whether it names them all",
+                                      f"add them up by a link to one, or leave `before_sums` out of the `sync` of {s.item}"))
     for obj, spec in binding.sync.items():
         if obj not in d.objects:
             problems.append(fixed(f"sync names {obj}, which the declaration does not have",
                                   f"use one of {', '.join(sorted(d.objects))}"))
+        if spec["list"] not in binding.tools and spec.get("query"):
+            continue                       # only the question is offered; `register` asks the server whether it reads
         if not (spec["list"] in binding.tools and binding.tools[spec["list"]].read):
             problems.append(fixed(f"sync lists {obj} with {spec['list']}, which the binding does not mark `read: true`",
                                   f"bind {spec['list']} as a read-only tool"))
@@ -654,13 +731,44 @@ def _goes_to(cell: Any) -> set[str]:
 DRIFT = "drift:"
 
 
+def names_link(ex: Any, obj_type: str, k: str, v: Any) -> bool:
+    """Whether the server's field `k` says which object the link `k` names: the id of one recorded here as its
+    type, or null where the link may be empty. A name or a number that is no such id says nothing, and neither
+    does a list for a link to many: it may hold a part (ADR-0077 §3)."""
+    link = ex.d.links.get(k)
+    if link is None or link.from_ != obj_type or link.cardinality.endswith("-to-many"):
+        return False
+    if v is None:
+        return not link.required
+    found = ex.lookup(str(v)) if isinstance(v, (str, int)) and not isinstance(v, bool) and v != "" else None
+    return found is not None and found[0] == link.to
+
+
+def _adds(ex: Any, sums: list[Any], link: str, target: str, named: Any) -> bool:
+    """Whether a sum over the referrers by `link` may be over those of `named`: yes when it cannot be told."""
+    from ..expr import EvalError, evaluate
+    from ..semantics.interpreter import ObjectView
+    found = ex.lookup(target)
+    for s in [s for s in sums if s.link == link]:
+        try:
+            of = ObjectView(ex.d, found[0], found[1], ex.lookup)
+            if len(s.over.args) == 2:
+                of = evaluate(s.over.args[1], ex._model.interp._env(of, None, {}))
+            if of["id"] == str(named):
+                return True
+        except (EvalError, KeyError, TypeError):
+            return True
+    return False
+
+
 def record_from_server(ex: Any, obj_type: str, oid: str, raw: dict[str, Any], source: str,
                        text_numbers: bool = False) -> dict[str, Any]:
     """Record one object as the server describes it. A new object is recorded as the server's (a
     system fixture). For one the gate has, the facts that changed are recorded as read from the
     server. The stage stays the gate's: a different stage on the server is drift, recorded in
-    `drift:<id>`. While a call on the object is open its stage is not compared: the call may be
-    why it differs (ADR-0074 §2). Returns {result: loaded | refreshed | unchanged, changed, drift}.
+    `drift:<id>`. A field named as a link of the object to one other, with the id of one recorded here, is
+    recorded as that link; anything else there leaves the link as it was, and is named in `left` (ADR-0077 §3). While a call on the object is open its stage is not compared: the call may be
+    why it differs (ADR-0074 §2). Returns {result: loaded | refreshed | unchanged, changed, drift, left}.
     Raises ValueError, with its fix, when the server's description cannot be checked."""
     from ..semantics.model import SYSTEM
     from ..semantics.types import Event
@@ -668,12 +776,15 @@ def record_from_server(ex: Any, obj_type: str, oid: str, raw: dict[str, Any], so
     field_ = ex.d.transitions[obj_type].field if obj_type in ex.d.transitions else None
     data = {k: typed(v, obj.properties[k].type) if text_numbers else v
             for k, v in raw.items() if k in obj.properties}
+    linked = {k: v for k, v in raw.items() if k in ex.d.links and ex.d.links[k].from_ == obj_type and k not in obj.properties}
+    data |= {k: None if v is None else str(v) for k, v in linked.items() if names_link(ex, obj_type, k, v)}
+    left = sorted(k for k in linked if k not in data)
     found = ex.lookup(oid)
     have = found[1] if found else {}
     new = {k: v for k, v in data.items() if not (k == field_ and found)}   # the stage is the gate's
     merged = {**have, **new}
     missing = [k for k, sp in obj.properties.items() if not sp.optional and merged.get(k) is None]
-    bad = [k for k, v in new.items() if v is not None and not _fits(obj.properties[k], v)]
+    bad = [k for k, v in new.items() if k in obj.properties and v is not None and not _fits(obj.properties[k], v)]
     if missing or bad:
         raise ValueError(fixed(f"{oid} from {source} cannot be checked: " + "; ".join(
             [*(f"no {k}" for k in missing), *(f"{k}={new[k]!r} is not a valid {obj.properties[k].type or 'value'}"
@@ -683,7 +794,7 @@ def record_from_server(ex: Any, obj_type: str, oid: str, raw: dict[str, Any], so
             "with their declared types; nothing was sent"))
     if not found:
         ex.seed(obj_type, {"id": oid, **new})
-        return {"result": "loaded", "changed": sorted(new), "drift": None}
+        return {"result": "loaded", "changed": sorted(new), "drift": None, "left": left}
     changed = {k: v for k, v in new.items() if have.get(k) != v}
     if changed:
         ex.store.append(oid, ex.store.version(oid), [Event(
@@ -700,7 +811,7 @@ def record_from_server(ex: Any, obj_type: str, oid: str, raw: dict[str, Any], so
             drift = None                       # a person kept the gate's stage against this very difference
         elif not (last is not None and last.type == "DriftObserved" and same):
             _drift_event(ex, oid, obj_type, "DriftObserved", {**drift, "field": field_, "source": source})
-    return {"result": "refreshed" if changed else "unchanged", "changed": sorted(changed), "drift": drift}
+    return {"result": "refreshed" if changed else "unchanged", "changed": sorted(changed), "drift": drift, "left": left}
 
 
 def _fits(spec: Any, v: Any) -> bool:
@@ -732,30 +843,57 @@ def drift_of(ex: Any, oid: str) -> dict[str, Any] | None:
     return dict(evs[-1].payload)
 
 
+def cautions(d: Any, binding: Binding) -> list[str]:
+    """What a person should know of the rules that add up other objects (ADR-0077 §3). Nothing here stops the proxy."""
+    out: list[str] = []
+    for action, a in sorted(d.actions.items()):
+        calls = any((e.call or "").startswith(UPSTREAM) for e in a.effects)
+        if not calls and all(r.startswith("external:") or r == "system" for r in (getattr(r, "role", r) for r in a.actor)):
+            continue                       # it records what the server answered
+        for s in sums_deciding(d, action):
+            if not calls and s.where.startswith("invariants."):
+                continue
+            for t in s.types:
+                if calls and binding.sync.get(t, {}).get("before_sums"):
+                    continue
+                out.append(fixed(f"{s.where} adds up what was last recorded here of each {t}, so a change made outside the gate is not in it",
+                                 f"set `before_sums: true` in the binding's `sync` of {t}, or run `toprope-proxy --sync` often" if calls else
+                                 f"run `toprope-proxy --sync` often: {action} calls no tool of the server, so nothing is read before it"))
+            if s.link is None:
+                owner = d.links[s.over.attrs[-1]].from_
+                back = sorted(k for k, l in d.links.items() if l.from_ == s.item and l.to == owner and not l.cardinality.endswith("-to-many"))
+                of = ".".join((s.over.root, *s.over.attrs[:-1]))
+                out.append(fixed(f"{s.where} adds up the list {s.over.dotted()}, which holds a new {s.item} only once something records it there",
+                                 f"write `referrers('{back[0]}', {of})` instead" if back else
+                                 f"declare a link from {s.item} to {owner}, and write `referrers('LINK', {of})` instead"))
+    return list(dict.fromkeys(out))
+
+
+def _text_numbers(binding: Binding, name: str) -> bool:
+    """Whether what the list tool `name` answers has numbers written as text."""
+    return any(t.text_numbers for n, t in binding.tools.items() if n == name or t.load == name)
+
+
 def sync(ex: Any, binding: Binding, upstream: Upstream) -> dict[str, Any]:
     """Read every object the binding's list tools name (ADR-0062 §1): new ones are recorded as the
     server's, changed facts as read from it, a different stage as drift, and objects the server no
-    longer lists as missing (recorded, not removed). `held` lists the objects with an open call,
-    whose stage was not compared (ADR-0074 §2)."""
+    longer lists as missing (recorded, not removed). `held` lists the objects with a call that is not
+    settled: their stage is not compared, and if the server did not answer, nothing the list says of them is recorded, since it may be
+    from before that call (ADR-0074 §2, ADR-0077 §3). `unsteady`, when there, names the types whose list moved
+    during both readings: one may have been missed, so none is called missing (ADR-0076 §1)."""
     report: dict[str, Any] = {"loaded": [], "refreshed": [], "drift": [], "held": [], "missing": [], "unreadable": []}
+    again = []                                       # rows with a link to an object that was not recorded yet
     for obj_type, spec in sorted(binding.sync.items()):
-        res = upstream.call(spec["list"], {})
-        if getattr(res, "is_error", False):
-            raise RuntimeError(fixed(f"{spec['list']} could not list {obj_type}: {answer(res).get('result')}",
-                                     "check the list tool on the server, then sync again; nothing was recorded"))
-        data = answer(res)
-        items = data.get("items") if isinstance(data.get("items"), list) else data.get("result")
-        if not isinstance(items, list):
-            raise RuntimeError(fixed(f"{spec['list']} did not answer with a list of {obj_type}",
-                                     "make it return a list of objects, or `{items: [...]}`"))
-        listed = set()
-        text = any(t.text_numbers for t in binding.tools.values() if t.load == spec["list"])
-        for item in items:
-            oid = str(item.get(spec["id"])) if isinstance(item, dict) and item.get(spec["id"]) is not None else None
-            if oid is None:
-                report["unreadable"].append({"type": obj_type, "item": item, "why": f"no `{spec['id']}`"})
+        known = [oid for oid, _ in ex._model.scan(obj_type)]
+        listed, unsteady = read_known(upstream, obj_type, spec, known)       # before anything is recorded
+        if unsteady:
+            report["unsteady"] = [*report.get("unsteady", []), obj_type]
+        text = _text_numbers(binding, spec["list"])
+        report["unreadable"] += [{"type": obj_type, "item": item, "why": f"no `{spec['id']}`"} for item in listed.bare]
+        for oid, item in listed.rows.items():
+            if oid in known and ex.unanswered(oid):         # the row may be from before that call
+                report["held"].append(oid)
                 continue
-            listed.add(oid)
             try:
                 r = record_from_server(ex, obj_type, oid, item, spec["list"], text)
             except ValueError as e:
@@ -763,16 +901,21 @@ def sync(ex: Any, binding: Binding, upstream: Upstream) -> dict[str, Any]:
                 continue
             if r["result"] in ("loaded", "refreshed"):
                 report[r["result"]].append(oid)
+            if r["left"]:
+                again.append((obj_type, oid, item, spec["list"], text))
             if r["drift"]:
                 report["drift"].append({"id": oid, **r["drift"]})
             if unknown_effects(ex, oid):
                 report["held"].append(oid)
-        for oid, _ in ex._model.scan(obj_type):
-            if oid not in listed:
-                report["missing"].append(oid)
-                evs = ex.store.read(DRIFT + oid)
-                if not evs or evs[-1].type != "MissingOnServer":
-                    _drift_event(ex, oid, obj_type, "MissingOnServer", {"source": spec["list"]})
+        for oid in [k for k in known if k not in listed.rows and not unsteady]:
+            report["missing"].append(oid)
+            evs = ex.store.read(DRIFT + oid)
+            if not evs or evs[-1].type != "MissingOnServer":
+                _drift_event(ex, oid, obj_type, "MissingOnServer", {"source": spec["list"]})
+    for obj_type, oid, item, name, text in again:
+        r = record_from_server(ex, obj_type, oid, item, name, text)
+        if r["result"] == "refreshed" and oid not in report["loaded"] and oid not in report["refreshed"]:
+            report["refreshed"].append(oid)
     return report
 
 
@@ -879,7 +1022,7 @@ def guard(ex: Any, binding: Binding, upstream: Upstream, audit: str | Path | Non
         return one
 
     def before(action: str, target: str, actor: Any) -> Outcome | None:
-        ex.readings = {}
+        ex.readings, ex.unread = {}, None
         a = ex.d.actions[action]
         tools = [e.call[len(UPSTREAM):] for e in a.effects if (e.call or "").startswith(UPSTREAM)]
         read = set()
@@ -890,16 +1033,19 @@ def guard(ex: Any, binding: Binding, upstream: Upstream, audit: str | Path | Non
             read.add(tb.load)
             why = load(name, tb, a.object_type, target, actor.id)
             if why is not None:
-                return Outcome("rejected", "unreadable", why, held=True)
+                ex.unread = why[0]
+                return Outcome("rejected", "unreadable", why[1], held=True)
+        if tools and (out := read_summed(action, target, actor.id)) is not None:
+            return out
         if (dr := drift_of(ex, target)) is not None:               # the gate's stage may no longer be true
             return Outcome("denied", "drift", fixed(
                 f"Refused: {target} drifted, its stage is {dr['gate']!r} here and {dr['server']!r} on the server",
                 f"a person decides with `toprope-proxy --resolve-drift {target} --keep gate|server`"), held=True)
         return None
 
-    def load(name: str, tb: ToolBinding, obj_type: str, target: str, who: str) -> str | None:
-        """Read the object, so the gate decides on what the server says now
-        (`record_from_server`). Returns why it could not."""
+    def load(name: str, tb: ToolBinding, obj_type: str, target: str, who: str) -> tuple[str, str] | None:
+        """Read the object, so the gate decides on what the server says now (`record_from_server`). Returns
+        why it could not: `unreachable` (no answer), `changing`, or `unreadable` (asking again does not help)."""
         try:
             for _ in range(3):
                 seen = ex.store.version(target)
@@ -907,21 +1053,21 @@ def guard(ex: Any, binding: Binding, upstream: Upstream, audit: str | Path | Non
                 if ex.store.version(target) == seen:
                     break                     # else a timer or a reaction moved it meanwhile: this may be older than that
             else:
-                return fixed(f"{name}: {target} kept changing here while {tb.load} read it",
-                             "ask again in a moment; nothing was sent")
+                return "changing", fixed(f"{name}: {target} kept changing here while {tb.load} read it",
+                                         "ask again in a moment; nothing was sent")
         except Exception as e:                                    # noqa: BLE001 - no answer: refuse, fail closed
-            return fixed(f"{name}: could not read {target} with {tb.load} ({type(e).__name__}: {e})",
-                         "ask again when the server answers; nothing was sent")
+            return "unreachable", fixed(f"{name}: could not read {target} with {tb.load} ({type(e).__name__}: {e})",
+                                        "ask again when the server answers; nothing was sent")
         if getattr(res, "is_error", False):
-            return fixed(f"{name}: {tb.load} could not read {target}: {answer(res).get('result')}",
-                         f"check that {target} exists on the server; nothing was sent")
+            return "unreadable", fixed(f"{name}: {tb.load} could not read {target}: {answer(res).get('result')}",
+                                       f"check that {target} exists on the server; nothing was sent")
         ex.readings[(target, tb.load)] = res
         try:
             if binding.screen and not tb.target_value:
                 _is_page_of(binding, obj_type, target, answer(res), tb.load)
             r = record_from_server(ex, obj_type, target, answer(res), tb.load, tb.text_numbers)
         except ValueError as e:
-            return str(e)
+            return "unreadable", str(e)
         if r["result"] == "loaded":
             audit_line(audit, {"tool": tb.load, "caller": who, "loaded": target, "for": name})
         elif r["result"] == "refreshed":
@@ -931,10 +1077,99 @@ def guard(ex: Any, binding: Binding, upstream: Upstream, audit: str | Path | Non
             audit_line(audit, {"tool": tb.load, "caller": who, "drift": target, field_: r["drift"]})
         return None
 
+    def read_summed(action: str, target: str, who: str) -> Outcome | None:
+        """Read the whole list of each type the action's rules add up, where the binding asks for it (`before_sums`,
+        ADR-0077 §3), and record it. Returns why the call may not be made on it. What is
+        wrong with a row goes to the audit log, not to the caller, who may not see that object (ADR-0073)."""
+        def note(kind: str, detail: str | None = None) -> None:
+            ex.unread = kind
+            if detail is not None:
+                audit_line(audit, {"tool": name, "caller": who, "for": action, "unreadable": detail})
+        sums = sums_deciding(ex.d, action)
+        owners = {ex.d.links[s.link].to for s in sums if s.link}          # first: a row may name one that is new
+        wanted = {t for s in sums for t in s.types} | owners
+        for obj_type in sorted((t for t in wanted if binding.sync.get(t, {}).get("before_sums")), key=lambda t: (t not in owners, t)):
+            spec, links = binding.sync[obj_type], sorted({s.link for s in sums if s.item == obj_type and s.link})
+            name, text = spec["list"], _text_numbers(binding, spec["list"])
+            for _ in range(3):
+                seen = {oid: ex.store.version(oid) for oid, _ in ex._model.scan(obj_type)}
+                try:
+                    listed, _grew = read_whole(upstream, obj_type, spec)
+                except ListError as e:
+                    note("unreachable", str(e))
+                    return Outcome("rejected", "unreadable", fixed(f"{action} adds up every {obj_type}, and {name} could not be read whole; nothing was sent",
+                              "ask again in a moment; if it stays, `toprope-proxy --sync` and the audit log say why"), held=True)
+                rows = {str(row[spec["id"]]): row for row in listed}
+                facts = dict(rows)
+                for (oid, _tool), res in ex.readings.items():          # just read by itself: the list only adds what that left out
+                    if oid in rows and obj_type == ex.d.actions[action].object_type:
+                        said = answer(res)
+                        facts[oid] = {k: v for k, v in rows[oid].items() if k not in said
+                                      or k in ex.d.links and not names_link(ex, obj_type, k, said[k])}
+                moved, open_, got = False, [], {"loaded": [], "refreshed": [], "drift": []}
+                again = []
+                for oid, row in facts.items():
+                    if oid in seen and ex.unanswered(oid):              # the row may be from before that call
+                        open_.append(oid)
+                        continue
+                    if ex.store.version(oid) != seen.get(oid, 0):      # it changed here meanwhile: the row may be older
+                        moved = True
+                        continue
+                    try:
+                        r = record_from_server(ex, obj_type, oid, row, name, text)
+                    except ValueError as e:
+                        note("unreadable", str(e))
+                        return Outcome("rejected", "unreadable", fixed(f"a {obj_type} from {name} cannot be checked, and {action} adds up every one; nothing was sent",
+                                  f"see which and why with `toprope-proxy --sync` or in the audit log, and correct it on the server or in {name}"), held=True)
+                    if r["left"]:
+                        again.append(oid)
+                    if r["result"] in got:
+                        got[r["result"]].append(oid)
+                    if r["drift"]:
+                        got["drift"].append(oid)
+                for oid in again:                                      # one it names may have come after it
+                    record_from_server(ex, obj_type, oid, facts[oid], name, text)
+                if any(got.values()):
+                    audit_line(audit, {"tool": name, "caller": who, "for": action, **{k: v for k, v in got.items() if v}})
+                for oid, row in rows.items():
+                    if lost := [k for k in links if k not in row or not names_link(ex, obj_type, k, row[k])]:
+                        to = ex.d.links[lost[0]].to
+                        note("unreadable", f"{oid}: {lost[0]}={row.get(lost[0])!r}")
+                        return Outcome("rejected", "unreadable", fixed(f"{name} does not say which {to} recorded here a {obj_type} belongs to, so what {action} "
+                                  "adds up may miss it; nothing was sent",
+                                  f"make {name} return `{lost[0]}`, the id of the {to}, for every {obj_type}; if it does, record every {to} "
+                                  f"too, with `sync` of {to} and `toprope-proxy --sync`"), held=True)
+                for oid in open_:
+                    # the gate's record holds what the call was to do: the total counts it there, and the check for unsettled calls
+                    # sees it. One that the server still has elsewhere is in a total that does not count it here
+                    have = ex.lookup(oid)[1]
+                    if any(have.get(k) != rows[oid][k] and _adds(ex, sums, k, target, rows[oid][k]) for k in links):
+                        return ex.another_unsettled(action)
+                if not moved:
+                    break
+            else:
+                note("changing")
+                return Outcome("rejected", "unreadable", fixed(f"{obj_type} objects kept changing here while {name} read them", "ask again in a moment; nothing was sent"), held=True)
+        return None
+
+    def summed_drift(cmd: Any) -> Outcome | None:
+        """A sum that reads a stage may not trust an object whose stage differs on the server."""
+        staged = {s.item for s in sums_deciding(ex.d, cmd.action)
+                  if s.item in ex.d.transitions and (s.reads is None or (s.item, ex.d.transitions[s.item].field) in s.reads)}
+        if not staged:
+            return None
+        _, reads = ex._model.preview(cmd)
+        for kind, oid in sorted(reads):
+            if kind == "object" and oid != cmd.target and drift_of(ex, oid) is not None and ex.lookup(oid)[0] in staged:
+                return Outcome("denied", "drift", fixed(       # which one is not said: the caller may not see it (ADR-0073)
+                    f"Refused: a rule of {cmd.action} adds up objects by their stage, and one has another stage on the server",
+                    "a person finds it with `toprope-proxy --sync` and decides with `--resolve-drift <id> --keep gate|server`"), held=True)
+        return None
+
     def before_send(p: Any, read: dict[tuple[str, str], Any]) -> tuple[Any, str | None]:
         """Raises NotSent when the object could not be read: the call waits, and is tried again.
         Returns what to keep with the call: `before`, the fields a read-back will look at as they are now, and
-        for a screen the names of all the fields the page `shows`. For a screen, also why the call
+        the names of all the fields it `shows`. For a screen, also why the call
         may not be sent: a read-back could not tell what it did (ADR-0074 §3)."""
         name, oid = p.event.payload["service"][len(UPSTREAM):], p.event.stream
         tb = binding.tools.get(name)
@@ -956,9 +1191,9 @@ def guard(ex: Any, binding: Binding, upstream: Upstream, audit: str | Path | Non
         looked_at = [p for p in paths_read(check_) if p.root in ("answer", "before")]
         fields = {*(p.attrs[0] for p in looked_at if p.attrs), *tb.read_back.get("unchanged", [])}
         kept = ans if any(not p.attrs for p in looked_at) else {k: ans[k] for k in sorted(fields) if k in ans}
-        if not binding.screen:
-            return {"before": kept}, None
         kept = {"before": kept, "shows": sorted(ans)}
+        if not binding.screen:
+            return kept, None
         if gone := [k for k in tb.read_back.get("unchanged", []) if k not in ans]:
             return kept, fixed(f"{rb} does not show {', '.join(gone)}, which must stay unchanged; nothing was sent",
                                f"make {rb} return it, or take it out of `unchanged`")
@@ -977,14 +1212,48 @@ def guard(ex: Any, binding: Binding, upstream: Upstream, audit: str | Path | Non
         return kept, None
 
     def read_back(box: Any, p: Any) -> None:
-        try:
-            _find_out(ex, binding, upstream, p.id, box.resolution(p.id, "effect"), box)
-        except Exception:                                         # noqa: BLE001 - it stays unknown, and is read again
-            pass
+        def look() -> str:
+            """Why it is still open, or nothing."""
+            try:
+                r = _find_out(ex, binding, server(), p.id, box.resolution(p.id, "effect"), box, by_itself=True)
+            except Exception as e:                                # noqa: BLE001 - it stays unknown, and is read again
+                return f"{type(e).__name__}: {e}"
+            if isinstance(r, str):
+                return r
+            ex.looked = [*ex.looked, r]
+            audit_line(audit, {"read_back": p.id, "object": p.event.stream, "happened": r["happened"]})
+            return ""
+        if binding.screen:
+            if box.resolution(p.id, "effect").payload.get("code") == "unconfirmed":      # else its run may still be going
+                look()
+            return
+        tb = binding.tools.get(p.event.payload["service"][len(UPSTREAM):])
+        if tb is None or not tb.read_back or not (why := look()) or why.startswith("TimeoutError"):   # it hangs
+            return
+        wait = duration(tb.read_back.get("settle_after"))
+        if wait is not None and wait <= PATIENCE and box.resolution(p.id, "effect").payload.get("code") == "unknown":
+            with ex.gate.away() if ex.gate is not None else nullcontext():
+                time.sleep(wait)
+            look()
 
+    def look_again(oid: str | None) -> dict[str, Any] | None:
+        from ..handoff import open_effects, waiting_effects
+        if not (oid is None or open_effects(ex.store, oid) or (binding.screen and waiting_effects(ex.store, oid))):
+            return None
+        r = resolve_unknown(ex, binding, server(), oid=oid, again=True)
+        if oid is not None:                                       # a tick writes its own, and takes the held reactions
+            settled = [*r["happened"], *r["did_not_happen"]]
+            ex.looked = [*ex.looked, *settled]
+            for s in settled:
+                audit_line(audit, {"read_back": s["effect"], "object": s["object"], "happened": s["happened"]})
+        return r
+
+    def server() -> Any:
+        return upstream if binding.screen else upstream.within(LOOK)    # an executor takes its time to read a page
     ex.before_call, ex.before_send, ex.read_back = before, before_send, read_back
+    ex.after_read = summed_drift
     ex.for_call, ex.parallel = for_call, binding.parallel
-    ex.look_again = (lambda oid: resolve_unknown(ex, binding, upstream, oid=oid, again=True)) if binding.screen else None
+    ex.look_again = look_again if any(tb.read_back for tb in binding.tools.values()) else None
 
 
 def _done(tb: ToolBinding) -> Any:
@@ -1031,11 +1300,22 @@ def build_proxy(ex: Any, binding: Binding, upstream: Upstream, credentials: Any,
     from mcp.server.mcpserver import MCPServer
     from mcp.server.mcpserver.exceptions import ToolError
     from mcp.server.mcpserver.tools import Tool
+    from mcp.types import ToolAnnotations
     from pydantic import Field, create_model
 
-    from ..adapters.mcp import _RawArgs, _StrictArgs
+    from ..adapters.mcp import _RawArgs, _StrictArgs, describe_rules
     from ..handoff import EFFECT_PREFIX, OPEN, WAITING, effect_id
 
+    class Told(ToolError):
+        """What an agent is told of a gated call that is not done. `kind` is the list a request for many
+        calls puts it in (ADR-0075 §3), with `why` in place of the whole text where that is enough. `stop`: the
+        next call would wait for the same server in vain, so such a request starts none (§4)."""
+
+        def __init__(self, kind: str, text: str, why: str | None = None, stop: bool = False):
+            super().__init__(text)
+            self.kind, self.why, self.stop = kind, why or text, stop
+
+    many: list[Tool] = []                      # the `<tool>_batch` and `<list>_query` tools
     offered = upstream.tools()
     guard(ex, binding, upstream, audit)
     shared_ex, lock = ex, lock or threading.Lock()
@@ -1066,54 +1346,64 @@ def build_proxy(ex: Any, binding: Binding, upstream: Upstream, credentials: Any,
                 if res.is_error:
                     raise ToolError(str(answer(res).get("result")))
                 return answer(res)
-            ikey = args.pop("idempotency_key", None) or hashlib.sha256(
-                json.dumps([caller.actor.id, name, args], sort_keys=True, default=str).encode()).hexdigest()[:32]
+            ikey = args.pop("idempotency_key", None) or default_key(caller.actor.id, name, args)
             target = tb.target_value or args.get(tb.new_id or tb.target or "")
             if target is None:
-                raise ToolError(fixed(f"{name} needs `{tb.new_id or tb.target}`, the object it acts on",
+                raise Told("refused", fixed(f"{name} needs `{tb.new_id or tb.target}`, the object it acts on",
                                       f"call it again with `{tb.new_id or tb.target}`"))
             action = shared_ex.d.actions[tb.action]
             params = {p: args[arg] for p in action.params
                       if (arg := tb.params.get(p, p)) in args and args[arg] is not None}
-            with one_call(shared_ex, lock) as ex:
-                if ex.look_again is not None:             # a screen may show by now what an earlier call did
+            with one_call(shared_ex, lock) as ex, _then_held(ex):
+                if ex.look_again is not None:             # the server may show by now what an earlier call did
                     ex.look_again(str(target))
+                    if not ex.store.claimed((caller.actor.id, tb.action, str(target), f"proxy:{ikey}")) and (
+                            twin := _worked_unsaid(ex, caller.actor.id, tb.action, str(target), params)):
+                        _say(ex, caller.actor.id, str(target), twin)
+                        raise Told("refused", fixed(f"{name}: not sent. Your earlier call with the same arguments had got no answer; "
+                                              f"reading {target} back showed that it worked ({twin})",
+                                              "if that was this change, it is done; to make it once more, ask again"))
                 out = ex.submit(token, tb.action, str(target), params, f"proxy:{ikey}")
                 log({"tool": name, "caller": caller.actor.id, "args": args, "gated": True, "action": tb.action,
                      "status": out.status, "code": out.code})
                 if out.code == "in-progress":
-                    raise ToolError(fixed(f"{name}: the same call is still running", "ask again in a moment"))
+                    raise Told("unknown", fixed(f"{name}: the same call is still running", "ask again in a moment"))
                 if out.held:                              # before any rule was asked
-                    raise ToolError(out.reason)
+                    unread = getattr(ex, "unread", None) if out.code == "unreadable" else None
+                    raise Told("refused" if out.code == "drift" or unread == "unreadable" else "not_tried", str(out.reason),
+                               stop=unread == "unreachable")
                 if not out.ok:
-                    raise ToolError(fixed(f"Refused by the declaration ({out.code}): {out.reason}",
-                                          "if the declaration is wrong, a person changes it"))
+                    raise Told("refused", fixed(f"Refused by the declaration ({out.code}): {out.reason}",
+                                                "if the declaration is wrong, a person changes it"),
+                               str(out.reason).rsplit(" Fix: ", 1)[0])
                 requested = [e for e in out.events if e.type == "EffectRequested"
                              and e.payload.get("service") == f"{UPSTREAM}{name}"]
                 if not requested:
-                    raise ToolError(fixed(f"{name}: {tb.action} was recorded, but calls nothing upstream",
+                    raise Told("failed", fixed(f"{name}: {tb.action} was recorded, but calls nothing upstream",
                                           "check the declaration's effect for this action"))
                 res = ex.store.read(f"{EFFECT_PREFIX}{effect_id(requested[0])}")
                 if not res:                       # the outbox raised before it could answer
                     ex._dispatch_events(list(out.events))
                     res = ex.store.read(f"{EFFECT_PREFIX}{effect_id(requested[0])}")
                 raw = ex.services.last.pop(key(name, requested[0].payload.get("inputs") or {}), None)
+                if res and res[-1].type == "EffectSucceeded" and res[-1].payload.get("read_back"):
+                    _say(ex, caller.actor.id, str(target), effect_id(requested[0]))     # with this answer
             if res and res[-1].type == WAITING:
                 if (w := res[-1].payload.get("for")) is None:
-                    raise ToolError(fixed(f"{name} is not sent yet: {target} could not be read just before it "
+                    raise Told("unknown", fixed(f"{name} is not sent yet: {target} could not be read just before it "
                                           f"({effect_id(requested[0])})",
                                           "send the same call again, with the same key: it is sent once the read works. "
                                           "Or a person drops it with `toprope-proxy --resolve-unknown "
                                           f"{effect_id(requested[0])} --happened no`"))
-                raise ToolError(fixed(f"{name} is not sent yet: it waits for {w}, which is not settled",
+                raise Told("unknown", fixed(f"{name} is not sent yet: it waits for {w}, which is not settled",
                                       "do not ask again with a new key: `toprope-proxy --resolve` settles that one and "
                                       "then sends this"))
             if not res:
-                raise ToolError(fixed(f"{name} was allowed but not sent", "ask again; nothing was sent upstream"))
+                raise Told("not_tried", fixed(f"{name} was allowed but not sent", "ask again; nothing was sent upstream"))
             result = res[-1].payload.get("result") or {}
             eid = effect_id(requested[0])
             if binding.screen and res[-1].payload.get("code") == "unconfirmed" and res[-1].payload.get("ended"):
-                raise ToolError(fixed(f"{name} is not confirmed yet: the run ended, and reading {target} back did not "
+                raise Told("unknown", fixed(f"{name} is not confirmed yet: the run ended, and reading {target} back did not "
                                       f"confirm the change ({eid})",
                                       f"do not send it again: calls on {target} are held while it is read back, at the next "
                                       f"call on {target}, by `toprope-proxy --resolve` or its tick; if that never settles it, "
@@ -1121,27 +1411,31 @@ def build_proxy(ex: Any, binding: Binding, upstream: Upstream, credentials: Any,
             if binding.screen:                            # what was read back or decided, not what the executor said
                 raw = raw if isinstance(raw, Exception) else None
             if res[-1].payload.get("code") == "reply-refused":     # why is for `--resolve`: it may show hidden values (ADR-0073)
-                raise ToolError(fixed(f"{name}: the server answered, but {requested[0].payload['reply']} was refused, so the "
+                raise Told("unknown", fixed(f"{name}: its outcome is known, but {requested[0].payload['reply']} was refused, so the "
                                       f"gate has not recorded it ({eid})",
                                       "do not send it again: `toprope-proxy --resolve` reads it back, or a person decides "
                                       f"with `--resolve-unknown {eid} --happened yes|no`; calls on {target} are held "
                                       "until then"))
             if res[-1].type in OPEN and binding.run_status:
-                raise ToolError(fixed(f"{name}: the run did not say that it ended, so it may still be going ({eid})",
+                raise Told("unknown", fixed(f"{name}: the run did not say that it ended, so it may still be going ({eid})",
                                       "ask again later with the same key: whether the run ended is asked and "
                                       f"{target} is read back first, and nothing is sent twice. If that never settles it, a "
                                       f"person decides with `toprope-proxy --resolve-unknown {eid} --happened yes|no`"))
             if res[-1].type in OPEN:
                 why = (f"{type(raw).__name__}: {raw}" if isinstance(raw, Exception) else
                        res[-1].payload.get("reason") or "the proxy stopped during the call")
-                raise ToolError(fixed(f"{name}: the server did not answer ({why}); it may or may not have acted. "
-                                      f"Recorded as unknown ({effect_id(requested[0])})",
-                                      "`toprope-proxy --resolve` reads it back, or a person decides with "
-                                      f"`--resolve-unknown {effect_id(requested[0])} --happened yes|no`; calls on "
-                                      f"{target} are held until then"))
+                again = tb.read_back and any("before" in e.payload for e in res)     # else a look can settle nothing
+                first = (f"ask again in a moment with the same key: {target} is read back first, and nothing is sent twice. "
+                         "Or `toprope-proxy --resolve` reads it back, or a" if again else
+                         "`toprope-proxy --resolve` reads it back, or a" if tb.read_back else "a")
+                raise Told("unknown", fixed(f"{name}: the server did not answer ({why}); it may or may not have acted. "
+                                      f"Recorded as unknown ({eid})",
+                                      f"{first} person decides with `toprope-proxy --resolve-unknown {eid} --happened yes|no`; "
+                                      f"calls on {target} are held until then"))
             if res[-1].type == "EffectFailed":
                 why = (raw is not None and answer(raw).get("result")) or result.get("error") or res[-1].payload.get("reason")
-                raise ToolError(fixed(f"{name} {'changed nothing' if binding.screen else 'failed upstream'}: {why}", "to try again, call with a new `idempotency_key`"))
+                raise Told("failed", fixed(f"{name} {'changed nothing' if binding.screen else 'failed upstream'}: {why}",
+                                           "to try again, call with a new `idempotency_key`"), str(why).rsplit(" Fix: ", 1)[0])
             if raw is not None and not isinstance(raw, Exception):
                 return answer(raw)
             return {k: v for k, v in result.items() if k not in ("ok", "error")}   # answered before: as recorded
@@ -1157,19 +1451,155 @@ def build_proxy(ex: Any, binding: Binding, upstream: Upstream, credentials: Any,
             try:
                 return fn(**{k: v for k, v in kw.items() if v is not None})
             except StillRunning as e:
-                raise ToolError(str(e)) from None
+                raise Told("not_tried", str(e)) from None
 
+        if tb.batch and not tb.read:
+            many.append(batch(name, tb, schema, call, str(up.description or name)))
         return Tool(fn=call, name=name, description=str(up.description or name), parameters=schema,
                     fn_metadata=_RawArgs(arg_model=model, output_schema=out.output_schema,
                                          output_model=out.output_model, wrap_output=out.wrap_output),
                     is_async=False)
 
+    def batch(name: str, tb: ToolBinding, one: dict[str, Any], call: Any, about: str) -> Tool:
+        """`<tool>_batch` (ADR-0075): many calls of `name` in one request, each decided and sent by itself."""
+        item = {**one, "properties": {**one["properties"], "idempotency_key": {
+            "type": "string", "description": "Optional, this call's own. Needed only to make the same call more than once."}}}
+        takes, needs = item["properties"], set(item.get("required") or [])
+        named = tb.new_id or tb.target
+        kinds = ("refused", "failed", "unknown", "not_tried")
+
+        def run(calls: Any = None, idempotency_key: Any = None) -> dict[str, Any]:
+            if not (isinstance(calls, list) and 0 < len(calls) <= MOST):
+                raise ToolError(fixed(f"{name}{BATCH}: `calls` is a list of 1 to {MOST} calls of {name}; nothing was sent",
+                                      "send such a list, in parts if there are more"))
+            wrong = [str(i) for i, c in enumerate(calls, 1)
+                     if not (isinstance(c, dict) and needs <= {k for k, v in c.items() if v is not None} and set(c) <= set(takes))]
+            if wrong:
+                raise ToolError(fixed(f"{name}{BATCH}: call {', '.join(wrong)} does not have the arguments of {name}; nothing was sent",
+                                      f"give each call {', '.join(sorted(needs))}"
+                                      + (f", and only {', '.join(sorted(takes))}" if set(takes) != needs else ", and nothing else")))
+            calls = [{k: v for k, v in c.items() if v is not None and (v or k != "idempotency_key")} for c in calls]
+            same: dict[str, list[int]] = {}
+            for i, c in enumerate(calls, 1):
+                own = c.get("idempotency_key")            # two on one object with one key count as one call, whatever they ask
+                same.setdefault(json.dumps([c.get(named) if named else None, str(own)] if own else c, sort_keys=True, default=str), []).append(i)
+            if twice := [" and ".join(map(str, at)) for at in same.values() if len(at) > 1]:
+                raise ToolError(fixed(f"{name}{BATCH}: calls {'; '.join(twice)} are the same call, or have the same key; nothing was sent",
+                                      "leave one of them, or, to make each, give each its own `idempotency_key`"))
+            return each(calls, idempotency_key)
+
+        def each(calls: list[dict[str, Any]], idempotency_key: Any) -> dict[str, Any]:
+            until, stopped = time.monotonic() + AT_ONCE, None
+            of = [c.get(named) if named else None for c in calls]
+            done: list[dict[str, Any]] = []
+            rest: dict[str, dict[str, list[int]]] = {k: {} for k in kinds}
+            for i, c in enumerate(calls):
+                if stopped is None and time.monotonic() >= until:
+                    stopped = f"{AT_ONCE:.0f} seconds had passed; ask for these again"
+                if stopped is not None:
+                    rest["not_tried"].setdefault(stopped, []).append(i)
+                    continue
+                try:
+                    caller = shared_ex.identity.resolve(credentials())
+                    if caller is not None:
+                        if idempotency_key:                       # a new one makes every call new, with or without its own
+                            c = {**c, "idempotency_key": "batch:" + default_key(str(idempotency_key), name, c)}
+                        ikey = c.get("idempotency_key") or default_key(caller.actor.id, name, c)
+                        asked_before = shared_ex.store.claimed(
+                            (caller.actor.id, tb.action, str(tb.target_value or of[i]), f"proxy:{ikey}"))
+                except Exception as e:                            # noqa: BLE001 - what was done before it must still be said
+                    stopped = fixed(f"{type(e).__name__}: {e}; nothing was sent", "ask for these again")
+                    rest["not_tried"].setdefault(stopped, []).append(i)
+                    continue
+                if caller is None:                                # the caller, not the call
+                    stopped = fixed("Unknown or missing credentials", "connect with a token the proxy's identity knows")
+                    if i == 0:
+                        raise ToolError(stopped)
+                    rest["not_tried"].setdefault(stopped, []).append(i)
+                    continue
+                try:
+                    got, which = call(**c), _which(of, i, named)
+                    if "place" in got:                            # a field of the server's has the name of ours
+                        which["place"] = i + 1
+                    done.append({**which, **got, **which})
+                    continue
+                except Told as e:
+                    kind, why, stop = e.kind, e.why, e.stop
+                except Exception as e:                            # noqa: BLE001 - what was done before it must still be said
+                    kind, why, stop = "unknown", fixed(f"{type(e).__name__}: {e}", f"read {of[i]} before you ask again"), True
+                rest[kind].setdefault(why, []).append(i)
+                if stop or (kind == "unknown" and not asked_before):   # one asked again is only told again
+                    stopped = "not sent, since the server did not answer an earlier call here; ask for these again, without that one if it stays so"
+            return {"done": done, **{k: [{"why": why, **_which(of, at, named)} for why, at in rest[k].items()] for k in kinds}}
+
+        fields = {"calls": (Any, Field(None)), "idempotency_key": (Any, Field(None))}
+
+        def proto() -> dict[str, Any]: ...
+        out = Tool.from_function(proto, name=name).fn_metadata
+        rules = describe_rules(ex.d, tb.action or "", ex.d.actions[tb.action])
+        return Tool(fn=run, name=f"{name}{BATCH}", description=" ".join([
+                        f"Many calls of {name} in one request: use it for more than one. {about.rstrip('.')}.",
+                        "Each is decided by itself, in the order given, on what the ones before it changed; those refused "
+                        "do not stop the rest, and what is done stays done.", *rules,
+                        "The answer puts every call in one list: done, refused, failed, unknown (it may have happened: do not "
+                        "send it another way), or not_tried (nothing was sent: ask for these again)."]),
+                    parameters={"type": "object", "required": ["calls"], "properties": {
+                        "calls": {"type": "array", "minItems": 1, "maxItems": MOST, "items": item},
+                        "idempotency_key": {"type": "string", "description": (
+                            "Optional. With the same key, a call already made is not made again, wherever it is in the list. Give a "
+                            "new one to try a refused or failed call again.")}}},
+                    fn_metadata=_RawArgs(arg_model=create_model(f"{name}BatchArgs", __base__=_StrictArgs, **fields),
+                                         output_schema=out.output_schema, output_model=out.output_model, wrap_output=out.wrap_output),
+                    is_async=False)
+
+    def query(obj: str, spec: dict[str, Any]) -> Tool:
+        """`<list>_query` (ADR-0076): one question over the server's whole list, answered here."""
+        name = spec["list"]
+        about, schema = describe(ex.d, obj, spec)
+        text = _text_numbers(binding, name)
+
+        def run(**question: Any) -> dict[str, Any]:
+            caller = shared_ex.identity.resolve(credentials())
+            if caller is None:
+                raise ToolError(fixed("Unknown or missing credentials", "connect with a token the proxy's identity knows"))
+            log({"tool": f"{name}{QUERY}", "caller": caller.actor.id, "args": question, "gated": False})
+            if not shared_ex.may_read(obj, None, caller):
+                raise ToolError(fixed(f"{obj} is hidden from you", "ask someone who may read it"))
+            try:
+                return ask(ex.d, obj, spec, upstream, question, lambda p: shared_ex.may_read(obj, p, caller), text)
+            except (ValueError, ListError) as e:
+                raise ToolError(str(e)) from None
+
+        def proto() -> dict[str, Any]: ...
+        out = Tool.from_function(proto, name=name).fn_metadata
+        fields = {k: (Any, Field(None)) for k in schema["properties"]}
+        return Tool(fn=run, name=f"{name}{QUERY}", description=about, parameters=schema, annotations=ToolAnnotations(read_only_hint=True),
+                    fn_metadata=_RawArgs(arg_model=create_model(f"{name}QueryArgs", __base__=_StrictArgs, **fields),
+                                         output_schema=out.output_schema, output_model=out.output_model, wrap_output=out.wrap_output),
+                    is_async=False)
+
+    many += [query(obj, spec) for obj, spec in binding.sync.items() if spec.get("query") and spec["list"] in offered]
+    tools = [make(n, tb) for n, tb in binding.tools.items() if n in offered and offered_to_agents(ex.d, tb)]
     return MCPServer(name=f"toprope-proxy:{ex.d.domain}",
                      instructions=(f"The tools of an existing server, under the Toprope declaration '{ex.d.domain}' "
                                    f"v{ex.d.version}: each call is checked against its rules before it is sent, "
                                    "and recorded."),
-                     tools=[make(n, tb) for n, tb in binding.tools.items()
-                            if n in offered and offered_to_agents(ex.d, tb)], **server_kwargs)
+                     tools=[*tools, *many], **server_kwargs)
+
+
+def default_key(who: str, tool: str, args: dict[str, Any]) -> str:
+    """The key of a call sent without one: the same caller, tool and arguments count as one call."""
+    return hashlib.sha256(json.dumps([who, tool, args], sort_keys=True, default=str).encode()).hexdigest()[:32]
+
+
+def _which(of: list[Any], at: int | list[int], named: str | None) -> dict[str, Any]:
+    """Which call(s) of a request an entry is about: by the object, and by the place in the request where
+    the object does not tell."""
+    ids = [of[i] for i in ([at] if isinstance(at, int) else at)]
+    out: dict[str, Any] = {} if named is None else {named: ids[0] if isinstance(at, int) else ids}
+    if named is None or any(of.count(x) > 1 for x in ids):
+        out["place"] = at + 1 if isinstance(at, int) else [i + 1 for i in at]
+    return out
 
 
 # -- unknown outcomes (ADR-0062 §3) -----------------------------------------------------------------
@@ -1332,6 +1762,8 @@ def decide_done(node: Any, roots: dict[str, Any], text_numbers: bool = False) ->
         if (bound := bound_name(n)) is not None:
             if bound in env.roots:
                 raise EvalError(f"{n.name}(): {bound!r} is already a name here; bind another")
+            if n.name == "sum":
+                raise _CannotTell("sum() is not for `done`")
             items = value(n.args[0], env)
             if not isinstance(items, (list, tuple)):
                 raise _CannotTell(f"{name(n.args[0])}: there is no list to look through")
@@ -1354,8 +1786,8 @@ def resolve_unknown(ex: Any, binding: Binding, upstream: Upstream, *, oid: str |
                     again: bool = False) -> dict[str, Any]:
     """Read back every open call (on `oid`, or any object) whose tool names `read_back` (ADR-0062 §3,
     ADR-0074 §2). Then send the calls that waited for one, and take the reactions that were held.
-    `again` is the proxy's own repeated look at a screen: it leaves alone a call known to have
-    happened whose reply was refused (each try is recorded), and held reactions, which a tick takes."""
+    `again` is the proxy's own look, when something is asked of the object: it leaves alone a call known
+    to have happened whose reply was refused (each try is recorded), and held reactions, which a tick takes."""
     from ..handoff import EFFECT_PREFIX, OPEN, WAITING, Outbox
     box = Outbox(ex)
     report: dict[str, Any] = {"happened": [], "did_not_happen": [], "still_unknown": [], "sent": [], "waiting": []}
@@ -1378,7 +1810,7 @@ def resolve_unknown(ex: Any, binding: Binding, upstream: Upstream, *, oid: str |
                 r = "another call on it is still running"
             else:
                 try:
-                    r = _find_out(ex, binding, upstream, eid, last)
+                    r = _find_out(ex, binding, upstream, eid, last, by_itself=again)
                 except Exception as e:                              # noqa: BLE001 - one that fails does not stop the others
                     r = f"{type(e).__name__}: {e}"
         if isinstance(r, str):
@@ -1391,6 +1823,56 @@ def resolve_unknown(ex: Any, binding: Binding, upstream: Upstream, *, oid: str |
     if not again:
         report["reactions"] = ex.retry_held()
     return report
+
+
+def _differs(tb: ToolBinding, ans: dict[str, Any], before: dict[str, Any]) -> bool:
+    """Whether a field that `done` looks at is not as it was before the call."""
+    def at(data: Any, attrs: tuple[str, ...]) -> Any:
+        for k in attrs:
+            data = data.get(k) if isinstance(data, dict) else None
+        return data
+    return any(at(ans, p.attrs) != at(before, p.attrs) for p in paths_read(_done(tb)) if p.root in ("answer", "before"))
+
+
+def _server_says(ex: Any, tb: ToolBinding, eid: str, says: bool | str, ans: dict[str, Any], asked: Any, params: dict[str, Any],
+                 text: bool, by_itself: bool) -> bool | str:
+    """What a read-back settles a call to a server that is no screen as, or why it settles nothing.
+    The server may still be working on a call whose answer was lost, so "not yet" is no "did not happen":
+    - with `settle_after`, only an object as it was before the call, that long after the answer was lost. If
+      nobody recorded how it was, a person decides;
+    - without it, only when a person runs `--resolve`, as before.
+    When the proxy looks by itself, `done` proves nothing if it held before the call already."""
+    from ..handoff import EFFECT_PREFIX
+    if isinstance(says, str):
+        return says
+    evs = ex.store.read(f"{EFFECT_PREFIX}{eid}")
+    before = next((e.payload["before"] for e in evs if "before" in e.payload), None)
+    shown = {k for e in evs for k in e.payload.get("shows", [])}
+    gone = shown - set(ans)
+    if says:
+        if by_itself and shown and gone == shown:
+            return "the read shows nothing of what it showed before: it may be an error"
+        if by_itself and (gone := gone - {p.attrs[0] for p in paths_read(_done(tb)) if p.root == "answer" and p.attrs}):
+            return f"the read no longer shows {', '.join(sorted(gone))}, which it showed before: it may be an error"
+        if by_itself and (before is None or decide_done(_done(tb), {"answer": before, "params": params}, text) is True):
+            return "nothing shows that it is this call's doing: `done` held before it too, or the object was not read then"
+        return True
+    wait = duration(tb.read_back.get("settle_after"))
+    if wait is None:
+        return ("the server may still be working on it, and the binding does not say for how long (`settle_after`)"
+                if by_itself else False)
+    if before is None:
+        return "what the object was before the call was not recorded; a person decides"
+    if gone:
+        return f"the read no longer shows {', '.join(sorted(gone))}, which it showed before: it may be an error"
+    if _differs(tb, ans, before):
+        return "the object is neither as before the call nor as the call leaves it"
+    lost = next((e.at for e in evs if e.type == "EffectUnknown"), None)
+    since = (asked - lost).total_seconds() if lost else (asked - evs[-1].at).total_seconds() - LONGEST     # the proxy died in it
+    if since < wait:
+        return (f"the object is as before, and the server may take {tb.read_back['settle_after']} after its answer is lost"
+                + ("" if lost else f" ({LONGEST:.0f} s after it was sent: the proxy stopped during it)"))
+    return False
 
 
 def _screen_says(ex: Any, tb: ToolBinding, eid: str, says: bool | str, ans: dict[str, Any], asked: Any) -> bool | str:
@@ -1408,12 +1890,7 @@ def _screen_says(ex: Any, tb: ToolBinding, eid: str, says: bool | str, ans: dict
     if says is True:
         return True
 
-    def at(data: Any, attrs: tuple[str, ...]) -> Any:
-        for k in attrs:
-            data = data.get(k) if isinstance(data, dict) else None
-        return data
-    looked_at = [p for p in paths_read(_done(tb)) if p.root in ("answer", "before")]
-    if any(at(ans, p.attrs) != at(before, p.attrs) for p in looked_at):
+    if _differs(tb, ans, before):
         return f"the object is neither as before the call nor as the call leaves it{f' ({says})' if says else ''}"
     shows = next((e.payload["shows"] for e in evs if "shows" in e.payload), [])
     if gone := [k for k in shows if k not in ans]:                 # another page: it is no sign of anything
@@ -1450,9 +1927,36 @@ def _not_submitted(said: dict[str, Any]) -> dict[str, Any]:
                            "deal with what it names, then send the call again with a new key")}
 
 
+def _worked_unsaid(ex: Any, who: str, action: str, target: str, params: dict[str, Any]) -> str | None:
+    """The last upstream call on `target`, if `who` asked for it with this action and these params, a
+    read-back found that it worked, and nobody told them. Asked for again under a new key, it is more
+    likely the same change than another one."""
+    from ..handoff import EFFECT_PREFIX, effect_id
+    evs = ex.store.read(target)
+    e = next((e for e in reversed(evs) if e.type == "EffectRequested" and e.payload["service"].startswith(UPSTREAM)), None)
+    if e is None or e.actor.get("id") != who or ex.store.claimed(_said(who, target, effect_id(e))):
+        return None
+    asked = next((c for c in reversed(evs) if c.version < e.version and c.payload.get("action")), None)
+    if asked is None or (asked.payload["action"], asked.payload.get("params")) != (action, params):
+        return None
+    last = ex.store.read(f"{EFFECT_PREFIX}{effect_id(e)}")[-1:]
+    return effect_id(e) if last and last[0].type == "EffectSucceeded" and last[0].payload.get("read_back") else None
+
+
+def _said(who: str, target: str, eid: str) -> tuple[str, str, str, str]:
+    return who, "told-it-worked", target, eid
+
+
+def _say(ex: Any, who: str, target: str, eid: str) -> None:
+    """Remember that `who` knows that this call worked."""
+    if ex.store.claim(_said(who, target, eid)) is None:
+        ex.store.remember(_said(who, target, eid), Outcome("ok"))
+
+
 def _find_out(ex: Any, binding: Binding, upstream: Upstream, eid: str, last: Any,
-              box: Any = None) -> dict[str, Any] | str:
-    """Settle one open call, or say why it stays open."""
+              box: Any = None, by_itself: bool = False) -> dict[str, Any] | str:
+    """Settle one open call, or say why it stays open. `by_itself`: nobody ran `--resolve`, the proxy looks
+    on its own, maybe right after the answer was lost."""
     from ..handoff import OPEN, Outbox
     pl = last.payload
     tool, oid = str(pl.get("service") or "")[len(UPSTREAM):], pl["object"]
@@ -1490,6 +1994,8 @@ def _find_out(ex: Any, binding: Binding, upstream: Upstream, eid: str, last: Any
             says = decide_done(_done(tb), roots, text)
             if binding.screen and known is None:
                 says = _screen_says(ex, tb, eid, says, ans, asked)
+            elif known is None:
+                says = _server_says(ex, tb, eid, says, ans, asked, pl.get("inputs") or {}, text, by_itself)
         except Exception as e:                                      # noqa: BLE001 - still no answer: stays unknown
             says = f"{type(e).__name__}: {e}"
         if says is True and reply is not None:                      # never `id`: it names what was read, not what is made

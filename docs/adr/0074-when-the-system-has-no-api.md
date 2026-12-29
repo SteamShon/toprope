@@ -296,6 +296,29 @@ the call, as an event of its own (`EffectReportedByPerson`), so no rule or repor
      - With `run_status`, an answer that is an error does not mean the run ended, so the proxy asks.
      - Anything else the tool answers counts as `unknown`. When it does not answer, or answers with an
        error, nothing is settled: it may be busy with that run. It is asked again at the next look.
+     **As built (after stage 2, for a server that is no screen):**
+     - The proxy reads a call back by itself: when its answer is lost, when something is asked of its object
+       or of an object whose rule reads it, and at each tick. Before, only `--resolve` did.
+     - By itself it settles "it happened" when `done` holds and did not hold before the call. "It did not
+       happen" needs `settle_after`, which such a binding may now name too: the object is as it was before,
+       that long after the answer was lost. Without it the call stays unknown, as it did.
+     - How the object was is known only when it was read for this call. It is not for a tool that creates an object
+       or has no `load` of the read-back's tool (`settle_after` is refused there), nor for an action's second call
+       or one whose reaction called upstream first. A person decides those, unless `done` shows it to `--resolve`.
+     - A read that no longer shows a field it showed before settles nothing: it may be an error sent as data.
+       If the call itself removes such a field, `--resolve` settles it.
+     - Each of these reads waits 10 seconds at most. Within one call none follows a read that got no answer in time.
+     - Whoever settled it: when a read-back found that a caller's last call on an object worked and the caller was not
+       told, asking for the same change under a new key says so once, and sends nothing. Asked again, it is a
+       new change. For a screen too.
+     - Reactions held behind the call are tried once a look has settled it, for a screen too. One whose object is in
+       use then waits for a tick or `--resolve`, as in stage 2b.
+     - `--resolve` waits for `settle_after` too where it is named. Where it is not, it settles a false `done`
+       as "did not happen" at once, as before.
+     - A `settle_after` of 10 seconds or less is waited out in the call itself, with the store let go and the
+       object held, so the agent gets a definite answer. It is not waited out for a longer one.
+     - A call whose proxy died has no time at which its answer was lost. It counts from when it was sent, plus
+       the 120 seconds a proxy waits for an answer. Times are the machine's clock: set forward, it settles early.
   3. An example executor (Playwright, a written procedure) in front of a stand-in console, and
      evidence.
   4. A person as the executor, in the shell.
@@ -314,7 +337,8 @@ the call, as an event of its own (`EffectReportedByPerson`), so no rule or repor
   the page's elements rather than its picture, where possible, makes this less likely.
 - **Other bindings.** Without `screen: true`, an upstream's answer is still its result, and a false
   `done` still means it did not happen. What changes for them is §2's repairs. A call that lands after
-  `--resolve` read it back can therefore still be settled wrongly there. Stage 2 does not change that: `run_status` is for a screen.
+  `--resolve` read it back can therefore still be settled wrongly there, unless the binding names
+  `settle_after`. `run_status` is for a screen.
 
 ## Rejected
 

@@ -165,7 +165,7 @@ world:                      # the expert's examples; the compiler grows a small 
 - `check` uses a small expression language: paths, comparison, `in` / `not in`, `and` / `or` /
   `not`, list literals, `+` / `-` / `*` on numbers (`*` binds tighter; ADR-0058), `count`, `exists`, `now`,
   `days_since`, `hours_since`, `minutes_since`, quantifiers over a list (`all(XS, x, P)`,
-  `any(XS, x, P)`, `count(XS, x, P)`), `referrers('LINK')`, `subset(A, B)` and `same(A, B)` (ADR-0059:
+  `any(XS, x, P)`, `count(XS, x, P)`), `sum(XS, x, E)` (ADR-0077), `referrers('LINK')` and `referrers('LINK', OBJECT)`, `subset(A, B)` and `same(A, B)` (ADR-0059:
   see *Quantifiers and reverse references* below). `+` also joins a
   string with a string or an integer (ADR-0024); floats, booleans, null and lists
   are refused. The set operators and boolean combinators were added by ADR-0010. Any further
@@ -632,9 +632,33 @@ preconditions:
 - `all(XS, x, P)`, `any(XS, x, P)`, `count(XS, x, P)`: `x` is bound in `P` only. It is a bare name, not
   a root and not bound outside. An empty list gives `true`, `false`, `0`. A null list, or a `P` that is
   not a boolean, fails closed.
+- `sum(XS, x, E)` adds the number `E` of every item, and `sum(XS, x, E, P)` of the items where `P` holds, so a total can be
+  limited (ADR-0077): `sum(target.account.campaigns, c, c.budget - c.morning) + params.change <= 5000`. An empty list gives `0`, an
+  object the list names twice is added once, and decimals count as they are written, in a sum and in `+`, `-` and `*` (`0.1 + 0.2` is `0.3`). A null list or an `E`
+  that is not a number fails closed.
+  - The declaration check (`toprope-run check`) warns when no action changes a property the sum reads (`sum-never-moves`): the sum
+    would never move.
+  - It has no calendar day: "today" is a property the domain holds. It is not for a binding's `done`.
+  - Behind a proxy, sum over `referrers('LINK', OBJECT)` rather than over a list some object keeps
+    (`target.account.campaigns`): an object made in the console is in no kept list. A field of the server's answer named as a link to
+    one object, with the id of one recorded here (`account: A-1`), is recorded as that link, whether or not a rule adds anything up. A name, or
+    a list for a link to many, leaves the link as it was.
+  - `before_sums: true` in the binding's `sync` of a type reads its whole list before each call whose rules add up its objects, in a
+    `<tool>_batch` too, so a long list and many calls ask the server a lot. When the list cannot be read whole, or a row does not name a recorded object by the link the sum goes by, nothing is
+    sent: give the linked type a `sync` too. Without it a sum holds what was last recorded; `toprope-proxy --check` warns of that. It reads for `sum()` only, not for
+    `count`, `any` or `all`. The list is trusted as
+    the server gives it, even if it lags. An object the server no longer lists still counts, so a rule that asks for a *minimum* total may
+    count one that is gone. A reaction's `when` is decided on what is recorded.
+- When the list is a many-link and an object it names is not recorded, all four refuse, whatever the
+  others say: the one left out may be the one that breaks the rule (ADR-0077). The refusal names it to one who may read it
+  (one by an actor's `where` does not). Behind a proxy, `toprope-proxy --sync` records it, if the binding's `sync` has its type.
+  So an invariant over the objects of a list also refuses to create one the list already names: create it first, then list it. `count(XS)`, without a predicate, still counts only
+  the recorded ones, so it fits "at least one"; for "at most", write `count(XS, x, true)`.
 - `referrers('LINK')`: the objects whose `LINK` names the object the check is about. `LINK` must point
-  to its type. Not allowed in invariants (`referrers-in-invariant`): an invariant over other objects is
+  to its type. `referrers('LINK', OBJECT)` asks the same of another object, such as `referrers('account', target.account)`; it
+  refuses when that object is null or not recorded (ADR-0077). An action that creates an object cannot ask it of `target`, which is not made yet (`referrers-on-create`). TLC leaves this second form out. Not allowed in invariants (`referrers-in-invariant`): an invariant over other objects is
   a cross invariant, which needs a reservation.
+  It finds only recorded objects, and cannot tell that one is missing.
 - Linked objects and referrers are read as they are at that moment, with no isolation (ADR-0015).
 - `subset(A, B)` and `same(A, B)` compare lists of strings or numbers.
 - `hours_since(T)` and `minutes_since(T)` are fractional, like `days_since(T)`.
@@ -915,6 +939,10 @@ reactions:
 - Nothing is rolled back: a refused reaction is recorded as a refused attempt.
 - A reaction's command may trigger reactions, to a depth of 3. Beyond that, an attempt
   `reaction-depth` is recorded.
+- When `when` ranges over an object that is not recorded (ADR-0077), after the change,
+  the reaction does not run, and an attempt `ReactionUndecided` on the changed object says which type was
+  missing. Nothing takes it again. A held reaction stays held until it can be told.
+  A `when` that could not be told before the change counts as not true then, so the reaction may run a second time.
 - `do` acts on the type `to` reaches, lists `system`, and needs no param.
 
 ## Functions

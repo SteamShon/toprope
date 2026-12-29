@@ -6,7 +6,7 @@ this page); plans live in [`roadmap.md`](roadmap.md) and the milestone and exper
 Every PR into `develop` or an `umbrella/*` branch fixes any line here it makes untrue, or says
 why not; each release trims it ([`AGENTS.md`](../AGENTS.md), "Progress").
 
-Updated: 2026-12-27 · Cleaned for release: `v0.5.0`
+Updated: 2026-12-29 · Cleaned for release: `v0.6.0`
 
 Legend: ✅ done · 🟡 in part · ⬜ not started
 
@@ -25,6 +25,19 @@ Legend: ✅ done · 🟡 in part · ⬜ not started
 
 No link has a verdict yet: every row of the README
 [claim-status table](../README.md#claim-status) is `untested`.
+
+## Shipped in `v0.6.0`
+
+- **A rule can limit a total** (ADR-0077, #404–#408): `sum()`, over a list or over `referrers('LINK', OBJECT)`. With `before_sums: true` the proxy
+  reads the other objects before the call, and it records links the server's answers name. `count`, `any` and `all` refuse over an object that is not
+  recorded. Measured with agents under one limit ([results](experiments/gate-sum-results.md)): the gate held it in 80 of 80 runs, a prompt that says to read
+  the list before each raise in 73, and one with the rule only in 39.
+- **Many calls in one request** (ADR-0075, #398): `batch: true`. With the rules only in the gate, bulk changes cost 52% less than with a prompt alone (large
+  model; small: 29%).
+- **One question over a server's whole list** (ADR-0076, #401): `query: true`. It costs 62% less than reading the list (small model: 57%). `--sync` reads every page.
+- **A call that got no answer is read back by the proxy itself** (#395).
+- **What the gate costs and saves is measured** (#394, #396, #399, #402; [results](experiments/gate-cost-results.md)): with the rules in the prompt too, about
+  2% more dollars, and no broken rule.
 
 ## Shipped in `v0.5.0`
 
@@ -187,17 +200,24 @@ Not started. Plans: [`roadmap.md`](roadmap.md).
 9. ADR-0074, systems without an API: stages 1 and 2 are shipped, tried only against a simulated console.
    Stages 3 and 4 (an example executor, a person as the executor) wait for a domain that has such a
    system.
-10. Measure what the gate costs and saves: the same model and tasks with the original tools alone and with
-    Toprope in front of them (tokens, time, correct results, broken rules). Then decide on operations as
-    tools for agents, reads made for a task, and `sum`.
+10. TLC on limits over a total: a rule that goes over two links (`target.account.campaigns`) and `referrers('LINK', OBJECT)` are left out of
+    its model today, and the report says so (ADR-0077 §5). The harness and tests cover them.
 
 ## Left from reviews
 
 Each item names the PR it came from and the review date. The PR that resolves an item deletes
-it; each release's cleanup PR handles items older than one release. At `v0.5.0` every item below
-is still true and kept: #389, #390 and #391 changed only the proxy and what it runs on, they resolved the
-store lock's item (#235), and each other item waits on M0b, an ADR or later work.
+it; each release's cleanup PR handles items older than one release. At `v0.6.0` every item below
+is still true and kept: the proxy's changes since `v0.5.0` touched none of what the older items name, and each waits on M0b, an ADR
+or later work.
 
+- **The harness stops on a `check` rule over a param** (found 2026-12-29 by ADR-0077's review): with the default levels, `toprope-harness`
+  raises "an agent caller needs a principal and a grant" for a declaration that has one. `model,execution` alone run. Older than `sum`.
+- **False harness findings, older than `sum`** (found by the same review): a policy `check` over a param gives `param:` findings on a correct
+  declaration, and so does a kept list (`target.store.products`) together with a reservation.
+- **An operation's fan-out** (found 2026-12-29 with ADR-0077's first point): `for_each` over a many-link leaves out an object that is
+  not recorded, takes the step for the others, and says nothing. A quantifier now refuses there; the fan-out needs its own decision.
+- **ADR-0076's code** (review 2026-12-29): the question tool's description and example name every declared property, also one a
+  role may not read. It cannot happen until `read` can be declared (ADR-0073); fix it together with that.
 - Examples (`world.fixtures`) carry no provenance in schema v1, so an example an agent adds from an answer is never confirmed by a person; the answer log keeps it. A schema change (provenance on fixtures, and the review listing them) needs an ADR (#220, 2026-11-10)
 - `toprope-proxy` (#240, review 2026-11-10): a binding's confirmation is a record in the binding file
   (who, when, the hash of what it binds), so it fails on any change, but an agent that can write
@@ -207,7 +227,12 @@ store lock's item (#235), and each other item waits on M0b, an ADR or later work
   imperatives without one ("Keep PRs small") are missed, and some descriptive sentences ("these
   cannot be enforced") become questions. A sentence parser, or a model behind the same port, could
   do better; the interview covers the gap until then.
-- `toprope-proxy` (#391, review 2026-12-27), so before it too: without `screen: true`, a server still working
+- `<tool>_batch` (ADR-0075, review 2026-12-29): a call recorded but not sent, because the proxy died between, is taken for one asked
+  before, so a request that sends it and gets no answer goes on to the next. Nothing is sent twice.
+- `toprope-proxy` (#395, review 2026-12-28): a call set off beside a reaction that called upstream first, or an
+  action's second call, has no record of its object before it, so a person decides when `--resolve` cannot. A tick on
+  a server that hangs waits 10 seconds for each open call.
+- `toprope-proxy` (#391, review 2026-12-27), so before it too: without `settle_after` in the binding, a server still working
   on a call whose proxy died or stopped waiting may be read too early by `--resolve`, which then records "did
   not happen" (ADR-0074, Consequences).
 - `toprope-proxy` (#390, review 2026-12-26): it does not start when a bound action has an actor rule with
@@ -227,6 +252,8 @@ store lock's item (#235), and each other item waits on M0b, an ADR or later work
   and keeps a stage field optional if the source does; the interview asks which stage comes first,
   but the draft does not mark the guess. Auto Ontology's certification does not reach the draft
   (its Ossie export drops it; a reader for its REST API could carry it).
+- **Not from a review (gate-cost, 2026-12-27)**: outside `screen: true`, `read_back` cannot compare with
+  `before`, so a call that changes a value by an amount can only be read back if the server shows its last change.
 
 ## Open questions
 

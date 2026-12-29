@@ -16,7 +16,9 @@ from datetime import datetime, timezone
 from typing import Any
 
 from ..decl.models import Action, ActorRule, Deny, Domain, Invariant
-from ..expr import Env, EvalError, evaluate, parse, paths_read
+from ..decl.reads import fields_read
+from ..expr import Call, Env, EvalError, Linked, NotRecorded, evaluate, parse, paths_read
+from ..expr.text import nodes, unparse
 from ..errors import fixed
 from ..kernel import service as kernel_service
 from . import refusals
@@ -29,8 +31,11 @@ Lookup = Callable[[str], "tuple[str, dict[str, Any]] | None"]
 class ObjectView(Mapping):
     """An object's state where link fields resolve to the linked objects' state."""
 
-    def __init__(self, domain: Domain, obj_type: str, state: Mapping[str, Any], lookup: Lookup):
-        self._d, self._t, self._s, self._lookup = domain, obj_type, state, lookup
+    def __init__(self, domain: Domain, obj_type: str, state: Mapping[str, Any], lookup: Lookup,
+                 partial: bool = False):
+        """`partial`: a quantifier may speak of the recorded objects alone. Only for a comparison of
+        two declarations on their examples; never where something is decided."""
+        self._d, self._t, self._s, self._lookup, self._partial = domain, obj_type, state, lookup, partial
 
     def _link(self, name: str):
         link = self._d.links.get(name)
@@ -44,15 +49,18 @@ class ObjectView(Mapping):
         if link is None or v is None:
             return v
         if isinstance(v, list):
-            # Dangling or wrong-type ids are dropped, so count() never counts them (fail closed).
-            return [x for x in (self._view(link.to, i) for i in v) if x is not None]
+            # Dangling or wrong-type ids are dropped, so count(XS) never counts them, and kept as
+            # `missing`, so a quantifier refuses rather than speak of a part (ADR-0077).
+            got = [(i, self._view(link.to, i)) for i in v]
+            missing = () if self._partial else tuple(dict.fromkeys(str(i) for i, x in got if x is None))
+            return Linked([x for _, x in got if x is not None], link.to, missing, self._t)
         return self._view(link.to, v)
 
     def _view(self, obj_type: str, oid: str) -> Any:
         found = self._lookup(oid)
         if found is None or found[0] != obj_type:
             return None
-        return ObjectView(self._d, obj_type, found[1], self._lookup)
+        return ObjectView(self._d, obj_type, found[1], self._lookup, self._partial)
 
     def __iter__(self):
         return iter(self._s)
@@ -126,6 +134,8 @@ class Interpreter:
         # How a person takes a step an agent is refused, in this deployment (for the self domains,
         # the human request): added to such refusals' fix. None: the fix says only to ask a person.
         self.person_route: str | None = None
+        # The harness plans a case on an instance that stands in for its example: `referrers()` then reads that one.
+        self.own_first = False
         # Every object of a type, (id, state): set by the model, read by `referrers()` (ADR-0059).
         self.scan: Callable[[str], list[tuple[str, dict[str, Any]]]] | None = None
         # What a decision reads beyond its target, while `ReferenceModel.preview` asks: each
@@ -153,12 +163,46 @@ class Interpreter:
                 value = evaluate(p, env)
             except EvalError:
                 continue
+            if isinstance(value, (Linked, ObjectView)) and len(value):     # linked objects, not a value to show
+                continue
             owner = self._owner(obj, p.attrs) if obj is not None else None
             if (owner is not None and actor is not None and self.may_read is not None
                     and not self.may_read(owner[0], owner[1], actor, principal)):
                 value = refusals.Hidden(self._readers(*owner))
             out.append((p.dotted(), value))
+        return out + self._sums(check, env, obj, actor, principal)
+
+    def _sums(self, check: str, env: Env, obj: str | None, actor: Actor | None,
+              principal: Actor | None) -> list[tuple[str, Any]]:
+        """What each `sum()` of the check comes to, for one who may read all it adds (ADR-0077 §4)."""
+        out: list[tuple[str, Any]] = []
+        for n in dict.fromkeys(nodes(self._expr(check))):
+            if not (isinstance(n, Call) and n.name == "sum"):
+                continue
+            if actor is not None and self.may_read is not None:
+                read = fields_read(self.d, n, {"target": obj})        # what cannot be told is not shown
+                if read is None or not all(self.may_read(t, p, actor, principal) for t, p in read):      # type: ignore[arg-type]
+                    continue
+            try:
+                out.append((unparse(n), evaluate(n, env)))
+            except EvalError:
+                continue
         return out
+
+    def _not_recorded(self, reason: str, check: str, env: Env, actor: Actor | None,
+                      principal: Actor | None = None, layer: tuple[str, str] | None = None) -> str | None:
+        """The refusal when a check failed because objects it ranges over are not recorded here
+        (ADR-0077), else None. It names them only to one who may read both them and the object
+        whose list names them."""
+        try:
+            evaluate(self._expr(check), env)
+        except NotRecorded as e:
+            shown = (actor is None or self.may_read is None
+                     or all(self.may_read(t, None, actor, principal) for t in (e.obj, e.owner)))    # type: ignore[arg-type]
+            return refusals.not_recorded(reason, e.obj, e.ids if shown else (), layer)
+        except EvalError:
+            pass
+        return None
 
     def _owner(self, obj: str, attrs: Sequence[str]) -> tuple[str, str]:
         """The (object type, property) a target path ends on, following links from `obj`. A path
@@ -191,20 +235,31 @@ class Interpreter:
         return Env({"target": target, "actor": env, "params": params, "new": new}, clock=self.clock,
                    functions={"referrers": self._referrers(new if new is not None else target)})
 
-    def _referrers(self, subject: Any) -> Callable[[str], list[Any]]:
-        """`referrers('LINK')`: the objects whose LINK names `subject` (ADR-0059). They are read as
-        they are now; no isolation is promised, as for any linked object."""
-        def referrers(link: Any) -> list[Any]:
+    def _referrers(self, subject: Any) -> Callable[..., list[Any]]:
+        """`referrers('LINK')`: the objects whose LINK names `subject` (ADR-0059), and `referrers('LINK', OBJECT)`:
+        those whose LINK names OBJECT (ADR-0077 §3). They are read as they are now; no isolation is promised,
+        as for any linked object."""
+        own = subject
+
+        def referrers(link: Any, *other: Any) -> list[Any]:
             spec = self.d.links.get(link) if isinstance(link, str) else None
             if spec is None:
                 raise EvalError(f"referrers(): no link {link!r}")
+            if len(other) > 1:
+                raise EvalError("referrers() takes a link's name and one object")
+            subject = other[0] if other else own
             sid = subject.get("id") if isinstance(subject, Mapping) else None
+            if other and (sid is None or getattr(subject, "_t", spec.to) != spec.to):
+                raise EvalError(f"referrers('{link}', …): the {spec.to} it names is null, or not recorded here")
             if sid is None:
                 return []
             if self.scan is None:
                 raise EvalError("referrers() needs the store's objects, and none were given")
             lookup = getattr(subject, "_lookup", None) or (lambda oid: None)
-            found = [(oid, st) for oid, st in self.scan(spec.from_)
+            every = self.scan(spec.from_)
+            if self.own_first and getattr(own, "_t", None) == spec.from_:
+                every = [(oid, own._s if oid == own._s.get("id") else st) for oid, st in every]
+            found = [(oid, st) for oid, st in every
                      if st.get(link) == sid or (isinstance(st.get(link), list) and sid in st[link])]
             if self.reads is not None:
                 self.reads |= {("link", link), *(("object", oid) for oid, _ in found)}
@@ -364,12 +419,20 @@ class Interpreter:
             return deny("stale", stale)
         for rid, rule in covering(d, cmd.action, frm):
             if not meets(rule, cmd.actor.kind, cmd.actor.roles, principal.roles if principal else None, rule_check):
-                return deny(rid, refusals.rule_unmet(rule.reason, rule.requires, cmd.actor.kind, self.person_route,
+                src = getattr(rule.requires, "check", None)
+                gap = None if src is None else self._not_recorded(
+                    rule.reason, src, self._env(view, cmd.actor, cmd.params, principal=principal), cmd.actor, principal,
+                    _layer_of(rule, rid))
+                return deny(rid, gap or refusals.rule_unmet(rule.reason, rule.requires, cmd.actor.kind, self.person_route,
                                                      _layer_of(rule, rid), d))
 
         for pre in action.preconditions:                                                    # step 6
             try:
                 passed = evaluate(self._expr(pre.check), self._env(view, cmd.actor, cmd.params, principal=self._principal(cmd))) is True
+            except NotRecorded:
+                env = self._env(view, cmd.actor, cmd.params, principal=self._principal(cmd))
+                return deny(pre.id, self._not_recorded(pre.reason, pre.check, env, cmd.actor, self._principal(cmd),
+                                                       _layer_of(pre, pre.id)) or pre.reason)
             except EvalError as e:
                 return deny(pre.id, fixed(f"{pre.reason} (could not evaluate: {e})",
                                           "give the params the check reads, or fix the check in the declaration"))
@@ -408,6 +471,10 @@ class Interpreter:
                     try:
                         value = evaluate(self._expr(value), self._env(view, cmd.actor, cmd.params, principal=self._principal(cmd)))
                     except EvalError as e:
+                        gap = self._not_recorded(f"{key} cannot be set.", value, self._env(
+                            view, cmd.actor, cmd.params, principal=self._principal(cmd)), cmd.actor, self._principal(cmd))
+                        if gap is not None:
+                            return Decision(Outcome("rejected", "effect-error", gap, state), (), ())
                         return Decision(Outcome("rejected", "effect-error", fixed(
                             f"{key}: {e}", "give the params the effect reads, or fix its expression in the "
                             "declaration"), state), (), ())
@@ -421,7 +488,9 @@ class Interpreter:
         for inv in self.violated_invariants(obj, new, lookup, cmd.actor, cmd.params):        # step 10
             ev = Event("InvariantGuardTriggered", stream, obj, kind="attempt",
                        payload={"action": cmd.action, "invariant": inv.id, "reason": inv.reason}, **meta)
-            return Decision(Outcome("rejected", "invariant-guard", refusals.invariant(inv.reason, inv.check, d,
+            gap = self._not_recorded(inv.reason, inv.check, self._env(ObjectView(d, obj, new, lookup), cmd.actor, cmd.params),
+                                     cmd.actor, self._principal(cmd), _layer_of(inv, inv.id))
+            return Decision(Outcome("rejected", "invariant-guard", gap or refusals.invariant(inv.reason, inv.check, d,
                                                                                 _layer_of(inv, inv.id)), state),
                             (), (ev,))
 
@@ -708,7 +777,10 @@ class Interpreter:
                                        rule_check)), None)
             if unmet is not None:
                 rid, r = unmet
-                out[name] = (rid, refusals.rule_unmet(r.reason, r.requires, actor.kind, self.person_route,
+                src = getattr(r.requires, "check", None)
+                gap = None if src is None else self._not_recorded(
+                    r.reason, src, self._env(view, actor, {}, principal=on_behalf_of), actor, on_behalf_of, _layer_of(r, rid))
+                out[name] = (rid, gap or refusals.rule_unmet(r.reason, r.requires, actor.kind, self.person_route,
                                                       _layer_of(r, rid), self.d))
                 continue
             out[name] = None
@@ -726,7 +798,8 @@ class Interpreter:
                 except EvalError:
                     passed = False
                 if not passed:
-                    out[name] = (pre.id, refusals.precondition(pre.reason, pre.check, self.d, _layer_of(pre, pre.id),
+                    gap = self._not_recorded(pre.reason, pre.check, env, actor, on_behalf_of, _layer_of(pre, pre.id))
+                    out[name] = (pre.id, gap or refusals.precondition(pre.reason, pre.check, self.d, _layer_of(pre, pre.id),
                                                                self._target_values(pre.check, env, obj_type, actor,
                                                                                    on_behalf_of), name,
                                                                (obj_type, frm) if tr else None))

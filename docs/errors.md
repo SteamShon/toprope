@@ -471,6 +471,7 @@ coordinate `error:<id>` (ADR-0063 §1); `toprope gaps` lists them.
 | Error | Fix |
 |---|---|
 | {…} can reach {…} through declared moves, but no example leads there, so its {…} cell(s) were not tested | add an example in {…} to world.fixtures, or one from which a role can take it there |
+| {…} limits a sum, and the examples have {…}, so its limit was never tried | add examples whose sum comes close to it, with one more call allowed and the next refused |
 
 ## `src/toprope/harness/surfaces.py`
 
@@ -654,8 +655,11 @@ coordinate `error:<id>` (ADR-0063 §1); `toprope gaps` lists them.
 | --keep {…} | keep `gate` (the gate's stage) or `server` (the server's) |
 | --tick-every must be a number of seconds above 0, not {…} | give how often to tick, e.g. `--tick-every 300` |
 | Refused by the declaration ({…}): {…} | if the declaration is wrong, a person changes it |
+| Refused: a rule of {…} adds up objects by their stage, and one has another stage on the server | a person finds it with `toprope-proxy --sync` and decides with `--resolve-drift <id> --keep gate\|server` |
 | Refused: {…} drifted, its stage is {…} here and {…} on the server | a person decides with `toprope-proxy --resolve-drift {…} --keep gate\|server` |
 | Unknown or missing credentials | connect with a token the proxy's identity knows |
+| Unknown or missing credentials | connect with a token the proxy's identity knows |
+| a {…} from {…} cannot be checked, and {…} adds up every one; nothing was sent | see which and why with `toprope-proxy --sync` or in the audit log, and correct it on the server or in {…} |
 | cannot read the binding {…}: {…} | give the binding's YAML file |
 | it did not happen | send the call again with a new key |
 | no kernel services in this proxy for {…} | call only `mcp:` tools from a declaration served by toprope-proxy |
@@ -672,30 +676,37 @@ coordinate `error:<id>` (ADR-0063 §1); `toprope gaps` lists them.
 | the binding {…}: tool {…} has unknown key(s) {…} | use only the keys {…} |
 | the binding {…}: tool {…} is either `read: true` or an `action` | bind it to a declared action, or mark it read-only |
 | the binding {…}: tool {…} names exactly one of `target` or `new_id`, or `target_value` for a tool with no object argument | name the argument that identifies the object, or with `target_value:` the one object a tool without such an argument acts on |
+| the binding {…}: tool {…}'s `batch` is not true or false | write `batch: true` to offer {…}_batch too, or leave it out |
 | the binding {…}: tool {…}'s `read_back` is `{tool: <read tool>, done: <check>}` | name the read tool that shows whether the call happened, and the check over `answer` and `params` that says it did; for a screen, also `unchanged` and `settle_after` |
 | the binding {…}: tool {…}'s `settle_after` is not a time | write how long the system may take to show a change, e.g. `30s`, `2m` or `1h` |
 | the binding {…}: tool {…}'s `unchanged` is a list of fields | list the read tool's fields the call must leave as they were, e.g. `[title]` |
 | the executor submitted nothing: {…} | deal with what it names, then send the call again with a new key |
 | the upstream MCP server did not start: {…} | check the binding's `upstream` command or URL, and that the server runs on its own |
+| {…} adds up every {…}, and {…} could not be read whole; nothing was sent | ask again in a moment; if it stays, `toprope-proxy --sync` and the audit log say why |
 | {…} answered with text, not an object: {…} | run `--resolve` again once it answers, or let a person decide |
-| {…} could not list {…}: {…} | check the list tool on the server, then sync again; nothing was recorded |
-| {…} did not answer with a list of {…} | make it return a list of objects, or `{items: [...]}` |
+| {…} does not say which {…} recorded here a {…} belongs to, so what {…} adds up may miss it; nothing was sent | make {…} return `{…}`, the id of the {…}, for every {…}; if it does, record every {…} too, with `sync` of {…} and `toprope-proxy --sync` |
 | {…} from {…} cannot be checked: {…} | make {…} return {…} with their declared types; nothing was sent |
 | {…} is an agent; only a person confirms a binding (ADR-0041) | ask the person the agent acts for to run it |
+| {…} is hidden from you | ask someone who may read it |
 | {…} is not confirmed yet: the run ended, and reading {…} back did not confirm the change ({…}) | do not send it again: calls on {…} are held while it is read back, at the next call on {…}, by `toprope-proxy --resolve` or its tick; if that never settles it, a person decides with `--resolve-unknown {…} --happened yes\|no` |
 | {…} is not sent yet: it waits for {…}, which is not settled | do not ask again with a new key: `toprope-proxy --resolve` settles that one and then sends this |
 | {…} is not sent yet: {…} could not be read just before it ({…}) | send the same call again, with the same key: it is sent once the read works. Or a person drops it with `toprope-proxy --resolve-unknown {…} --happened no` |
 | {…} needs `{…}`, the object it acts on | call it again with `{…}` |
+| {…} objects kept changing here while {…} read them | ask again in a moment; nothing was sent |
 | {…} was allowed but not sent | ask again; nothing was sent upstream |
 | {…} was asked for {…} and answered about {…} | make {…} open the page of the object it is asked for, and return its id as `{…}` (or name the field in `sync: {{…}: {id: ...}}`) |
 | {…} works a system's screen, and nothing says its terms allow that | check the system's terms, then confirm with `--terms "<link or note>"` |
 | {…} {…}: {…} | to try again, call with a new `idempotency_key` |
+| {…}: its outcome is known, but {…} was refused, so the gate has not recorded it ({…}) | do not send it again: `toprope-proxy --resolve` reads it back, or a person decides with `--resolve-unknown {…} --happened yes\|no`; calls on {…} are held until then |
+| {…}: not sent. Your earlier call with the same arguments had got no answer; reading {…} back showed that it worked ({…}) | if that was this change, it is done; to make it once more, ask again |
 | {…}: the confirmation could not be written so that it reads back | write `upstream:`, `tools:` and `sync:` as top-level keys, then confirm again |
 | {…}: the run did not say that it ended, so it may still be going ({…}) | ask again later with the same key: whether the run ended is asked and {…} is read back first, and nothing is sent twice. If that never settles it, a person decides with `toprope-proxy --resolve-unknown {…} --happened yes\|no` |
 | {…}: the same call is still running | ask again in a moment |
-| {…}: the server answered, but {…} was refused, so the gate has not recorded it ({…}) | do not send it again: `toprope-proxy --resolve` reads it back, or a person decides with `--resolve-unknown {…} --happened yes\|no`; calls on {…} are held until then |
-| {…}: the server did not answer ({…}); it may or may not have acted. Recorded as unknown ({…}) | `toprope-proxy --resolve` reads it back, or a person decides with `--resolve-unknown {…} --happened yes\|no`; calls on {…} are held until then |
+| {…}: the server did not answer ({…}); it may or may not have acted. Recorded as unknown ({…}) | {…} person decides with `toprope-proxy --resolve-unknown {…} --happened yes\|no`; calls on {…} are held until then |
 | {…}: {…} was recorded, but calls nothing upstream | check the declaration's effect for this action |
+| {…}_batch: `calls` is a list of 1 to {…} calls of {…}; nothing was sent | send such a list, in parts if there are more |
+| {…}_batch: call {…} does not have the arguments of {…}; nothing was sent | give each call {…}{…} |
+| {…}_batch: calls {…} are the same call, or have the same key; nothing was sent | leave one of them, or, to make each, give each its own `idempotency_key` |
 
 ## `src/toprope/proxy/cli.py`
 
@@ -711,6 +722,38 @@ coordinate `error:<id>` (ADR-0063 §1); `toprope gaps` lists them.
 | {…} has no `sync` | add `sync: {<Object>: {list: <read tool>, id: <field>}}` |
 | {…} is an agent; only a person confirms a binding (ADR-0041) | ask the person the agent acts for to run it |
 | {…} would not start, so it was not confirmed | fix what is listed, then confirm it again |
+
+## `src/toprope/proxy/lists.py`
+
+| Error | Fix |
+|---|---|
+| `sync` maps {…} to `{list: <read tool>, id: <field>}`, and may add {…} | give the read tool that lists them and the field that holds the id |
+| `sync` of {…}: `page` and `pages` go together | name both: the argument that takes the page number, and the answer's field with the number of pages |
+| `sync` of {…}: `{…}` is not true or false | write `{…}: true` {…}, or leave it out |
+| `sync` of {…}: each of list, id, items, page and pages is a name | write the tool's, field's or argument's name |
+| `total` adds up numbers, and {…} is not one | name number properties, or `[]` for only the count |
+| `where` is an object, and `show` and `total` are lists of property names | ask again in that shape |
+| `where` of {…}: `contains` looks for text in text | use it on a string property, with a string |
+| `where` of {…}: `in` takes a list | give the values it may be, as a list |
+| `where` of {…}: `{…}` compares numbers and times | use a value, `not` or `in` |
+| `where` of {…}: {…} is not a test | give a value, or one or more of {…} |
+| {…} could not list {…}: {…} | check the list tool on the server, then ask again |
+| {…} did not answer with a list of {…} | name the field that holds it with `items:` in the binding's `sync`, or make it return `{items: [...]}` |
+| {…} did not say how many pages there are (`{…}`) | name the answer's field with the number of pages in the binding's `sync` |
+| {…} does not give every row's {…}, which the declaration says each {…} has | ask without it, or read the objects one by one |
+| {…} gave a row with no `{…}` | name the field that holds the id in the binding's `sync` |
+| {…} gave two rows with `{…}` {…} on one page | name the field that tells the rows apart as `id` in the binding's `sync` |
+| {…} has no property {…} | use one of {…} |
+| {…} has {…} pages, over the {…} one read may take | ask the server's own tool for less; no partial answer is given |
+| {…} is {…}, not {…} | use a value of that kind |
+| {…} says there is more than it gave (`{…}`) | add `page:` and `pages:` to the binding's `sync` if the server pages by number; a list that pages in another way cannot be read whole yet |
+| {…}.{…} is hidden from you | ask someone who may read it |
+| {…}: page {…} got no answer ({…}: {…}) | ask again when the server answers; no partial answer is given |
+| {…}: reading every page took over {…} seconds ({…} of {…} read) | ask the server's own tool for less; no partial answer is given |
+| {…}: the last page came empty, and the list changed when it was read again | ask again when the list is quiet |
+| {…}: the sum is too large to give | add up fewer rows, with `where` |
+| {…}: {…} | ask again when the list is quiet; if it always says this, check that the binding's `page` names the argument that takes the page number and `id` the field that tells the rows apart, or leave `query` out (as also if the server's `total` is not a number of rows) |
+| {…}: {…} has {…}={…}, which is not a valid {…} | correct the list tool or the declaration; until then ask without it |
 
 ## `src/toprope/proxy/locks.py`
 

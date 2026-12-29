@@ -1,0 +1,52 @@
+# The rule of `rules.md`, as a declaration. `sums_run.py` fills `world.fixtures` with a task's campaigns.
+domain: ads
+version: 1
+roles: [buyer]
+objects:
+  Account:
+    description: An ad account.
+    properties:
+      name: {type: string}
+  Campaign:
+    description: An ad campaign.
+    properties:
+      name: {type: string}
+      daily_budget: {type: integer}
+      morning_budget: {type: integer}
+      last_change: {type: integer}
+links:
+  account: {from: Campaign, to: Account, cardinality: many-to-one, required: true}
+actions:
+  change_budget:
+    description: Change a campaign's daily budget by an amount.
+    actor: [buyer]
+    target: Campaign
+    params:
+      change: {type: integer}
+    preconditions:
+      - id: day-total
+        check: "params.change <= 0 or
+          sum(referrers('account', target.account), c, c.daily_budget - c.morning_budget, c.daily_budget > c.morning_budget) + params.change <= 1000"
+        reason: The raises of one account add up to at most 1000 in one day.
+    effects:
+      - call: mcp:change_daily_budget
+        with: {campaign_id: target.id, change: params.change}
+        reply: record_budget
+  record_budget:
+    description: Record the platform's answer.
+    actor: [external:kernel]
+    target: Campaign
+    params:
+      ok: {type: boolean}
+      daily_budget: {type: integer, optional: true}
+    preconditions:
+      - id: changed-on-the-platform
+        check: params.ok == true
+        reason: The platform did not change the budget.
+    effects:
+      - set: {target.daily_budget: params.daily_budget}
+world:
+  fixtures:
+    - Account: {id: A-1, name: Main}
+    - Campaign: {id: C-101, account: A-1, name: Search, daily_budget: 1000, morning_budget: 1000, last_change: 0}
+    - Campaign: {id: C-102, account: A-1, name: Video, daily_budget: 1400, morning_budget: 1000, last_change: 400}

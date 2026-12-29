@@ -8,13 +8,14 @@ are evaluated through the interpreter's expression evaluator.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
 from ..decl.models import Action, ActorRule, ByRole, Deny, Domain, Target
-from ..expr import parse, paths_read
+from ..expr import Call, Compare, Literal, parse, paths_read
+from ..expr.text import nodes, rewrite
 from ..semantics import refusals
 from ..semantics.interpreter import Interpreter
 from ..semantics.types import Actor, Command, Grant
@@ -100,12 +101,21 @@ class Planner:
     def __init__(self, world: SmallWorld, clock: Callable[[], datetime]):
         self.w, self.d = world, world.domain
         self.interp = Interpreter(self.d, clock)
+        self.limits_not_reached: dict[str, str] = {}      # "<action>.<precondition>" -> the side not found (ADR-0077 §4)
         self._fixtures = {data["id"]: (obj, data) for obj, data in world.fixtures}
         # `referrers()` in a precondition reads the world's objects, as the model it runs on does.
         self.interp.scan = lambda obj: [(data["id"], data) for o, data in world.fixtures if o == obj]
 
     def lookup(self, oid: str):
         return self._fixtures.get(oid)
+
+    def _view(self, obj: str, data: dict[str, Any]) -> Any:
+        """A case's object as the checks read it; where each case has a world of its own, it is in the place of
+        its example there, also when another object leads to it."""
+        from ..semantics.interpreter import ObjectView
+        own = data.get("id") if self.interp.own_first else None
+        return ObjectView(self.d, obj, data, self.lookup if own is None else
+                          lambda oid: (obj, data) if oid == own else self.lookup(oid))
 
     def params(self, a: Action) -> dict[str, Any]:
         return default_params(self.d, a, self.w.fixtures, self.interp.clock)
@@ -114,11 +124,11 @@ class Planner:
         """Params read off this target, for preconditions the default params cannot meet."""
         from ..semantics.interpreter import ObjectView
         from .fitparams import fitted_params
-        view = ObjectView(self.d, a.object_type, inst.data, self.lookup)
+        view = self._view(a.object_type, inst.data)
         return fitted_params(a, lambda prm: self.interp._env(view, self.w.actors[role], prm), base)
 
     def rule_refusing(self, name: str, a: Action, role: str, inst: Instance | None,
-                      agent: bool = False) -> str | None:
+                      agent: bool = False, params: dict[str, Any] | None = None) -> str | None:
         """The outcome rule (ADR-0048) that refuses this actor here, if any: checked after the
         cell and before the preconditions, as the interpreter does."""
         from ..decl.rules import covering, meets
@@ -128,21 +138,24 @@ class Planner:
         actor = agent_of(person) if agent else person
         tr = self.d.transitions.get(a.object_type)
         frm = inst.data.get(tr.field) if (tr is not None and inst is not None and a.target) else None
-        view = ObjectView(self.d, a.object_type, (inst.data if inst else {}), self.lookup)
+        view = self._view(a.object_type, (inst.data if inst else {}))
+
+        prm = self.params(a) if params is None else params
 
         def check(src: str) -> bool:
             try:
-                return evaluate(parse(src), self.interp._env(view, actor, self.params(a), principal=person)) is True
+                return evaluate(parse(src), self.interp._env(view, actor, prm, principal=person)) is True
             except EvalError:
                 return False
         return next((rid for rid, r in covering(self.d, name, frm)
                      if not meets(r, actor.kind, actor.roles, person.roles, check)), None)
 
-    def actor_ok(self, name: str, a: Action, role: str, inst: Instance | None, rules: bool = True) -> bool:
+    def actor_ok(self, name: str, a: Action, role: str, inst: Instance | None, rules: bool = True,
+                 params: dict[str, Any] | None = None) -> bool:
         actor = self.w.actors[role]
         if a.requires == "human" and actor.kind != "person":
             return False
-        if rules and self.rule_refusing(name, a, role, inst):
+        if rules and self.rule_refusing(name, a, role, inst, params=params):
             return False
         plain = [r for r in a.actor if isinstance(r, str)]
         if role in plain:
@@ -152,15 +165,16 @@ class Planner:
             return False
         # A relation (`where`) depends on the object: evaluated with the expression evaluator.
         from ..semantics.interpreter import ObjectView
-        view = ObjectView(self.d, a.object_type, (inst.data if inst else {}), self.lookup)
-        return self.interp.actor_allowed(a, Command(actor, name, inst.data["id"] if inst else "new", self.params(a)), view)[0]
+        view = self._view(a.object_type, (inst.data if inst else {}))
+        return self.interp.actor_allowed(a, Command(actor, name, inst.data["id"] if inst else "new",
+                                                     self.params(a) if params is None else params), view)[0]
 
     def first_failing(self, a: Action, inst_data: dict[str, Any], role: str,
                       params: dict[str, Any] | None = None) -> str | None:
         """The id of the first precondition that does not hold, or None."""
         from ..expr import EvalError, evaluate
         from ..semantics.interpreter import ObjectView
-        view = ObjectView(self.d, a.object_type, inst_data, self.lookup)
+        view = self._view(a.object_type, inst_data)
         params = self.params(a) if params is None else params
         for pre in a.preconditions:
             try:
@@ -184,6 +198,7 @@ class Planner:
                 out += self._admit_cases(name, a)
                 out += self._precondition_cases(name, a)
                 out += self._boundary_cases(name, a)
+                out += self._limit_cases(name, a)
                 out += self._stale_cases(name, a)
         return self._with_approvals(self._with_reservations(out))
 
@@ -623,6 +638,79 @@ class Planner:
                     out.append(Case(f"boundary:{name}.{pre.id}@{v}", "boundary", obj, state, name, role, inst,
                                     params, expect))
         return out
+
+    def _limit_cases(self, name: str, a: Action) -> list[Case]:
+        """Where a precondition compares a sum (ADR-0077 §4): a number param at the last value the comparison
+        admits and at the next one, on the first instance where the comparison decides the action. A level
+        that adds up otherwise is caught there. A limit with no example of both sides is kept in
+        `limits_not_reached`: a pass says nothing about it."""
+        out = []
+        for pre in a.preconditions:
+            tree = parse(pre.check)
+            limits = [n for n in nodes(tree) if isinstance(n, Compare)
+                      and any(isinstance(x, Call) and x.name == "sum" for x in nodes(n))]
+            if not limits:
+                continue
+            sides: dict[bool, Case] = {}
+            for at_limit in (True, False):          # what the world happens to hold, only where no param finds the limit
+                for failing, case in self._around(name, a, pre, tree, limits, at_limit):
+                    sides.setdefault(not failing, case)
+                    if len(sides) == 2:
+                        break
+                if len(sides) == 2:
+                    break
+            out += sides.values()
+            if len(sides) < 2:
+                self.limits_not_reached[f"{name}.{pre.id}"] = (
+                    "neither side" if not sides else "nothing it refuses" if True in sides else "nothing it allows")
+        return out
+
+    def _around(self, name: str, a: Action, pre: Any, tree: Any, limits: list[Any], at_limit: bool) -> Iterator[tuple[bool, Case]]:
+        """Cases that one of `limits` decides, and whether each is refused: with a param either side of where
+        the comparison changes, or (not `at_limit`) with the default params."""
+        from ..expr import EvalError, evaluate
+        from ..semantics.interpreter import ObjectView
+        from .fitparams import HIGH, _flip, _typed
+        obj, base = a.object_type, self.params(a)
+        numbers = [(p, s) for p, s in a.params.items() if s.type in ("integer", "number") and not s.many and not s.ref]
+        for state in self._states(obj):
+            for role in self.w.actors:
+                cell = self._cell(obj, state, name, role)
+                if cell["status"] != "ok":
+                    continue
+                for inst in self.w.in_state(obj, state):
+                    view = self._view(obj, inst.data)
+
+                    def at(node: Any, prm: dict[str, Any], view: Any = view, role: str = role) -> Any:
+                        return evaluate(node, self.interp._env(view, self.w.actors[role], prm))
+                    tries = [] if at_limit else [base]
+                    for limit, (p, spec), way in ((n, x, w) for n in limits for x in numbers for w in (1, -1)) if at_limit else ():
+                        t = _flip(lambda v, p=p, limit=limit, way=way: at(limit, {**base, p: way * v}), 0, HIGH)
+                        tries += [] if t is None else [{**base, p: _typed(spec, way * v)} for v in (t - 1, t)]
+                    for params in tries:
+                        if not self._decides(tree, limits, lambda n, params=params: at(n, params)) \
+                                or not self.actor_ok(name, a, role, inst, params=params):
+                            continue
+                        failing = self.first_failing(a, inst.data, role, params)
+                        if failing in (None, pre.id):
+                            tag = ",".join(f"{k}={v}" for k, v in params.items() if at_limit and base.get(k) != v)
+                            yield failing is not None, Case(
+                                f"limit:{name}.{pre.id}@{inst.data['id']}:{tag}", "boundary", obj, state, name, role, inst,
+                                params, cell if failing is None else {"status": "denied", "code": pre.id})
+
+    @staticmethod
+    def _decides(tree: Any, limits: list[Any], at: Any) -> bool:
+        """Whether the check would come out otherwise if one of the comparisons did: not when another part of
+        it, such as `params.change <= 0`, settles it alone."""
+        from ..expr import EvalError
+        for limit in limits:
+            try:
+                yes, no = (at(rewrite(tree, lambda n, v=v, limit=limit: Literal(v) if n == limit else n)) for v in (True, False))
+            except EvalError:
+                continue
+            if yes != no:
+                return True
+        return False
 
     def _at(self, name: str, a: Action, pre: Any, root: str, attr: str, v: Any):
         obj = a.object_type

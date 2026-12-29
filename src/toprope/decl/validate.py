@@ -10,6 +10,7 @@ from dataclasses import dataclass
 
 from ..errors import fixed
 from ..expr import ParseError, Path, parse, paths_read
+from ..expr.text import unparse
 from .models import (
     RESERVED_ACTORS,
     ActorRule,
@@ -96,11 +97,36 @@ def _item_type(d: Domain, node, obj: str | None, scope: dict[str, str | None]) -
     return None
 
 
+def _object_type(d: Domain, node, obj: str | None, scope: dict[str, str | None]) -> str | None:
+    """The type of the one object a path names (`target`, a bound item, or through links to one). None when it
+    names none, or a list."""
+    if not isinstance(node, Path):
+        return None
+    cur = obj if node.root in ("target", "new", "old") else scope.get(node.root)
+    for a in node.attrs:
+        link = d.links.get(a)
+        if cur is None or link is None or link.from_ != cur or link.cardinality.endswith("-to-many"):
+            return None
+        cur = link.to
+    return cur
+
+
+def _moved(d: Domain) -> set[tuple[str, str]]:
+    """The (object type, property) pairs some action changes: what it sets or creates, and a stage it moves."""
+    out: set[tuple[str, str]] = set()
+    for a in d.actions.values():
+        if a.object_type is not None:
+            out |= {(a.object_type, k.split(".", 1)[-1]) for e in a.effects for k in e.set or {}}
+            out |= {(a.object_type, p) for p in a.params if a.creates}
+    return out | {(obj, tr.field) for obj, tr in d.transitions.items()}
+
+
 def _primitives(d: Domain, node, where: str, obj: str | None) -> list[Issue]:
     """The checks ADR-0059's functions need: bound names, paths from a bound item, and
     `referrers()` naming a link that points to the object the check is about."""
     from ..expr.ast import Arith, Call, Compare, ListLit, Literal, Logical, Neg, Not
     from ..expr.eval import QUANTIFIERS, ROOT_NAMES, bound_name
+    from .reads import fields_read
     out: list[Issue] = []
 
     def walk(n, scope: dict[str, str | None]) -> None:
@@ -109,20 +135,41 @@ def _primitives(d: Domain, node, where: str, obj: str | None) -> list[Issue]:
                 msg = _resolve(d, scope[n.root], n.attrs)
                 if msg:
                     out.append(Issue("unknown-path", where, f"{n.dotted()}: {msg}"))
-            case Call(name, args) if name in ("all", "any") or (name in QUANTIFIERS and len(args) == 3):
+            case Call(name, args) if name in ("all", "any", "sum") or (name in QUANTIFIERS and len(args) == 3):
                 b = bound_name(n)
-                if len(args) != 3 or b is None:
-                    out.append(Issue("bad-quantifier", where, f"{name}() takes (LIST, name, PREDICATE), with a bare "
-                                     "name second"))
+                if b is None:
+                    out.append(Issue("bad-quantifier", where, fixed(
+                        "sum() takes (LIST, name, NUMBER), or (LIST, name, NUMBER, PREDICATE), with a bare name second",
+                        "write it as sum(LIST, x, NUMBER) with a new bare name second") if name == "sum" else
+                        f"{name}() takes (LIST, name, PREDICATE), with a bare name second"))
                     return
                 if b in ROOT_NAMES or b in scope:
                     out.append(Issue("bad-quantifier", where, f"{name}(): {b!r} is already a name here; bind another"))
                 walk(args[0], scope)
-                walk(args[2], {**scope, b: _item_type(d, args[0], obj, scope)})
+                item = _item_type(d, args[0], obj, scope)
+                for a in args[2:]:
+                    walk(a, {**scope, b: item})
+                if name == "sum" and item in d.objects and not where.startswith("invariants."):
+                    read = fields_read(d, n, {**scope, "target": obj})
+                    own = {(t, p) for t, p in read or () if p is not None}
+                    if own and not own & _moved(d):
+                        out.append(Issue("sum-never-moves", where, f"the sum reads {', '.join(sorted(f'{t}.{p}' for t, p in own))}, "
+                                         "and no action changes any of them, so what is done under this rule "
+                                         "never shows in it", "warning"))
             case Call("referrers", args):
-                link = d.links.get(args[0].value) if len(args) == 1 and isinstance(args[0], Literal) else None
+                link = d.links.get(args[0].value) if len(args) in (1, 2) and isinstance(args[0], Literal) else None
                 if link is None:
-                    out.append(Issue("unknown-link", where, "referrers() takes one declared link's name, in quotes"))
+                    out.append(Issue("unknown-link", where, "referrers() takes one declared link's name, in quotes, and may add the object "
+                                     "the link names"))
+                elif len(args) == 2 and isinstance(args[1], Path) and args[1].root in ("target", "new") and where.startswith("actions.") and ".with." not in where \
+                        and (made := d.actions.get(where.split(".")[1])) is not None and made.creates:
+                    out.append(Issue("referrers-on-create", where, f"referrers('{args[0].value}', {unparse(args[1])}): the object is not made "
+                                     "yet when this is checked, so it names nothing and the action is always refused"))
+                elif len(args) == 2:
+                    walk(args[1], scope)
+                    if (of := _object_type(d, args[1], obj, scope)) != link.to:
+                        out.append(Issue("unknown-link", where, f"referrers('{args[0].value}', {unparse(args[1])}): that link points to "
+                                         f"{link.to}, and `{unparse(args[1])}` is {'not one object' if of is None else of}"))
                 elif obj and link.to != obj:
                     out.append(Issue("unknown-link", where, f"referrers('{args[0].value}'): that link points to "
                                      f"{link.to}, not {obj}"))

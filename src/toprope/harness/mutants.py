@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import copy
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from ..decl.models import ActorRule, Deny, Domain, Target
@@ -26,6 +26,7 @@ class Mutant:
     id: str                 # <operator>:<where>
     description: str        # the seeded break, in domain words
     implementation: Domain
+    others: tuple[Domain, ...] = ()     # the same break elsewhere: one of them noticed is enough
 
 
 def _raw(d: Domain) -> dict[str, Any]:
@@ -55,6 +56,11 @@ def mutants(d: Domain) -> Iterator[Mutant]:
         for k, p in enumerate(a.preconditions):
             out.append(make(f"skip-precondition:{name}.{p.id}", f"{name} does not check {p.id}",
                             lambda r, n=name, k=k: r["actions"][n]["preconditions"].pop(k)))
+            shorts = [make(f"short-sum:{name}.{p.id}", f"{name}: the sum of {p.id} leaves out {of}, or another example",
+                           lambda r, n=name, k=k, text=text: r["actions"][n]["preconditions"][k].update(check=text))
+                      for of, text in _short_sums(d, a.object_type, p.check)]
+            if shorts and shorts[0] is not None:
+                out.append(replace(shorts[0], others=tuple(m.implementation for m in shorts[1:] if m is not None)))
         roles = [r.role if isinstance(r, ActorRule) else r for r in a.actor]
         if len(roles) > 1:
             for k, role in enumerate(roles):
@@ -95,11 +101,53 @@ def mutants(d: Domain) -> Iterator[Mutant]:
     yield from (m for m in out if m is not None)
 
 
+MOST_EXAMPLES = 8        # examples left out of a sum, one at a time
+
+
+def _short_sums(d: Domain, obj: str | None, check: str) -> list[tuple[str, str]]:
+    """The check with one example left out of its sums (ADR-0077 §4), for each example of a type they add.
+    It is left out by what it holds, since the harness runs a case on copies with ids of their own."""
+    from ..decl.validate import _item_type
+    from ..expr import parse
+    from ..expr.ast import Call, Compare, Literal, Logical, Not, Path
+    from ..expr.eval import bound_name
+    from ..expr.text import nodes, rewrite, unparse
+
+    def summed(n: Any) -> str | None:
+        return _item_type(d, n.args[0], obj, {}) if isinstance(n, Call) and n.name == "sum" and bound_name(n) else None
+    tree, out = parse(check), []
+    kinds = {summed(n) for n in nodes(tree)} - {None}
+    for kind, data in [next(iter(fx.items())) for fx in d.world.fixtures]:
+        held = [(k, v) for k, v in data.items() if kind in d.objects and k in d.objects[kind].properties
+                and isinstance(v, (str, int, float))]
+        if kind not in kinds or not held or len(out) == MOST_EXAMPLES:
+            continue
+
+        def short(n: Any, kind: str = kind, held: Any = held) -> Any:
+            if summed(n) != kind:
+                return n
+            same = None
+            for k, v in held:
+                one = Compare("==", Path(bound_name(n), (k,)), Literal(v))
+                same = one if same is None else Logical("and", same, one)
+            other = Not(same)
+            return Call("sum", (*n.args[:3], other if len(n.args) == 3 else Logical("and", n.args[3], other)))
+        out.append((data["id"], unparse(rewrite(tree, short))))
+    return out
+
+
 def _set(raw: dict[str, Any], path: list[str], value: Any) -> None:
     node = raw
     for key in path[:-1]:
         node = node[key]
     node[path[-1]] = value
+
+
+def _words_only(f: Any) -> bool:
+    """A parity finding whose levels decided the same and say it in other words: a refusal quotes its
+    check, so a changed check always shows there, whether or not a case tells the two apart."""
+    said = [x for x in (f.detail or {}).values() if isinstance(x, dict) and "status" in x] if f.kind == "parity" else []
+    return len(said) > 1 and all({**x, "reason": None} == {**said[0], "reason": None} for x in said)
 
 
 def run_mutants(d: Domain, *, limit: int | None = None, **harness_kw: Any) -> dict[str, Any]:
@@ -110,13 +158,17 @@ def run_mutants(d: Domain, *, limit: int | None = None, **harness_kw: Any) -> di
     for k, m in enumerate(mutants(d)):
         if limit is not None and k >= limit:
             break
-        r = Harness(d, levels=("model", "execution"), implementation=m.implementation, **harness_kw).run(
-            explore_examples=0, races=False)
-        row = {"mutant": m.id, "break": m.description}
-        if r.ok:
+        row, found = {"mutant": m.id, "break": m.description}, []
+        for broken in (m.implementation, *m.others):
+            r = Harness(d, levels=("model", "execution"), implementation=broken, **harness_kw).run(
+                explore_examples=0, races=False)
+            found = [f for f in r.findings if not (m.id.startswith("short-sum:") and _words_only(f))]
+            if found:
+                break
+        if not found:
             survived.append(row)
         else:
-            row["caught_by"] = sorted({f.kind for f in r.findings})
+            row["caught_by"] = sorted({f.kind for f in found})
             killed.append(row)
     total = len(killed) + len(survived)
     return {"total": total, "killed": killed, "survived": survived,

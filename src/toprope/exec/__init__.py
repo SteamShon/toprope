@@ -56,15 +56,18 @@ class Execution:
         # (action, target, actor) -> why it may not be sent, or None. `toprope.proxy.guard` sets it
         # to read the object from the server and to stop at drift.
         self.before_call: Callable[[str, str, Actor], Outcome | None] | None = None
+        # Asked after it, on what it read: why the call may still not be made (ADR-0077 §3).
+        self.after_read: Callable[[Command], Outcome | None] | None = None
         # What `before_call` just read, by (object, read tool), for the one call it was read for.
         self.readings: dict[tuple[str, str], Any] = {}
         # Asked just before an upstream call is sent, with those readings: (entry, readings) ->
         # (what to keep of the object as it is before the call, why it may not be sent or None).
         self.before_send: Callable[[Any, dict[tuple[str, str], Any]], tuple[Any, str | None]] | None = None
-        # Called when a screen's run ended (ADR-0074 §3): (outbox, entry) -> settles it if a read-back can.
+        # Called when a call's answer was lost, or a screen's run ended (ADR-0074 §3): (outbox, entry) -> settles it if a read-back can.
         self.read_back: Callable[[Any, Any], None] | None = None
-        # Reads open screen calls back again: of one object, or None for all.
+        # Reads open calls back again: of one object, or None for all.
         self.look_again: Callable[[str | None], dict[str, Any] | None] | None = None
+        self.looked: list[dict[str, Any]] = []     # what those looks settled since the held reactions were last taken
         self._settling: set[str] = set()  # effects whose reply is being applied now
         self._model = ReferenceModel(domain, store, clock=self.clock, seed_world=False)
         # Who may read what (ADR-0073). Stage 1: the declaration cannot say `read` yet, so this
@@ -176,20 +179,22 @@ class Execution:
             return why
         if (others := self._reads_unsettled(cmd)):
             if self.look_again is None or self._dispatching or self._settling:
-                return self._other_unsettled(cmd)
+                return self.another_unsettled(cmd.action)
             depth, self._reaction_depth = self._reaction_depth, 0       # what they set off is not this command's
             try:
-                for oid in others:             # a screen may show by now what they did
+                for oid in others:             # the server may show by now what they did
                     self.look_again(oid)
             finally:
                 self._reaction_depth = depth
             if (why := self._own_unsettled(cmd.target)) is not None:     # settling them may set a call off here
                 return why
             if self._reads_unsettled(cmd):
-                return self._other_unsettled(cmd)
+                return self.another_unsettled(cmd.action)
         if self.before_call is not None and (why := self.before_call(cmd.action, cmd.target, cmd.actor)) is not None:
             return why
-        return self._other_unsettled(cmd) if self._reads_unsettled(cmd) else None
+        if self._reads_unsettled(cmd):
+            return self.another_unsettled(cmd.action)
+        return self.after_read(cmd) if self.after_read is not None else None
 
     def _own_unsettled(self, oid: str) -> Outcome | None:
         from ..handoff import open_effects, unsent_effects, waiting_effects
@@ -226,11 +231,18 @@ class Execution:
         return sorted({o for e, o in unsettled_elsewhere(
             self.d, self.store, reads, cmd.target or "", unsent=self._sends_upstream()) if e not in self._settling})
 
+    def unanswered(self, oid: str) -> bool:
+        """Whether a call on the object may still change it on the server: with no answer, waiting, or allowed and
+        not sent. One the server answered is over there, even if its reply was refused here."""
+        from ..handoff import EFFECT_PREFIX, open_effects, unsent_effects, waiting_effects
+        return bool(waiting_effects(self.store, oid) or unsent_effects(self.store, oid)) or any(
+            all(e.type != "EffectAnswered" for e in self.store.read(EFFECT_PREFIX + i)) for i in open_effects(self.store, oid))
+
     @staticmethod
-    def _other_unsettled(cmd: Command) -> Outcome:
+    def another_unsettled(action: str) -> Outcome:
         # which object is not said: the caller may not see it (ADR-0073)
         return Outcome("denied", "unknown", fixed(
-            f"Refused: a rule of {cmd.action} reads another object, which has an earlier call that is not settled",
+            f"Refused: a rule of {action} reads another object, which has an earlier call that is not settled",
             "it may still be running: ask again in a moment. If it stays, `toprope-proxy --resolve` lists such calls and settles those it can, or a person decides with "
             "`--resolve-unknown <effect> --happened yes|no`; then ask again"), held=True)
 
@@ -386,7 +398,9 @@ class Execution:
                 views = {n: ObjectView(self.d, r.on, st, lookup) if st is not None else None
                          for n, st in (("old", old), ("new", new))}
 
-                if not self._when(r, old, new, new) or self._when(r, old, new, old):
+                # What could not be told before counts as not true: a second reaction, which the gate
+                # decides again, is better than one that is lost (ADR-0077).
+                if not self._when(r, old, new, new, note=(rid, e)) or self._when(r, old, new, old):
                     continue
                 for oid in self._reached(r, views["new"]):
                     self._reaction_depth += 1
@@ -399,9 +413,11 @@ class Execution:
                         self._note_held("ReactionHeld", rid, e.stream, oid, key, code=o.code, at=e.version,
                                         depth=self._reaction_depth + 1)
 
-    def _when(self, r: Any, old: Any, new: Any, state: Any) -> bool:
-        """Whether a reaction's `when` holds with `state` as its target. False if it cannot be read."""
-        from ..expr import Env, EvalError, evaluate, parse
+    def _when(self, r: Any, old: Any, new: Any, state: Any, note: tuple[str, Event] | None = None) -> bool | None:
+        """Whether a reaction's `when` holds with `state` as its target. False if it cannot be read.
+        None if it ranges over an object not recorded here (ADR-0077); with `note` (the reaction and
+        the event), that is noted on the changed object, by type: who reads the note may not read them."""
+        from ..expr import Env, EvalError, NotRecorded, evaluate, parse
         from ..semantics.interpreter import ObjectView
         if state is None:
             return False
@@ -413,11 +429,17 @@ class Execution:
                   functions={"referrers": self._model.interp._referrers(target)})
         try:
             return evaluate(parse(r.when), env) is True
+        except NotRecorded as e:
+            if note is not None:
+                rid, ev = note
+                self._note_held("ReactionUndecided", rid, ev.stream, ev.stream, f"reaction:{rid}:{ev.stream}@{ev.version}",
+                                code="not-recorded", missing=e.obj)
+            return None
         except EvalError:
             return False                       # fail closed: no reaction
 
     def _note_held(self, etype: str, rid: str, source: str, oid: str, key: str, **more: Any) -> None:
-        """Note on the object that set a reaction off that it was held, or dropped."""
+        """Note on the object that set a reaction off that it was held, dropped, or not decided."""
         from ..semantics.model import SYSTEM
         if not any(a.type == etype and a.payload.get("key") == key for a in self.store.read_attempts(source)):
             r = self.d.reactions[rid]
@@ -459,8 +481,12 @@ class Execution:
                         continue
                     try:
                         old = project([e for e in self.store.read(source) if e.kind == "domain" and e.version < a.payload["at"]])
+                        holds = self._when(r, old, now, now) if only is None else True
+                        if holds is None:          # not "no longer true": kept until it can be told
+                            report.append({**line, "status": "held", "code": "not-recorded"})
+                            continue
                         if only is None and not (
-                                self._when(r, old, now, now)
+                                holds
                                 and oid in self._reached(r, ObjectView(self.d, r.on, now, self._model.lookup))):
                             self._note_held("ReactionDropped", rid, source, oid, key)
                             report.append({**line, "status": "dropped", "code": "no-longer-true"})
