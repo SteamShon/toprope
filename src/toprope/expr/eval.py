@@ -14,6 +14,23 @@ class EvalError(ValueError):
     """A check could not be evaluated (type error, unknown root or function)."""
 
 
+class NotRecorded(EvalError):
+    """A quantifier ranges over linked objects of which some are not recorded here, so what it says
+    of all of them cannot be told (ADR-0077). `ids` are those objects', of the type `obj`."""
+
+    def __init__(self, name: str, obj: str, ids: tuple[str, ...]):
+        super().__init__(f"{name}() ranges over {obj} objects that are not recorded here")
+        self.obj, self.ids = obj, ids
+
+
+class Linked(list):
+    """The objects a many-link names, without those that are not recorded (`missing`, by id)."""
+
+    def __init__(self, items: Any, obj: str, missing: tuple[str, ...]):
+        super().__init__(items)
+        self.obj, self.missing = obj, missing
+
+
 @dataclass
 class Env:
     """Evaluation environment.
@@ -80,6 +97,8 @@ def _quantify(node: Call, env: Env) -> Any:
     items = evaluate(node.args[0], env)
     if not isinstance(items, (list, tuple)):
         raise EvalError(f"{node.name}() expects a list, got {type(items).__name__}")
+    if isinstance(items, Linked) and items.missing:      # whatever the others say: a part is not the whole
+        raise NotRecorded(node.name, items.obj, items.missing)
     hits = 0
     for item in items:
         v = evaluate(node.args[2], Env({**env.roots, name: item}, env.clock, env.functions))

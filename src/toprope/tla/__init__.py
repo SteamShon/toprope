@@ -105,6 +105,7 @@ Kept(x) == Tag(x) # "n"
 LinkOne(F, v) == IF Tag(v) = "e" THEN E ELSE LinkTo(F, v)
 LinkMany(F, v) == IF Tag(v) = "l" THEN L(SelectSeq([k \in 1..Len(v[2]) |-> LinkTo(F, v[2][k])], Kept))
                   ELSE IF Tag(v) = "n" THEN N ELSE E
+LinkWhole(F, v) == IF Tag(v) = "l" /\ \E k \in 1..Len(v[2]) : ~Kept(LinkTo(F, v[2][k])) THEN E ELSE LinkMany(F, v)
 OpCount(a) == IF Tag(a) = "n" THEN I(0) ELSE IF Tag(a) \in {"l", "s"} THEN I(Len(a[2]))
               ELSE IF Tag(a) = "r" THEN I(Cardinality(DOMAIN a[2])) ELSE E
 Pass(v) == v = B(TRUE)
@@ -255,7 +256,9 @@ class Expr:
                 sub = Expr(self.d, self.obj, self.actor, self.params, self.joint, {**self.bound, b: var},
                            self.objvar, self.old)
                 op = {"all": "OpAll", "any": "OpAny", "count": "OpCountP"}[name]
-                return f"{op}({self.node(args[0])}, LAMBDA {var} : {sub.node(args[2])})"
+                xs = self.node(args[0])                    # over a many-link: an error when an object is not there
+                xs = "LinkWhole(" + xs[len("LinkMany("):] if xs.startswith("LinkMany(") else xs
+                return f"{op}({xs}, LAMBDA {var} : {sub.node(args[2])})"
             case Call("referrers", [Literal(link)]) if self.joint and isinstance(link, str) and link in self.d.links:
                 src = self.d.links[link].from_
                 if not any(src in fx for fx in self.d.world.fixtures) and \

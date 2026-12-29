@@ -24,10 +24,10 @@ treat a check that raises as failed.
 
 from .ast import Call, Compare, ListLit, Literal, Logical, Not, Path, Arith, Neg, Node
 from .parser import ParseError, parse
-from .eval import EvalError, Env, evaluate
+from .eval import EvalError, Env, Linked, NotRecorded, evaluate
 from .deps import paths_read
 
 __all__ = [
-    "Arith", "Call", "Compare", "Env", "EvalError", "ListLit", "Literal", "Logical", "Neg",
-    "Node", "Not", "ParseError", "Path", "evaluate", "parse", "paths_read",
+    "Arith", "Call", "Compare", "Env", "EvalError", "Linked", "ListLit", "Literal", "Logical", "Neg",
+    "Node", "Not", "NotRecorded", "ParseError", "Path", "evaluate", "parse", "paths_read",
 ]

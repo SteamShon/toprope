@@ -387,7 +387,7 @@ class Execution:
                 views = {n: ObjectView(self.d, r.on, st, lookup) if st is not None else None
                          for n, st in (("old", old), ("new", new))}
 
-                if not self._when(r, old, new, new) or self._when(r, old, new, old):
+                if not self._when(r, old, new, new, note=(rid, e)) or self._when(r, old, new, old):
                     continue
                 for oid in self._reached(r, views["new"]):
                     self._reaction_depth += 1
@@ -400,9 +400,11 @@ class Execution:
                         self._note_held("ReactionHeld", rid, e.stream, oid, key, code=o.code, at=e.version,
                                         depth=self._reaction_depth + 1)
 
-    def _when(self, r: Any, old: Any, new: Any, state: Any) -> bool:
-        """Whether a reaction's `when` holds with `state` as its target. False if it cannot be read."""
-        from ..expr import Env, EvalError, evaluate, parse
+    def _when(self, r: Any, old: Any, new: Any, state: Any, note: tuple[str, Event] | None = None) -> bool:
+        """Whether a reaction's `when` holds with `state` as its target. False if it cannot be read;
+        with `note` (the reaction and the event), one that ranges over an object not recorded here
+        is noted as undecided (ADR-0077)."""
+        from ..expr import Env, EvalError, NotRecorded, evaluate, parse
         from ..semantics.interpreter import ObjectView
         if state is None:
             return False
@@ -414,11 +416,17 @@ class Execution:
                   functions={"referrers": self._model.interp._referrers(target)})
         try:
             return evaluate(parse(r.when), env) is True
+        except NotRecorded as e:
+            if note is not None:
+                rid, ev = note
+                self._note_held("ReactionUndecided", rid, ev.stream, ev.stream, f"reaction:{rid}:{ev.stream}@{ev.version}",
+                                code="not-recorded", missing=list(e.ids))
+            return False
         except EvalError:
             return False                       # fail closed: no reaction
 
     def _note_held(self, etype: str, rid: str, source: str, oid: str, key: str, **more: Any) -> None:
-        """Note on the object that set a reaction off that it was held, or dropped."""
+        """Note on the object that set a reaction off that it was held, dropped, or not decided."""
         from ..semantics.model import SYSTEM
         if not any(a.type == etype and a.payload.get("key") == key for a in self.store.read_attempts(source)):
             r = self.d.reactions[rid]
