@@ -1,0 +1,13 @@
+domain: optenum
+version: 1
+purpose: {problem: x}
+roles: [clerk]
+objects:
+  Seat: {description: s, properties: {mood: {type: string}}}
+actions:
+  tag: {description: s, actor: [system], target: Seat, params: {m: {enum: [calm, loud], optional: true}}, effects: [{set: {target.mood: params.m}}]}
+operations:
+  mark: {description: p, actor: [clerk], params: {seat: {ref: Seat}, m: {type: string, optional: true}}, steps: [{do: tag, target: params.seat, params: {m: params.m}}]}
+invariants:
+  - {id: known-mood, on: Seat, scope: cross, check: "target.mood == null or target.mood in ['calm','loud']", reason: r}
+world: {fixtures: [{Seat: {id: S-1}}]}

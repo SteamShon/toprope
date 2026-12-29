@@ -97,6 +97,11 @@ def _untag(v: Any) -> Any:
                            "replay only traces of Toprope's own TLA export, whose params it can hold"))
 
 
+def _given(params: Any) -> dict[str, Any]:
+    """The params a step gave: one left out is null in the trace."""
+    return {k: _untag(v) for k, v in params if v[0] != "n"}
+
+
 def parse_trace(tlc_output: str) -> tuple[str | None, list[Step]]:
     """The violated invariant (its TLA+ operator name) and the steps of TLC's trace."""
     m = re.search(r"Invariant (\S+) is violated", tlc_output)
@@ -119,7 +124,7 @@ def parse_trace(tlc_output: str) -> tuple[str | None, list[Step]]:
             _, op, kind, *rest = last
             if kind == "start":
                 role, params = rest
-                steps.append(Step(op, role, "-", {k: _untag(v) for k, v in params}, "start", op))
+                steps.append(Step(op, role, "-", _given(params), "start", op))
             elif kind == "step":
                 _k, outcome, action, target = rest
                 steps.append(Step(action, "system", target, {}, "step", op, outcome))
@@ -127,7 +132,7 @@ def parse_trace(tlc_output: str) -> tuple[str | None, list[Step]]:
                 steps.append(Step(op, "system", "-", {}, "resume", op))
             continue
         action, role, target, params = last
-        steps.append(Step(action, role, target, {k: _untag(v) for k, v in params}))
+        steps.append(Step(action, role, target, _given(params)))
     return inv, steps
 
 
@@ -165,7 +170,7 @@ def _same(move: dict[str, Any], st: Step) -> bool:
         o = move.get("outcome")
         o = o if o in ("written", "stopped", "failed") else "refused"
         return (move.get("operation") == st.op and move.get("step") is not None and move.get("action") == st.action
-                and str(move.get("target")) == st.target and o == st.outcome)
+                and ("?" if move.get("target") is None else str(move["target"])) == st.target and o == st.outcome)
     return False
 
 
@@ -173,6 +178,8 @@ def replay_joint(d: Domain, inv: Any, steps: list[Step]) -> dict[str, Any]:
     """Take the trace's steps with the explorer's moves, from the fixtures, on the interpreter."""
     import copy as _copy
     from dataclasses import replace
+
+    import json
 
     from ..harness.joint import Joint, Run, State, _freeze
     from ..harness.run import Harness
@@ -196,7 +203,11 @@ def replay_joint(d: Domain, inv: Any, steps: list[Step]) -> dict[str, Any]:
                     and o.get("reason") == refusals.invariant(inv.reason, inv.check, d)):
                 return {"reproduced": True, "invariant": inv.id, "steps": [*out, row]}      # the gate's guard stops it
         else:
-            nxt = next((n for mv, n in j.moves(state) if _same(mv, st)), None)
+            if st.kind == "start":            # with the trace's own params: the explorer tries fewer values
+                run = Run("running", 0, 0, json.dumps(st.params, sort_keys=True))
+                nxt = j._with_run(state, st.op, run) if state.run(st.op).status == "idle" else None
+            else:
+                nxt = next((n for mv, n in j.moves(state) if _same(mv, st)), None)
             row.update(status="ok" if nxt is not None else "not a move", code=None, reason=None)
         out.append(row)
         if nxt is None:

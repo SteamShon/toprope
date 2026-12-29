@@ -159,9 +159,9 @@ def test_the_joint_model_refuses_as_the_gate_does():
                           "check": "count(target.campaigns, c, c.raised == true) < 3 and count(target.campaigns) > 0"}]
     raw["world"] = {"fixtures": [{"Account": {"id": "A", "campaigns": ["C-1"]}}, {"Campaign": {"id": "C-1", "account": "A"}}]}
     m = export(Domain.model_validate(raw)).module
-    assert "LinkWhole(obj, Get(o, \"campaigns\"), Ids_Campaign)" in m
+    assert "LinkWhole(obj, Ids_Campaign, Get(o, \"campaigns\"))" in m
     raw["links"]["partners"] = {"from": "Account", "to": "Account", "cardinality": "many-to-many"}
     raw["invariants"][0]["check"] = "all(target.partners, a, all(a.campaigns, c, c.raised == true))"
     e = export(Domain.model_validate(raw))                # a link of a bound item refuses in the same way
-    assert e.left_out == {} and 'OpAll(LinkWhole(obj, Attr(q_a_0, "campaigns"), Ids_Campaign), ' in e.module
-    assert 'OpCountP(LinkWhole(obj, Get(o, "campaigns"), Ids_Campaign)' in m and 'OpCount(LinkMany(obj, Get(o, "campaigns")))' in m
+    assert e.left_out == {} and 'OpAll(LinkWhole(obj, Ids_Campaign, Attr(q_a_0, "campaigns")), ' in e.module
+    assert 'OpCountP(LinkWhole(obj, Ids_Campaign, Get(o, "campaigns"))' in m and 'OpCount(LinkMany(obj, Ids_Campaign, Get(o, "campaigns")))' in m

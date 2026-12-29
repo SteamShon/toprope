@@ -25,14 +25,14 @@ def test_nothing_of_a_limit_over_a_total_is_left_out():
 
 def test_the_links_of_a_path_are_followed_one_after_another():
     ex = Expr(load_domain(JOINT / "budget-account.domain.yaml"), "Campaign", "N", {}, True)
-    account = 'LinkOne(obj, Get(o, "account"))'
+    account = 'LinkOne(obj, Ids_Account, Get(o, "account"))'
     listed = f'Attr({account}, "campaigns")'
     assert ex("target.account.name") == f'Attr({account}, "name")'
-    assert ex("count(target.account.campaigns)") == f"OpCount(LinkMany(obj, {listed}))"
-    assert f"OpAll(LinkWhole(obj, {listed}, Ids_Campaign), " in ex("all(target.account.campaigns, c, c.budget > 0)")
+    assert ex("count(target.account.campaigns)") == f"OpCount(LinkMany(obj, Ids_Campaign, {listed}))"
+    assert f"OpAll(LinkWhole(obj, Ids_Campaign, {listed}), " in ex("all(target.account.campaigns, c, c.budget > 0)")
     assert ex("count(referrers('account', target.account))") == f'OpCount(RefsOf(obj, Seq_Campaign, "account", {account}))'
     # From an item a quantifier binds: its own links are followed too, not read as ids.
-    assert 'Attr(LinkOne(obj, Attr(q_c_0, "account")), "name")' in ex("any(target.account.campaigns, c, c.account.name == 'Main')")
+    assert 'Attr(LinkOne(obj, Ids_Account, Attr(q_c_0, "account")), "name")' in ex("any(target.account.campaigns, c, c.account.name == 'Main')")
 
 
 def test_what_an_action_sets_on_a_new_object_replaces_what_it_was_made_with():
@@ -152,3 +152,89 @@ def test_a_key_that_names_an_object_not_there_holds_nothing():
 def test_a_list_written_out_adds_each_of_its_items():
     _, e = found("dupsum")                           # sum([target.a, target.b], …), and both name one object
     assert "OpSumEach(" in line(e, "Holds_")
+
+
+def test_an_optional_param_is_tried_left_out_and_given():
+    _, e = found("optional")
+    assert "p_force \\in {N, B(TRUE), B(FALSE)}" in line(e, "Step_raise_budget")
+    r = load_yaml((REVIEW / "optional.domain.yaml").read_text())
+    r["actions"]["raise_budget"]["params"]["note"] = {"type": "string", "optional": True}      # nothing reads it
+    assert "p_note \\in {N}" in line(export(Domain.model_validate(r)), "Step_raise_budget")
+
+
+def test_an_operation_hands_an_optional_param_on_and_the_gate_refuses_a_missing_one():
+    _, e = found("optional-in-a-step")
+    assert e.left_out == {} and "p_to \\in {N, I(0)" in line(e, "Start_plan")
+    assert '= "i") /\\ Do_set_budget_system(t[2], ' in e.module and '(Tag(runs["plan"].params["to"]) = "i")' in e.module
+
+
+def test_a_rule_that_reads_a_param_keeps_its_values():
+    """`params.to` is only copied into a field nothing reads, and an outcome rule reads the param itself."""
+    r = load_yaml((REVIEW / "statefield2.domain.yaml").read_text())
+    r["objects"]["Loan"]["properties"]["note"] = {"type": "string"}
+    r["actions"]["spoil"]["params"] = {"why": {"type": "string"}}
+    r["actions"]["spoil"].setdefault("effects", []).append({"set": {"target.note": "params.why"}})
+    r["rules"] = {"why": {"on": "Loan.held", "requires": {"check": "params.why == 'example'"}, "reason": "Say why."}}
+    assert 'S("example")' in line(export(Domain.model_validate(r)), "Step_spoil")
+
+
+def test_two_states_differ_by_more_than_the_move_that_led_there():
+    _, e = found("optional-in-a-step")
+    assert "View == <<obj, runs>>" in e.module and "VIEW View" in e.cfg
+
+
+def test_an_operation_with_a_string_param_replays(tmp_path):
+    """The explorer starts an operation with one value of a string. A trace with another was `model mismatch`."""
+    from toprope.tla.replay import Step, replay_joint
+    r = load_yaml((REVIEW / "optional-in-a-step.domain.yaml").read_text())
+    r["objects"]["Campaign"]["properties"]["budget"] = {"type": "string"}
+    for p in (r["actions"]["set_budget"]["params"], r["operations"]["plan"]["params"]):
+        p["to"]["type"] = "string"
+    r["invariants"][0]["check"] = "not exists(target.budget) or target.budget != ''"
+    d = Domain.model_validate(r)
+    start = {"campaign": "C-1", "to": ""}
+    out = replay_joint(d, d.invariants[0], [Step("plan", "buyer", "-", start, "start", "plan"),
+                                            Step("set_budget", "system", "C-1", {}, "step", "plan", "written")])
+    assert out["reproduced"], out
+
+
+def test_a_new_object_claims_by_the_stage_it_is_left_in():
+    _, e = found("create-stage")                     # it starts `out`, and an effect sets it `idle`: no claim
+    made = e.module[e.module.index("\nCreate_"):]
+    assert 'Get(n, "status") \\notin {S("out")} \\/ Cardinality(' in made[:made.index("obj' =")]
+
+
+def test_a_list_param_is_tried_with_one_with_all_and_with_none():
+    _, e = found("manylist")
+    head = line(e, "Step_keep")
+    assert 'L(<<S("C-1"), S("C-2")>>)' in head and "L(<<>>)" in head
+
+
+def test_a_step_gives_a_param_only_a_value_of_its_enum():
+    _, e = found("optenum")
+    assert '\\in {S("calm"), S("loud")}' in e.module[e.module.index("\nOpStep_"):]
+
+
+def test_a_command_acts_only_on_an_object_of_its_type():
+    _, e = found("optional-in-a-step")
+    assert line(e, "Do_set_budget_system(").endswith("== i \\in Ids_Campaign \\cap DOMAIN obj /\\ \\E mv \\in {<<\"-\", \"-\">>} :")
+
+
+def test_a_run_that_does_not_end_is_not_checked(tmp_path, monkeypatch):
+    """TLC's bound counts states, and an action with four optional params has a few states and millions of moves."""
+    import subprocess
+    from toprope.tla.tlc import PASSING, model_check
+    d = load_domain(REVIEW / "patch4.domain.yaml")
+
+    def hangs(cmd, timeout=None, **kw):
+        assert timeout is not None, "TLC runs with no time limit"
+        raise subprocess.TimeoutExpired(cmd, timeout)
+    monkeypatch.setattr(subprocess, "run", hangs)
+    r = model_check(d, Path("no.jar"), tmp_path, "t")
+    assert r["verdict"].startswith("not checked: TLC did not finish in 600 seconds. Fix:") and r["judged"] not in PASSING
+
+
+def test_a_step_with_no_target_replays():
+    from toprope.tla.replay import Step, _same
+    move = {"operation": "plan", "step": 1, "action": "set_budget", "target": None, "outcome": "denied"}
+    assert _same(move, Step("set_budget", "system", "?", {}, "step", "plan", "refused"))

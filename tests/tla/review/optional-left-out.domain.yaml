@@ -1,0 +1,23 @@
+domain: optional-left-out
+version: 1
+purpose: {problem: "An operation hands its optional param on, to a param of a step that is not optional. Left out, the gate refuses the step; given, it is taken. TLC must do the same."}
+roles: [buyer, system]
+objects:
+  Campaign: {description: c, properties: {budget: {type: integer}, seen: {type: boolean}}}
+actions:
+  set_budget:
+    description: Set the budget.
+    actor: [system]
+    target: Campaign
+    params: {to: {type: integer}}
+    effects: [{set: {target.budget: params.to, target.seen: "true"}}]
+operations:
+  plan:
+    description: Set a campaign's budget, if one is given.
+    actor: [buyer]
+    params: {campaign: {ref: Campaign}, to: {type: integer, optional: true}}
+    steps: [{do: set_budget, target: params.campaign, params: {to: params.to}}]
+invariants:
+  - {id: seen-has-a-budget, on: Campaign, scope: cross, check: "target.seen != true or exists(target.budget)", reason: A seen campaign has a budget.}
+world:
+  fixtures: [{Campaign: {id: C-1}}]
