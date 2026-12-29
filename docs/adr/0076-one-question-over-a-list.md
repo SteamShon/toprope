@@ -45,12 +45,13 @@ sync:
     query: true              # new: also offer list_campaigns_query
 ```
 - `--sync` reads every page too, which repairs the fault above. When a known object did not come, or rows moved,
-  it reads the list a second time before it records anything. If rows moved in that reading too, it calls nothing missing, and the
-  report names the type under `unsteady`.
-- A list that says it holds more than it gave (`next_cursor`, `has_more`, `total_pages` and the like) is an error.
+  it reads the list again, three times at most, before it records anything. Only an object that two sure readings lack is missing.
+  If rows kept moving, or the server says it holds more rows than came, it calls nothing missing, and the report names the type under
+  `unsteady`.
+- A list that says there is another page (`next_cursor`, `has_more`, `total_pages` and the like) is an error.
 - `query` is off unless the binding says so, and a person confirms the binding as for any change.
 - A server that pages by cursor or offset waits for one that needs it: `check` refuses `query` for a list tool with such an
-  argument, or one that needs another argument than the page. It also refuses `page` without `pages`.
+  argument (known by its usual names: `cursor`, `offset`, `limit`, `max_results` and more), or one that needs another argument than the page. It also refuses `page` without `pages`.
 
 ### 2. The tool takes a question in the declaration's terms
 ```json
@@ -73,11 +74,12 @@ sync:
 - A row without a value for a property in `total` is counted in `without`, not taken as 0.
 - **When the list moves under the read, it reads once more, and then gives an error.** (Changed while it was built: the first
   rule counted an id that came on two pages once and said `changed_while_read`. But where one row comes twice, another was
-  missed, so the count was low.) The signs are an id on two pages, an empty page before the end, fewer pages than before, or a
-  `total` above the rows that came. `changed_while_read` now says only that the list grew while it was read.
+  missed, so the count was low.) The signs are an id on two pages, an empty page before the end, fewer pages than before, or the
+  server's `total` falling, or above the rows that came. (Where the list has pages, `total` is a number of rows only if so many
+  rows fill so many pages; it may be a sum of money.) An empty last page is accepted when a second reading is the same. `changed_while_read` now says only that the list grew while it was read.
 - **What it cannot see:** a row that is removed from a page already read, while the number of pages stays and the server gives no
-  `total`. The first row of the next page then moves back, and is missed without a sign.
-- A row whose value is not of its declared kind, or lacks one that is not optional, is an error if the question uses that property.
+  `total`, or another row is added at the same time. The first row of the next page then moves back, and is missed without a sign.
+- A row whose value is not of its declared kind, or lacks one that is not optional, is an error if the question uses that property. A time that is only shown comes as the server wrote it.
 
 ### 4. It decides nothing and records nothing
 - It is a read, marked `readOnlyHint`, written to the audit log like one. It loads no object and records no drift: `--sync` does.

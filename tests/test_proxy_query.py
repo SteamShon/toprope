@@ -197,34 +197,67 @@ def test_a_list_that_moves_once_is_read_again_and_one_that_keeps_moving_gives_no
     refused(g, "came on two pages, so another row may have been missed", total=["stock"])
 
 
-def test_whatever_moves_the_answer_is_right_or_refused():
-    """Random moves between any two pages, once or all the time: never a wrong count or sum."""
+def changing(r, rows, size, often, remove, seen):
+    """A server whose list has rows moved, and removed too if `remove`, between any two pages. `seen` gets every state."""
+    def call(name, args):
+        k = args["page"]
+        out = {"products": [{"id": i, "stage": "live", "stock": x} for i, x in rows[(k - 1) * size:k * size]], "pages": -(-len(rows) // size)}
+        out |= {"total": len(rows)} if remove else {}
+        if r.random() < often and rows:
+            x = rows.pop(r.randrange(len(rows)))
+            if not (remove and r.random() < 0.5):
+                rows.insert(r.randrange(len(rows) + 1), x)
+            seen.append({"count": len(rows), "total": {"stock": sum(x for _, x in rows)}})
+        return SimpleNamespace(is_error=False, structured_content=out)
+    up = SimpleNamespace(call=call)
+    up.within = lambda s: up
+    return up
+
+
+@pytest.mark.parametrize("remove", [False, True])
+def test_when_rows_move_or_go_the_answer_was_true_at_some_moment_or_is_refused(remove):
     d, r, right, no = domain(facts), random.Random(3), 0, 0
     for n in range(300):
-        rows, size, often = [(f"P-{i}", 2 ** i) for i in range(r.randint(2, 14))], r.randint(1, 5), r.choice([0.1, 0.5, 1])
-        want = {"count": len(rows), "total": {"stock": sum(x for _, x in rows)}}
-
-        def call(name, args, rows=rows, size=size, often=often):
-            k = args["page"]
-            out = [{"id": i, "stage": "live", "stock": x} for i, x in rows[(k - 1) * size:k * size]]
-            pages = -(-len(rows) // size)
-            if r.random() < often:
-                rows.insert(r.randrange(len(rows)), rows.pop(r.randrange(len(rows))))
-            return SimpleNamespace(is_error=False, structured_content={"products": out, "pages": pages})
-        up = SimpleNamespace(call=call)
-        up.within = lambda s, up=up: up
+        rows = [(f"P-{i}", 2 ** i) for i in range(r.randint(2, 14))]
+        seen = [{"count": len(rows), "total": {"stock": sum(x for _, x in rows)}}]
+        up = changing(r, rows, r.randint(1, 5), r.choice([0.1, 0.5, 1]), remove, seen)
         try:
-            assert lists.ask(d, "Product", PAGED, up, {"total": ["stock"]}, lambda p: True) == want
-            right += 1
+            got = lists.ask(d, "Product", PAGED, up, {"total": ["stock"]}, lambda p: True)
         except lists.ListError:
             no += 1
+            continue
+        got.pop("changed_while_read", None)
+        assert got in seen
+        right += 1
     assert right > 50 and no > 50
+
+
+def test_the_one_change_that_cannot_be_seen(tmp_path):
+    """ADR-0076 §3 says so: a row goes from a page already read, and nothing the server gives changes."""
+    g = gate(tmp_path, {f"P-{i}": {"stage": "live", "stock": 1} for i in range(1, 9)})
+    g.shop.after[1] = lambda: g.shop.products.pop("P-1")
+    got = ask(g, show=[])
+    assert got["count"] == 7 and "P-4" not in [x["id"] for x in got["rows"]] and "P-1" in [x["id"] for x in got["rows"]]
+
+
+def test_an_empty_last_page_is_the_servers_way_only_if_it_stays_so(tmp_path):
+    g = gate(tmp_path)
+    end = ({"products": [row("a"), row("b")], "pages": 2}, {"products": [], "pages": 2})
+    answers(g, *end)
+    assert ask(g, total=[]) == {"count": 2}
+    assert "unsteady" not in sync(g.ex, g.b, g.up)
+    turns = [*end, {"products": [row("a"), row("c")], "pages": 2}, end[1]] * 2
+    g.up.call = lambda name, args: SimpleNamespace(is_error=False, structured_content=turns.pop(0))
+    refused(g, "the last page came empty, and the list changed", total=[])
+    assert sync(g.ex, g.b, g.up)["unsteady"] == ["Product"]
 
 
 def test_a_server_that_does_not_turn_the_page_gives_no_answer(tmp_path):
     g = gate(tmp_path)
     g.up.call = lambda name, args: g.real(name, {**args, "page": 1} if name == "list_products" else args)
-    refused(g, "came on two pages", total=[])
+    refused(g, "page 2 is page 1 again", total=[])
+    with pytest.raises(RuntimeError, match="page 2 is page 1 again"):
+        sync(g.ex, g.b, g.up)
 
 
 def test_a_list_that_grows_says_so_and_one_that_shrinks_is_read_again(tmp_path):
@@ -250,15 +283,17 @@ def test_an_answer_that_is_visibly_not_whole_is_none(tmp_path):
     g = gate(tmp_path)
     answers(g, {"products": [row("a")], "pages": 3}, {"products": [], "pages": 3}, {"products": [row("b")], "pages": 3})
     refused(g, "page 2 of 3 came empty", total=[])
-    answers(g, {"products": [row("a")], "pages": 2, "total": 3}, {"products": [row("b")], "pages": 2, "total": 3})
-    refused(g, "rows are missing (`total` is 3, and 2 came)", total=[])
+    answers(g, {"products": [row("a"), row("b")], "pages": 2, "total": 4}, {"products": [row("c")], "pages": 2, "total": 4})
+    refused(g, "rows are missing (`total` is 4, and 3 came)", total=[])
+    answers(g, {"products": [row("a"), row("b")], "pages": 2, "total": 9000}, {"products": [row("c")], "pages": 2, "total": 9000})
+    assert ask(g, total=[]) == {"count": 3}                                           # a sum of money, not a number of rows
     answers(g, {"products": [row("a")], "pages": 2}, {"products": [row("b")], "pages": 1})
     refused(g, "got shorter while it was read", total=[])
     answers(g, {"products": [row("a"), row("a", stock=7)], "pages": 1})
     refused(g, "two rows with `id` a on one page", total=["stock"])
     answers(g, {"products": [row("a"), {"stock": 5}], "pages": 1})
     refused(g, "a row with no `id`", total=["stock"])
-    answers(g, {"products": [row("a")], "pages": "1", "total": 1, "has_more": False})
+    answers(g, {"products": [row("a")], "pages": "1", "total": 1, "has_more": "false", "next_cursor": ""})
     assert ask(g, total=[]) == {"count": 1}
 
 
@@ -273,7 +308,7 @@ def test_a_list_the_binding_takes_for_whole_that_says_it_is_not(tmp_path, sign):
     refused(g, "missing" if "total" in sign else "says there is more than it gave", total=[])
 
 
-@pytest.mark.parametrize("args, need", [({"cursor": {}}, ()), ({"limit": {}, "offset": {}}, ()), ({"pageToken": {}}, ()), ({"page_size": {}}, ()),
+@pytest.mark.parametrize("args, need", [({"cursor": {}}, ()), ({"limit": {}, "offset": {}}, ()), ({"pageToken": {}}, ()), ({"page_size": {}}, ()), ({"maxResults": {}}, ()),
                                         ({"account": {}}, ("account",))])
 def test_a_list_tool_that_may_give_a_part_or_needs_more_is_not_offered_as_a_question(args, need):
     server = {"l": SimpleNamespace(input_schema={"properties": args, "required": list(need)}, annotations=None)}
@@ -297,6 +332,8 @@ def test_huge_numbers_are_added_exactly(tmp_path):
     answers(g, {"products": [row("a", stock=10**400), row("b", stock=3), row("c", stock=-10**400)], "pages": 1})
     assert ask(g, total=["stock"])["total"] == {"stock": 3}
     assert ask(g, where={"stock": {"at_least": 10**400}}, total=[]) == {"count": 1}
+    answers(g, {"products": [row("a", price=10**400), row("b", price=0.5)], "pages": 1})
+    refused(g, "too large to give", total=["price"])
 
 
 @pytest.mark.parametrize("row, question, says", [
@@ -464,5 +501,42 @@ def test_a_sync_reads_twice_when_rows_moved_though_every_known_one_came_and_keep
         return up
     r, unsteady = lists.read_known(server(["ab", "bc"], ["db", "ac"]), "Product", PAGED, ["a"])      # d is new, and was missed
     assert sorted(r.rows) == ["a", "b", "c", "d"] and not unsteady
-    r, unsteady = lists.read_known(server(["ab", "bc"], ["da", "ab"]), "Product", PAGED, ["a"])      # now c is missed
+    r, unsteady = lists.read_known(server(["ab", "bc"], ["da", "ab"], ["ab", "bc"]), "Product", PAGED, ["a"])      # now c is missed
     assert sorted(r.rows) == ["a", "b", "c", "d"] and unsteady
+
+
+def test_a_sync_calls_missing_only_what_two_sure_readings_lack(tmp_path):
+    def readings(*pages):
+        left = list(pages)
+        up = SimpleNamespace(call=lambda name, args: SimpleNamespace(is_error=False, structured_content=left.pop(0)))
+        up.within = lambda s: up
+        return up
+
+    def page(ids, pages=2, **more):
+        return {"products": [{"id": i} for i in ids], "pages": pages, **more}
+    shrank = [page("ab", 3), page("cd", 2)]
+    quiet = [page("ab"), page("c")]
+    r, unsteady = lists.read_known(readings(*shrank, *quiet, *shrank), "Product", PAGED, ["a", "z"])
+    assert unsteady and sorted(r.rows) == ["a", "b", "c", "d"]
+    assert not lists.read_known(readings(*shrank, *quiet), "Product", PAGED, ["a"])[1]
+    assert not lists.read_known(readings(*quiet, *shrank, *quiet), "Product", PAGED, ["z"])[1]
+    assert not lists.read_known(readings(*quiet, *quiet), "Product", PAGED, ["z"])[1]
+    short = [page("ab", total=4), page("c", total=4)]
+    assert lists.read_known(readings(*short, *short, *short), "Product", PAGED, ["a"])[1]
+    whole = {"list": "l", "id": "id"}
+    assert lists.read_known(readings({"items": [{"id": "a"}], "total": 400}), "Product", whole, ["z"])[1]
+    assert not lists.read_known(readings({"items": [{"id": "a"}], "total": 1}), "Product", whole, ["z"])[1]
+
+    # a row with no id is reported whichever reading gave it, and an empty last page alone does not settle a sync
+    bare = {"products": [{"id": "a"}, {"stock": 1}], "pages": 1}
+    assert lists.read_known(readings(bare, page("a", 1), page("a", 1)), "Product", PAGED, ["z"])[0].bare == [{"stock": 1}]
+    r, unsteady = lists.read_known(readings(page("ab"), page(""), page("ab"), page("c")), "Product", PAGED, ["a"])
+    assert sorted(r.rows) == ["a", "b", "c"] and not unsteady
+
+
+def test_what_the_server_says_of_its_number_of_rows_counts(tmp_path):
+    g = gate(tmp_path)
+    answers(g, {"products": [row("a"), row("b")], "pages": 2, "total": 3}, {"products": [row("c"), row("d")], "pages": 2, "total": 4})
+    assert ask(g, total=[]) == {"count": 4, "changed_while_read": True}
+    answers(g, {"products": [row("a")], "pages": 1, "total_count": 400})                 # not a word for a sum of money
+    refused(g, "`total_count` is 400, and 1 came", total=[])
