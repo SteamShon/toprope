@@ -38,10 +38,11 @@ No link has a verdict yet: every row of the README
   that names an object of another type leads nowhere, as in the interpreter. TLC no longer tells states apart by the last move, which cuts
   the self domains' states (Authoring 3,185 → 176). A run stops after 10 minutes (`not checked`), which an action with four or more optional
   params that something reads can reach; checking one invariant at a time (*Next*, c) is what would shorten it (#412).
-- **The harness on correct declarations**: it no longer stops, or reports a fault, where an outcome rule reads a param, a rule or a reservation
-  refuses a creation, an effect sets the stage, a check leads back to objects of its own type, or a sum counts an object the harness made.
-  A declaration with a reservation that has a capacity, or such a check, now runs each case in a world of its own. About 3,000 random
-  declarations give no such finding.
+- **The harness on correct declarations**: it no longer stops, or reports a fault, where a rule or an actor's `where` reads a param, a rule or a
+  reservation refuses a creation, approvals meet a reservation, an effect sets the stage or the key, a check leads back to objects of its own
+  type, or a sum counts an object the harness made. Such a declaration, and one whose reservation has a capacity, runs each case in a world of its
+  own; with a capacity, the MCP level takes about three times as long. Each capacity is tried with one place left and with none.
+- **A claim of an example listed before the object its key goes through** was not made, so a gate started from such examples let one more in.
 
 ## Shipped in `v0.6.0`
 
@@ -232,9 +233,12 @@ it; each release's cleanup PR handles items older than one release. At `v0.6.0` 
 is still true and kept: the proxy's changes since `v0.5.0` touched none of what the older items name, and each waits on M0b, an ADR
 or later work.
 
-- **Claims of a world whose reservation key goes over two links** (found 2026-12-29 by the review of TLC's limits over a total): the joint
-  search loads objects in the order of their ids, so a claim is lost when the object its key goes through comes later. TLC does not
-  model such keys (`not checked`).
+- **An invariant that leads back to its own object** (found 2026-12-29 by the review of the harness's expectations): for
+  `sum(target.store.products, p, p.stock) <= 12` the gate reads the object as it was before the step, so it lets the step break the invariant.
+  The harness now finds it. Writing the others and the object apart (`p.id != target.id`, `+ target.stock`) works.
+- **A refusal decided on two reads of one object** (same day): when two commands meet, a check that reads its own object through a link can see
+  it before the other command and after it. The command is refused, never wrongly allowed, but the state it returns is the older one, and the
+  harness may report a `race`. Older than this change.
 - **Replaying TLC's traces** (same review): an aggregate invariant broken by an operation's step, a reaction or a timer, and a fan-out over a
   kept list that is not in the world's order, are reported as `model mismatch`, where TLC's break is real. It does not pass either way.
 - **An operation's fan-out** (found 2026-12-29 with ADR-0077's first point): `for_each` over a many-link leaves out an object that is

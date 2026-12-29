@@ -49,7 +49,8 @@ interfere. Setup loads clones as fixtures and is not under test. Every action an
 test goes through the level's own surface, which for MCP means the generated tools.
 A declaration runs each case in a world of its own instead, with the case's object in the place of its example, where a clone would count
 twice or use up another case's claim: a check asks for another object's `referrers()` or leads back to its own type
-(`target.store.products`), or a reservation has a `capacity`.
+(`target.store.products`), or a reservation has a `capacity`. Each capacity up to 20 is tried with one place left and with none, copies of the object holding the others; one no
+case comes to is a warning.
 
 A finding (a failing cell test, an invariant violation, a parity, replay or race failure, a
 failing flow, or an exploration counterexample) fails the run. Coverage gaps are reported

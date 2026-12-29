@@ -42,6 +42,7 @@ class ReferenceModel:
         self.store = store or MemoryEventStore()
         self.clock = clock or (lambda: datetime.now(timezone.utc))
         self.interp = Interpreter(domain, self.clock)
+        self._waiting: dict[str, set[tuple[str, str]]] = {}      # object not loaded yet -> claims whose key goes through it
         self.interp.scan = self.scan          # `referrers()` reads every object of a type (ADR-0059)
         if seed_world:
             for fx in domain.world.fixtures:
@@ -73,13 +74,13 @@ class ReferenceModel:
         return True
 
     # -- reservations (ADR-0015, ADR-0062 §2) ---------------------------------------------------
-    def _key(self, r: Any, obj: str, state: dict[str, Any] | None) -> str | None:
+    def _key(self, r: Any, obj: str, state: dict[str, Any] | None, lookup: Any = None) -> str | None:
         from ..expr import EvalError, evaluate, parse
         from .interpreter import ObjectView
         if state is None:
             return None
         try:
-            v = evaluate(parse(r.key), self.interp._env(ObjectView(self.d, obj, state, self.lookup), None, {}))
+            v = evaluate(parse(r.key), self.interp._env(ObjectView(self.d, obj, state, lookup or self.lookup), None, {}))
         except EvalError:
             return None
         if hasattr(v, "get") and not isinstance(v, str):          # a linked object: the key is its id
@@ -116,13 +117,34 @@ class ReferenceModel:
                      payload={"reservation": rid, "key": key, "holder": holder}, domain_version=self.d.version)
 
     def _seed_claims(self, obj: str, data: dict[str, Any]) -> None:
-        """An object loaded in a `while_in` state holds its claim, as if it had moved there."""
+        """An object loaded in a `while_in` state holds its claim, as if it had moved there. Where its key goes
+        through an object that is not loaded yet, it holds the claim once that object is."""
         for rid, r in self.d.reservations.items():
-            if r.on == obj and (key := self._holding(r, obj, data)):
-                v, holders, _ = self.reservation(rid, key)
-                if data["id"] not in holders:
-                    self.store.append(f"{RESERVATION}{rid}:{key}", v,
-                                      [self._res_event("Claimed", rid, key, data["id"], SYSTEM.ref())])
+            if r.on == obj:
+                self._seed_claim(rid, r, obj, data)
+        for rid, oid in sorted(self._waiting.pop(data["id"], ())):
+            if (now := self.lookup(oid)) is not None:
+                self._seed_claim(rid, self.d.reservations[rid], *now)
+
+    def _seed_claim(self, rid: str, r: Any, obj: str, data: dict[str, Any]) -> None:
+        tr, missing = self.d.transitions.get(obj), set()
+        if tr is None or data.get(tr.field) not in r.while_in:
+            return
+
+        def lookup(oid: str) -> Any:
+            found = self.lookup(oid)
+            if found is None:
+                missing.add(oid)
+            return found
+        key = self._key(r, obj, data, lookup)
+        if key is None:
+            for oid in missing:
+                self._waiting.setdefault(oid, set()).add((rid, data["id"]))
+            return
+        v, holders, _ = self.reservation(rid, key)
+        if data["id"] not in holders:
+            self.store.append(f"{RESERVATION}{rid}:{key}", v,
+                              [self._res_event("Claimed", rid, key, data["id"], SYSTEM.ref())])
 
     def _plan(self, cmd: Command, obj: str | None, before: dict[str, Any] | None,
               after: dict[str, Any] | None) -> list[tuple[str, str, str, str | None]]:

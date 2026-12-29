@@ -24,7 +24,7 @@ from ..semantics.model import project
 from ..store import EventStore
 from .cases import MATRIX_CODES, Case, Planner, matches, raw_cell
 from .surfaces import LEVELS, ExecutionSurface, ModelSurface, Surface
-from .world import Instance, SmallWorld, grow_world
+from .world import Instance, SmallWorld, grow_world, in_place
 
 DEFAULT_LEVELS = ("model", "execution", "mcp")
 # Kept apart from findings (ADR-0035): an invariant that is not inductive, a cell no generated
@@ -100,30 +100,6 @@ class Report:
         return "\n".join(lines)
 
 
-def _needs_own_world(d: Domain) -> bool:
-    """Whether each case needs a world of its own, with its object in the place of the example it comes from. In a
-    shared one the example is still there, and so are the objects of other cases:
-    - a check asks for the referrers of an object other than its own (ADR-0077 §3);
-    - a check goes out over a link and back to objects of its own type (`target.store.products`), which finds the
-      example in the place of the case's object;
-    - a reservation has a capacity: one case's claim would use up another's."""
-    from ..expr import Call, Path, parse
-    from ..expr.text import nodes
-    checks = [(a.object_type, p.check) for a in d.actions.values() for p in a.preconditions]
-    checks += [(a.object_type, w) for a in d.actions.values() for r in a.actor if (w := getattr(r, "where", None))]
-    checks += [(r.on.split(".")[0], w) for r in d.rules.values() if (w := getattr(r.requires, "check", None))]
-    checks += [(i.on, i.check) for i in d.invariants]
-
-    def leaves_its_own(obj: str, src: str) -> bool:
-        tree = list(nodes(parse(src)))
-        if any(isinstance(n, Call) and n.name == "referrers" and len(n.args) == 2 for n in tree):
-            return True
-        links = [d.links[k] for n in tree if isinstance(n, Path) for k in n.attrs if k in d.links]
-        back = [l for l in links if l.to == obj]
-        return any(l.from_ != obj for l in back) or len(back) > 1
-    return any(r.capacity is not None for r in d.reservations.values()) or any(leaves_its_own(o, src) for o, src in checks)
-
-
 class Harness:
     def __init__(self, d: Domain, *, levels: tuple[str, ...] = DEFAULT_LEVELS,
                  clock: Callable[[], datetime] | None = None,
@@ -150,7 +126,7 @@ class Harness:
         self.findings: list[Finding] = []
         self.warnings: list[Finding] = []
         self._exercised: set[str] = set()
-        self._around = self.planner.interp.own_first = _needs_own_world(d)
+        self._around = self.planner.interp.own_first
 
     # -- surfaces --------------------------------------------------------------------------
     def surface(self, level: str, world: list[tuple[str, dict[str, Any]]] | None = None) -> Surface:
@@ -181,22 +157,10 @@ class Harness:
                 s.seed(other, {**copy.deepcopy(data), **moved, "id": f"{data['id']}~h{n}"})
 
     def _world_of(self, c: Case) -> list[tuple[str, dict[str, Any]]]:
-        """The world with the case's instance in the place of its example. `alone`: without the objects that link
-        to it, but for those it links to itself."""
-        if c.instance is None:
-            return list(self.world.fixtures)
-        was = c.instance.data
-        names = {data["id"]: {i for k, l in self.d.links.items() if l.from_ == obj for v in [data.get(k)]
-                              for i in (v if isinstance(v, list) else [v]) if isinstance(i, str)}
-                 for obj, data in [*self.world.fixtures, (c.obj, was)]}
-        near, todo = set(), [was["id"]]
-        while todo:
-            if (oid := todo.pop()) not in near:
-                near.add(oid)
-                todo += names.get(oid, ())
-        out = [(obj, was if data["id"] == was["id"] else data) for obj, data in self.world.fixtures
-               if not c.alone or data["id"] in near or was["id"] not in names[data["id"]]]
-        return out if any(data["id"] == was["id"] for _, data in out) else [*out, (c.obj, was)]
+        """The world with the case's instance in the place of its example, without the examples it leaves out and
+        with the objects it adds."""
+        rest = [*(x for x in self.world.fixtures if x[1]["id"] not in c.without), *c.extra]
+        return rest if c.instance is None else in_place(rest, c.obj, c.instance.data)
 
     def _check_invariants(self, s: Surface, level: str, case: str, obj: str, oid: str) -> None:
         st = s.state(oid)
@@ -210,6 +174,7 @@ class Harness:
     def run_cases(self, level: str, cases: list[Case]) -> tuple[dict[str, Any], dict[str, Any]]:
         """Returns (observed outcome per case, observed side data per case: events, allowed)."""
         s = None if self._around else self.surface(level)
+        held: Any = None                           # the world `s` still holds as it was seeded
         obs: dict[str, Any] = {}
         side: dict[str, Any] = {}
         try:
@@ -219,9 +184,12 @@ class Harness:
                 actor = c.actor or self.world.actors[c.role]
                 oid = f"{c.instance.data['id']}~h{n}" if c.instance else f"{c.obj}~h{n}"
                 if self._around:                   # copies in one world would count in each other's checks
-                    if s is not None:
-                        s.close()
-                    s = self.surface(level, self._world_of(c))
+                    world = self._world_of(c)
+                    if held != world:              # a refusal changes nothing, so the next case can use it
+                        if s is not None:
+                            s.close()
+                        s, held = None, world
+                        s = self.surface(level, world)
                     oid = c.instance.data["id"] if c.instance else oid
                 if c.instance:
                     if not self._around:
@@ -241,6 +209,8 @@ class Harness:
                 else:
                     o = s.do(actor, c.action, oid, c.params, f"h{n}")
                 obs[c.id] = o
+                if o.get("status") != "denied" or c.prelude:
+                    held = None
                 if o.get("status") == "pending" and s.state(oid) != before:     # an approval changes nothing
                     self.findings.append(Finding("approval", level, c.id, {"before": before, "after": s.state(oid)}))
                 expect = c.expect if s.compares is None else {k: v for k, v in c.expect.items() if k != "reason"}
@@ -280,10 +250,7 @@ class Harness:
                 from ..store.sqlite import SQLiteEventStore
                 store = (self.store_factory() if self.store_factory else SQLiteEventStore(str(Path(tmp.name) / f"r{n}.db")))
                 s = ExecutionSurface(self.d, self.clock, store)
-                for obj, data in self.world.fixtures:
-                    s.seed(obj, copy.deepcopy(data))
-                oid = f"{a.instance.data['id']}~r{n}"
-                s.seed(a.obj, {**copy.deepcopy(a.instance.data), "id": oid})
+                oid = self._seed_race(s, a, n)
                 got: list[Any] = [None, None]
                 gate = threading.Barrier(2)
 
@@ -305,12 +272,18 @@ class Harness:
             tmp.cleanup()
         return ran
 
+    def _seed_race(self, s: Surface, c: Case, n: int) -> str:
+        """The world a race starts from, and the id of the object it is about."""
+        for obj, data in self._world_of(c) if self._around else self.world.fixtures:
+            s.seed(obj, copy.deepcopy(data))
+        if self._around:
+            return c.instance.data["id"]
+        s.seed(c.obj, {**copy.deepcopy(c.instance.data), "id": f"{c.instance.data['id']}~r{n}"})
+        return f"{c.instance.data['id']}~r{n}"
+
     def _serial(self, n: int, first: Case, second: Case) -> tuple[Any, Any]:
         s = ModelSurface(self.d, self.clock)
-        for obj, data in self.world.fixtures:
-            s.seed(obj, copy.deepcopy(data))
-        oid = f"{first.instance.data['id']}~r{n}"
-        s.seed(first.obj, {**copy.deepcopy(first.instance.data), "id": oid})
+        oid = self._seed_race(s, first, n)
         o1 = s.do(self.world.actors[first.role], first.action, oid, first.params, "race-a")
         o2 = s.do(self.world.actors[second.role], second.action, oid, second.params, "race-b")
         return (o1, o2)
@@ -467,6 +440,10 @@ class Harness:
             f"{at} limits a sum, and the examples have {side}, so its limit was never tried",
             "add examples whose sum comes close to it, with one more call allowed and the next refused")})
             for at, side in self.planner.limits_not_reached.items()]
+        self.warnings += [Finding("limit", "model", f"limit:{rid}", {"reservation": rid, "reason": fixed(
+            f"{rid} allows {n}, and no case came to that number, so it was never tried",
+            "add an example that can take a free place; a capacity over 20 is not tried")})
+            for rid, n in self.planner.capacity_not_reached.items()]
         coverage["mechanical"] = mech.coverage() if mech else None
         from .story import case_stories, contradiction_stories, flow_story, inductive_story
         stories = [flow_story(self.d, minimal)] if minimal else []

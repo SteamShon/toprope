@@ -15,15 +15,12 @@ of the harness. The search is bounded by `MAX_ATTEMPTS`, never by time.
 """
 from __future__ import annotations
 
-import copy
 import json
 from typing import TYPE_CHECKING, Any
 
 from ..semantics.interpreter import ObjectView
-from ..semantics.model import ReferenceModel
-from ..semantics.types import Command
 from .fitparams import carried_params, fitted_params
-from .world import Instance, default_params
+from .world import Bench, Instance, default_params
 
 if TYPE_CHECKING:
     from .run import Harness
@@ -34,20 +31,19 @@ MAX_ATTEMPTS = 4000
 
 def contradictions(h: Harness) -> list[dict[str, Any]]:
     d, w = h.d, h.world
-    m = ReferenceModel(d, clock=h.clock, seed_world=False)
-    for obj, data in w.fixtures:
-        m.seed(obj, data)
+    bench = Bench(d, h.clock, w.fixtures, "c")
     any_actor = next(iter(w.actors.values()), None)
     n = 0
     found: dict[tuple[str, str], dict[str, Any]] = {}
 
     def env_at(name: str, data: dict[str, Any]) -> Any:
-        a = d.actions[name]
+        a, m = d.actions[name], bench.at(Instance(d.actions[name].target, data["id"], data))
         return m.interp._env(ObjectView(d, a.target, data, m.lookup), any_actor,
                              default_params(d, a, w.fixtures, h.clock))
 
     def variants(name: str, a: Any, data: dict[str, Any], limits_only: bool) -> list[dict[str, Any]]:
         base = default_params(d, a, w.fixtures, h.clock)
+        m = bench.at(Instance(a.target, data["id"], data))
         view = ObjectView(d, a.target, data, m.lookup)
         more = fitted_params(a, lambda prm: m.interp._env(view, any_actor, prm), base) \
             + carried_params(d, a, data, base, env_at)
@@ -66,9 +62,7 @@ def contradictions(h: Harness) -> list[dict[str, Any]]:
                     if n >= MAX_ATTEMPTS:
                         return
                     n += 1
-                    clone = f"{inst.data['id']}~c{n}"
-                    m.seed(inst.obj, {**copy.deepcopy(inst.data), "id": clone})
-                    out = m.execute(Command(actor, name, clone, params))
+                    out = bench.run(actor, name, inst, params)
                     move = (role, name, params)
                     if out.code == "invariant-guard":
                         found.setdefault((name, out.reason or ""), {

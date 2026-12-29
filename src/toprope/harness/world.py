@@ -106,6 +106,73 @@ def fresh(d: Domain, obj: str, data: dict[str, Any], clock: Callable[[], datetim
     return {**data, OBSERVED_AT: {k: clock().isoformat() for k in seen}}
 
 
+def needs_own_world(d: Domain) -> bool:
+    """Whether each case needs a world of its own, with its object in the place of the example it comes from. In a
+    shared one the example is still there, and so are the objects of other cases:
+    - a check asks for the referrers of an object other than its own (ADR-0077 §3);
+    - a check goes out over a link and back to objects of its own type (`target.store.products`), which finds the
+      example in the place of the case's object;
+    - a reservation has a capacity: one case's claim would use up another's."""
+    from ..expr import Call, Path, parse
+    from ..expr.text import nodes
+    checks = [(a.object_type, p.check) for a in d.actions.values() for p in a.preconditions]
+    checks += [(a.object_type, w) for a in d.actions.values() for r in a.actor if (w := getattr(r, "where", None))]
+    checks += [(r.on.split(".")[0], w) for r in d.rules.values() if (w := getattr(r.requires, "check", None))]
+    checks += [(i.on, i.check) for i in d.invariants]
+
+    def leaves_its_own(obj: str, src: str) -> bool:
+        tree = list(nodes(parse(src)))
+        if any(isinstance(n, Call) and n.name == "referrers" and len(n.args) == 2 for n in tree):
+            return True
+        links = [d.links[k] for n in tree if isinstance(n, Path) for k in n.attrs if k in d.links]
+        back = [l for l in links if l.to == obj]
+        return any(l.from_ != obj for l in back) or len(back) > 1
+    return any(r.capacity is not None for r in d.reservations.values()) or any(leaves_its_own(o, src) for o, src in checks)
+
+
+def in_place(world: list[tuple[str, dict[str, Any]]], obj: str, data: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
+    """The world with this object in the place of the example with its id, or besides the examples."""
+    if any(x["id"] == data["id"] for _, x in world):
+        return [(o, data if x["id"] == data["id"] else x) for o, x in world]
+    return [*world, (obj, data)]
+
+
+class Bench:
+    """Models to try one command on an instance at a time: on a copy of it in one shared world, or, where a copy
+    would count twice (`needs_own_world`), on itself in a world of its own."""
+
+    def __init__(self, d: Domain, clock: Callable[[], datetime], fixtures: list[tuple[str, dict[str, Any]]], tag: str):
+        self.d, self.clock, self.fixtures, self.tag = d, clock, fixtures, tag
+        self.own, self.n = needs_own_world(d), 0
+        self.model, self._holds = self._fresh(fixtures), fixtures
+
+    def _fresh(self, world: list[tuple[str, dict[str, Any]]]) -> ReferenceModel:
+        m = ReferenceModel(self.d, clock=self.clock, seed_world=False)
+        for obj, data in world:
+            m.seed(obj, copy.deepcopy(data))
+        return m
+
+    def at(self, inst: Instance | None) -> ReferenceModel:
+        """The model to read the instance's checks in."""
+        if self.own:
+            world = self.fixtures if inst is None else in_place(self.fixtures, inst.obj, inst.data)
+            if self._holds != world:
+                self.model, self._holds = self._fresh(world), world
+        return self.model
+
+    def run(self, actor: Actor, action: str, inst: Instance | None, params: dict[str, Any], new_id: str = "") -> Any:
+        m, self.n = self.at(inst), self.n + 1
+        oid = new_id
+        if inst is not None:
+            oid = inst.data["id"] if self.own else f"{inst.data['id']}~{self.tag}{self.n}"
+            if not self.own:
+                m.seed(inst.obj, {**copy.deepcopy(inst.data), "id": oid})
+        out = m.execute(Command(actor, action, oid, params))
+        if out.ok or out.status == "pending":
+            self._holds = None
+        return out
+
+
 def grow_world(d: Domain, clock: Callable[[], datetime] | None = None) -> SmallWorld:
     clock = clock or (lambda: datetime(2026, 1, 1, tzinfo=timezone.utc))
     actors = world_actors(d)
@@ -126,10 +193,7 @@ def grow_world(d: Domain, clock: Callable[[], datetime] | None = None) -> SmallW
     for obj, data in fixtures:
         add(Instance(obj, data["id"], copy.deepcopy(data)), always=True)
 
-    # A scratch model: every attempt runs on a fresh clone, so instances never interfere.
-    m = ReferenceModel(d, clock=clock, seed_world=False)
-    for obj, data in fixtures:
-        m.seed(obj, data)
+    bench = Bench(d, clock, fixtures, "g")            # every attempt starts afresh, so instances never interfere
     n = 0
 
     # Objects that only exist through a create action.
@@ -139,7 +203,7 @@ def grow_world(d: Domain, clock: Callable[[], datetime] | None = None) -> SmallW
         for role, actor in actors.items():
             n += 1
             new_id = f"{a.creates}~new{n}"
-            out = m.execute(Command(actor, name, new_id, default_params(d, a, fixtures, clock)))
+            out = bench.run(actor, name, None, default_params(d, a, fixtures, clock), new_id)
             if out.ok and out.state is not None:
                 add(Instance(a.creates, new_id, out.state, (Move(role, name, default_params(d, a, fixtures, clock)),)))
                 break
@@ -153,21 +217,18 @@ def grow_world(d: Domain, clock: Callable[[], datetime] | None = None) -> SmallW
     def attempts(inst: Instance):
         """Each action some role can take here: with the default params, and with params read off
         the target (`fitparams.py`), which reach what only a value at a limit reaches."""
-        nonlocal n
         from ..semantics.interpreter import ObjectView
         from .fitparams import fitted_params
         for name, a in d.actions.items():
             if a.target != inst.obj:
                 continue
             base = default_params(d, a, fixtures, clock)
+            m = bench.at(inst)
             view = ObjectView(d, inst.obj, inst.data, m.lookup)
             for params in [base, *fitted_params(a, lambda prm, act=next(iter(actors.values())):
                                                 m.interp._env(view, act, prm), base)]:
                 for role, actor in actors.items():
-                    n += 1
-                    clone = f"{inst.data['id']}~g{n}"
-                    m.seed(inst.obj, {**copy.deepcopy(inst.data), "id": clone})
-                    out = m.execute(Command(actor, name, clone, params))
+                    out = bench.run(actor, name, inst, params)
                     if out.ok and out.state is not None:
                         yield name, role, params, out.state
                         break   # one role taking it with these params is enough
