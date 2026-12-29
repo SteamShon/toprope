@@ -19,8 +19,8 @@ SYNC = (600.0, 10_000)   # seconds and pages `--sync` may take to read one list:
 MORE = ("next_cursor", "nextCursor", "next_page_token", "nextPageToken", "has_more", "hasMore", "has_next", "hasNext")
 PAGE_COUNTS = ("pages", "total_pages", "totalPages", "page_count", "pageCount")
 TOTALS = ("total_count", "totalCount", "total")
-PARTS = {"cursor", "offset", "limit", "skip", "after", "starting_after", "per_page", "perpage", "size", "count", "first", "top",
-         "take", "start", "startat", "start_index", "startindex", "max_results", "maxresults"}   # arguments of one
+PARTS = {"offset", "limit", "skip", "after", "starting_after", "per_page", "perpage", "size", "count", "first", "top",
+         "take", "start", "startat", "start_index", "startindex", "max_results", "maxresults", "max_items", "maxitems", "marker", "num_results", "startingafter"}   # arguments of one
 KEYS = {"list", "id", "items", "page", "pages", "query"}
 TESTS = {"not", "in", "contains", "at_least", "at_most"}
 NUMBERS = ("integer", "number")
@@ -62,7 +62,7 @@ def tool_problems(sync: dict[str, dict[str, Any]], bound: Any, tools: dict[str, 
         if name not in bound and getattr(getattr(up, "annotations", None), "read_only_hint", None) is not True:
             out.append(fixed(f"sync of {obj} has `query: true`, but the server does not mark {name} read-only (readOnlyHint)",
                              "name a read tool, or leave `query` out"))
-        if not page and (part := sorted(a for a in args if a.lower() in PARTS or a.lower().startswith("page") or a.lower().endswith("token"))):
+        if not page and (part := sorted(a for a in args if a.lower() in PARTS or "cursor" in a.lower() or a.lower().startswith("page") or a.lower().endswith("token"))):
             out.append(fixed(f"sync of {obj} has `query: true`, and {name} takes {', '.join(part)}, so it may answer with a part",
                              "add `page:` (the argument that takes the page number) and `pages:` (the answer's field with the number "
                              "of pages); if the server pages in another way, leave `query` out"))
@@ -84,6 +84,10 @@ class _Moved(ListError):
     def __init__(self, message: str, read: Read) -> None:
         super().__init__(message)
         self.read = read
+
+
+class _Stuck(_Moved):
+    """Page 2 is page 1 again: the argument does not turn the page, or a page of rows came in front."""
 
 
 @dataclass
@@ -128,7 +132,7 @@ def _total(data: dict[str, Any], size: int, of: int, paged: bool) -> tuple[str, 
 def read_once(upstream: Any, obj: str, spec: dict[str, Any], until: float, most: int, seconds: float) -> Read:
     from . import answer
     name, paged = spec["list"], "page" in spec
-    r, n, last, held, page1 = Read(), 1, None, None, []
+    r, n, last, held, page1, size = Read(), 1, None, None, [], 0
     while True:
         left = until - time.monotonic()
         if left <= 0:
@@ -173,13 +177,13 @@ def read_once(upstream: Any, obj: str, spec: dict[str, Any], until: float, most:
         if n == 1:
             page1 = items
         elif n == 2 and items and items == page1:
-            raise ListError(fixed(f"{name}: page 2 is page 1 again", f"check that `{spec['page']}` is the argument that takes the page number"))
-        total = _total(data, len(page1), of, paged)
+            raise _Stuck(fixed(f"{name}: page 2 is page 1 again", f"check that `{spec['page']}` is the argument that takes the page number"), r)
+        total = _total(data, size := max(size, len(items)), of, paged)
         if held is not None and total is not None and total[1] < held:
             raise _Moved(fixed(f"{name}: rows were removed while it was read (`{total[0]}` went from {held} to {total[1]}), so one may "
                                "have been missed", "ask again; no partial answer is given"), r)
         if total is not None:
-            r.grew, held = r.grew or held is not None and total[1] > held, total[1]
+            r.grew, held, told = r.grew or held is not None and total[1] > held, total[1], total[0]
         if not items and n < of:
             raise _Moved(fixed(f"{name}: page {n} of {of} came empty, so rows may be missing", "ask again; no partial answer is given"), r)
         r.tail = not items and of > 1
@@ -192,8 +196,8 @@ def read_once(upstream: Any, obj: str, spec: dict[str, Any], until: float, most:
                 raise ListError(fixed(f"{name} says there is more than it gave (`{why}`)",
                                       "add `page:` and `pages:` to the binding's `sync` if the server pages by number; "
                                       "a list that pages in another way cannot be read whole yet"))
-            if total is not None and total[1] > r.seen:
-                r.short = f"`{total[0]}` is {total[1]}, and {r.seen} came"
+            if held is not None and held > r.seen:
+                r.short = f"`{told}` is {held}, and {r.seen} came"
             return r
         n += 1
 
@@ -232,14 +236,19 @@ def read_whole(upstream: Any, obj: str, spec: dict[str, Any]) -> tuple[list[dict
 def read_known(upstream: Any, obj: str, spec: dict[str, Any], known: Any) -> tuple[Read, bool]:
     """For `--sync`: every row that came, and whether one may have been missed. A paged list is read again when a
     reading was not sure or one of `known` did not come, three times at most. Only what two sure readings lack is missing."""
-    all_, sure = Read(), []                                       # the ids of each sure reading
+    all_, sure, stuck = Read(), [], 0                             # the ids of each sure reading
     for _ in range(3):
         try:
             r = read_once(upstream, obj, spec, time.monotonic() + SYNC[0], SYNC[1], SYNC[0])
+            if "page" not in spec and (r.short or "").startswith("`total` "):
+                r.short = None                                    # it may be a sum of money, and would silence `missing` for good
             if not (r.moved or r.short):
                 sure.append(set(r.rows))
         except _Moved as e:
             r = e.read                                            # what came is the server's all the same
+            stuck += isinstance(e, _Stuck)
+            if stuck == 3:
+                raise
         all_.rows |= r.rows
         all_.bare = r.bare or all_.bare
         if "page" not in spec:

@@ -240,6 +240,21 @@ def test_the_one_change_that_cannot_be_seen(tmp_path):
     assert got["count"] == 7 and "P-4" not in [x["id"] for x in got["rows"]] and "P-1" in [x["id"] for x in got["rows"]]
 
 
+def test_a_total_given_once_or_after_a_short_page_is_still_held_to(tmp_path):
+    g = gate(tmp_path)
+    answers(g, {"products": [row("a"), row("b")], "pages": 2, "total": 4}, {"products": [row("d")], "pages": 2})
+    refused(g, "`total` is 4, and 3 came", total=[])
+    answers(g, {"products": [row("a")], "pages": 2, "total": 4}, {"products": [row("c"), row("d")], "pages": 2, "total": 4})
+    refused(g, "`total` is 4, and 3 came", total=[])
+
+
+def test_a_page_of_rows_added_in_front_is_read_again(tmp_path):
+    for read in (lambda g: ask(g, total=[])["count"] == 4, lambda g: len(sync(g.ex, g.b, g.up)["loaded"]) == 3):
+        g = gate(tmp_path, {f"P-{i}": {"stage": "live", "stock": 1} for i in range(1, 4)}, size=1)
+        g.shop.after[1] = lambda g=g: setattr(g.shop, "products", {"P-0": {"stage": "live", "stock": 1}, **g.shop.products})
+        assert read(g)
+
+
 def test_an_empty_last_page_is_the_servers_way_only_if_it_stays_so(tmp_path):
     g = gate(tmp_path)
     end = ({"products": [row("a"), row("b")], "pages": 2}, {"products": [], "pages": 2})
@@ -308,7 +323,7 @@ def test_a_list_the_binding_takes_for_whole_that_says_it_is_not(tmp_path, sign):
     refused(g, "missing" if "total" in sign else "says there is more than it gave", total=[])
 
 
-@pytest.mark.parametrize("args, need", [({"cursor": {}}, ()), ({"limit": {}, "offset": {}}, ()), ({"pageToken": {}}, ()), ({"page_size": {}}, ()), ({"maxResults": {}}, ()),
+@pytest.mark.parametrize("args, need", [({"cursor": {}}, ()), ({"limit": {}, "offset": {}}, ()), ({"pageToken": {}}, ()), ({"page_size": {}}, ()), ({"maxResults": {}}, ()), ({"nextCursor": {}}, ()),
                                         ({"account": {}}, ("account",))])
 def test_a_list_tool_that_may_give_a_part_or_needs_more_is_not_offered_as_a_question(args, need):
     server = {"l": SimpleNamespace(input_schema={"properties": args, "required": list(need)}, annotations=None)}
@@ -524,7 +539,8 @@ def test_a_sync_calls_missing_only_what_two_sure_readings_lack(tmp_path):
     short = [page("ab", total=4), page("c", total=4)]
     assert lists.read_known(readings(*short, *short, *short), "Product", PAGED, ["a"])[1]
     whole = {"list": "l", "id": "id"}
-    assert lists.read_known(readings({"items": [{"id": "a"}], "total": 400}), "Product", whole, ["z"])[1]
+    assert lists.read_known(readings({"items": [{"id": "a"}], "total_count": 400}), "Product", whole, ["z"])[1]
+    assert not lists.read_known(readings({"items": [{"id": "a"}], "total": 400}), "Product", whole, ["z"])[1]    # may be money
     assert not lists.read_known(readings({"items": [{"id": "a"}], "total": 1}), "Product", whole, ["z"])[1]
 
     # a row with no id is reported whichever reading gave it, and an empty last page alone does not settle a sync

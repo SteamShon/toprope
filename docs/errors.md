@@ -742,7 +742,6 @@ coordinate `error:<id>` (ADR-0063 §1); `toprope gaps` lists them.
 | {…} is {…}, not {…} | use a value of that kind |
 | {…} says there is more than it gave (`{…}`) | add `page:` and `pages:` to the binding's `sync` if the server pages by number; a list that pages in another way cannot be read whole yet |
 | {…}.{…} is hidden from you | ask someone who may read it |
-| {…}: page 2 is page 1 again | check that `{…}` is the argument that takes the page number |
 | {…}: page {…} got no answer ({…}: {…}) | ask again when the server answers; no partial answer is given |
 | {…}: reading every page took over {…} seconds ({…} of {…} read) | ask the server's own tool for less; no partial answer is given |
 | {…}: the last page came empty, and the list changed when it was read again | ask again when the list is quiet |

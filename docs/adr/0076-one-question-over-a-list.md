@@ -47,7 +47,7 @@ sync:
 - `--sync` reads every page too, which repairs the fault above. When a known object did not come, or rows moved,
   it reads the list again, three times at most, before it records anything. Only an object that two sure readings lack is missing.
   If rows kept moving, or the server says it holds more rows than came, it calls nothing missing, and the report names the type under
-  `unsteady`.
+  `unsteady`. (For a list without pages only `total_count` counts there: a `total` that is money would silence it for good.)
 - A list that says there is another page (`next_cursor`, `has_more`, `total_pages` and the like) is an error.
 - `query` is off unless the binding says so, and a person confirms the binding as for any change.
 - A server that pages by cursor or offset waits for one that needs it: `check` refuses `query` for a list tool with such an
