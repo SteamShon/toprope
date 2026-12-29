@@ -12,6 +12,7 @@ from ..errors import fixed
 from . import BOUND, export, write
 
 OK, VIOLATION = 0, 12          # TLC's exit statuses: no error; a safety (invariant) violation
+SECONDS = 600                  # how long TLC may run on one declaration
 PASSING = ("checked", "violation: known")   # a known break: the harness already fails on it
 
 
@@ -143,9 +144,9 @@ def never_taken(e: Any, tlc_output: str) -> list[str]:
     return sorted(el for el, ops in by.items() if all(taken.get(op, 0) == 0 for op in ops))
 
 
-def model_check(d: Domain, jar: Path, out: Path, stem: str) -> dict[str, Any]:
+def model_check(d: Domain, jar: Path, out: Path, stem: str, seconds: float = SECONDS) -> dict[str, Any]:
     """Export `d`, run TLC on it with one worker in `out/stem`, and replay a violation on the
-    interpreter. `verdict` is TLC's; `judged` adds the replay's (see PASSING)."""
+    interpreter. It stops after `seconds`, not checked. `verdict` is TLC's; `judged` adds the replay's (see PASSING)."""
     from . import Unsupported
     try:
         e = export(d)
@@ -165,7 +166,15 @@ def model_check(d: Domain, jar: Path, out: Path, stem: str) -> dict[str, Any]:
     trace = dirp / f"{e.name}.trace.json"
     cmd = ["java", "-XX:+UseParallelGC", "-cp", str(jar), "tlc2.TLC", "-workers", "1", "-coverage", "60", "-metadir",
            str(dirp / "states"), "-dumpTrace", "json", str(trace), "-config", f"{e.name}.cfg", f"{e.name}.tla"]
-    r = subprocess.run(cmd, cwd=dirp, capture_output=True, text=True, check=False)
+    try:
+        r = subprocess.run(cmd, cwd=dirp, capture_output=True, text=True, check=False, timeout=seconds)
+    except subprocess.TimeoutExpired:         # the bound counts states, and a few can have millions of moves
+        verdict = fixed(f"not checked: TLC did not finish in {seconds:g} seconds",
+                        "try the declaration with fewer params on one action (each optional one multiplies the moves), "
+                        "or run the harness without --tlc")
+        return {"module": e.name, "dir": stem, "replay": None, "verdict": verdict, "judged": verdict,
+                "distinct_states": None, "broken": [], "steps": len(e.steps), "left_out": e.left_out, "partial": {},
+                "never_taken": [], "trace": None}
     (dirp / "tlc.out").write_text(r.stdout + r.stderr)
     m = re.findall(r"(\d+) distinct states found", r.stdout)
     distinct = int(m[-1]) if m else None

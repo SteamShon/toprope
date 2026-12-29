@@ -36,7 +36,8 @@ No link has a verdict yet: every row of the README
   that sets the stage was tried with one value.
 - **TLC on optional params**: each is tried left out and given, in actions, creation and operations, so a break that needs one is found. A link
   that names an object of another type leads nowhere, as in the interpreter. TLC no longer tells states apart by the last move, which cuts
-  the self domains' states (Authoring 3,185 → 176).
+  the self domains' states (Authoring 3,185 → 176). A run stops after 10 minutes (`not checked`), which an action with four or more optional
+  params that something reads can reach; checking one invariant at a time (*Next*, d) is what would shorten it.
 
 ## Shipped in `v0.6.0`
 

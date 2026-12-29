@@ -393,7 +393,11 @@ def _values(d: Domain, params: dict[str, Any], actor_ids: list[str], joint: bool
             vals = [] if s.optional else vals[:1]
         if s.optional and p not in asked:
             vals = []
-        out[p] = ([None] if s.optional else []) + [[v] if s.many else v for v in vals]
+        if s.many and vals and p not in one:              # a list: of each value alone, of all of them, and of none
+            vals = [*([v] for v in vals), *([vals] if len(vals) > 1 else []), []]
+        elif s.many:
+            vals = [[v] for v in vals]
+        out[p] = ([None] if s.optional else []) + vals
     return out
 
 
@@ -401,9 +405,9 @@ def _made_first(d: Domain, required: dict[str, Any], pvars: dict[str, str], cand
     """The guards that keep a `ref` param from naming an object the model has not made yet."""
     out = []
     for p, s in required.items():
-        new = [f"new-{s.ref}"] if s.many else f"new-{s.ref}"
-        if s.ref is not None and new in cands[p]:
-            out.append(f"({pvars[p]} # {value(new)} \\/ {tla_str(f'new-{s.ref}')} \\in DOMAIN obj)")
+        for v in cands[p]:
+            if s.ref is not None and f"new-{s.ref}" in (v if isinstance(v, list) else [v]):
+                out.append(f"({pvars[p]} # {value(v)} \\/ {tla_str(f'new-{s.ref}')} \\in DOMAIN obj)")
     return out
 
 
@@ -727,7 +731,7 @@ def _action(d: Domain, name: str, a: Any, tr: Any, actors: dict[str, Any], ids: 
                        f" \\/ Cardinality(Holders_{q}(Key_{q}(n)) \\ {{i}}) < {cap})")
         guard = ([f"Get(o, {sf}) = S(mv[1])"] if sf else []) + [who, *pre, *[f"Tag({v}) # \"e\"" for v in sets.values()]]
         sig = "(" + ", ".join(["i", *(pvars[p] for p in required)]) + ")"
-        gate = (f"i \\in DOMAIN obj /\\ \\E mv \\in {{{', '.join(moves)}}} :\n    LET o == obj[i] IN\n    /\\ " +
+        gate = (f"i \\in Ids_{ident(obj)} \\cap DOMAIN obj /\\ \\E mv \\in {{{', '.join(moves)}}} :\n    LET o == obj[i] IN\n    /\\ " +
                 "\n    /\\ ".join(guard))
         out.append((None, f"{ident('Can', name, role)}{sig} == {gate}"))
         out.append((None, f"{ident('Do', name, role)}{sig} == {gate}" +
@@ -794,8 +798,10 @@ def _create(d: Domain, name: str, a: Any, actors: dict[str, Any], ids: list[str]
         params_rec = "<<" + ", ".join(f"<<{tla_str(p)}, {pvars[p]}>>" for p in required) + ">>"
         empty = f"{tla_str(new_id)} \\notin DOMAIN obj" if joint else "DOMAIN obj = {}"
         for rid, r in sorted(d.reservations.items()) if joint else ():       # the new object's claim (ADR-0062 §2)
-            if r.on == obj and r.capacity is not None and tr is not None and tr.initial in r.while_in:
-                pre.append(f"Cardinality(Holders_{ident(rid)}(Key_{ident(rid)}({new}))) < {r.capacity}")
+            if r.on == obj and r.capacity is not None and tr is not None:         # by the stage its effects leave it in
+                held = f"{{{', '.join(f'S({tla_str(x)})' for x in r.while_in)}}}"
+                pre.append(f"(LET n == {new} IN Get(n, {tla_str(tr.field)}) \\notin {held} \\/ "
+                           f"Cardinality(Holders_{ident(rid)}(Key_{ident(rid)}(n))) < {r.capacity})")
         pre += _made_first(d, required, pvars, cands)
         guard = [empty, who, *pre, *[f"Tag({v}) # \"e\"" for v in sets.values()]]
         body = (f"{op} ==" + (f" \\E {args} :" if args else "") +
@@ -885,10 +891,18 @@ def _operation(d: Domain, name: str, op: Any, actors: dict[str, Any], ids: list[
 
 def _step_params(a: Any, step: Any, ex: Expr) -> tuple[str, str]:
     """An operation's step as a call: the target and each param of its action, null for one the step leaves out,
-    and the gate's own check on them: a required one is there (`invalid_params`), and each could be worked out."""
+    and the gate's own check on them (`invalid_params`): each could be worked out, a required one is there, and
+    one that is there is of its type."""
+    def of_type(s: Any, v: str) -> str:
+        tag = f"Tag({v}) = \"{ {'integer': 'i', 'number': 'i', 'boolean': 'b'}.get(s.type or '', 's')}\""
+        return tag if s.enum is None else f"{v} \\in {{{', '.join(value(x) for x in s.enum)}}}"
+
+    def fits(s: Any, v: str) -> str:
+        one = of_type(s, f"{v}[2][k]") if s.many else of_type(s, v)
+        one = f"(Tag({v}) = \"l\" /\\ \\A k \\in 1..Len({v}[2]) : {one})" if s.many else one
+        return f"(Tag({v}) = \"n\" \\/ {one})" if s.optional else f"({one})"
     args = {p: ex(step.params[p]) if p in step.params else "N" for p in a.params}
-    given = "".join(f" /\\ Tag({v}) " + ("# \"e\"" if a.params[p].optional else "\\notin {\"n\", \"e\"}")
-                    for p, v in args.items() if v != "N" or not a.params[p].optional)
+    given = "".join(f" /\\ {fits(a.params[p], v)}" for p, v in args.items() if v != "N" or not a.params[p].optional)
     return "(t[2]" + "".join(f", {v}" for v in args.values()) + ")", given
 
 

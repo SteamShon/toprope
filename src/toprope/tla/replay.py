@@ -170,7 +170,7 @@ def _same(move: dict[str, Any], st: Step) -> bool:
         o = move.get("outcome")
         o = o if o in ("written", "stopped", "failed") else "refused"
         return (move.get("operation") == st.op and move.get("step") is not None and move.get("action") == st.action
-                and str(move.get("target")) == st.target and o == st.outcome)
+                and ("?" if move.get("target") is None else str(move["target"])) == st.target and o == st.outcome)
     return False
 
 

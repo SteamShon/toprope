@@ -165,7 +165,7 @@ def test_an_optional_param_is_tried_left_out_and_given():
 def test_an_operation_hands_an_optional_param_on_and_the_gate_refuses_a_missing_one():
     _, e = found("optional-in-a-step")
     assert e.left_out == {} and "p_to \\in {N, I(0)" in line(e, "Start_plan")
-    assert '\\notin {"n", "e"} /\\ Do_set_budget_system(t[2], ' in e.module
+    assert '= "i") /\\ Do_set_budget_system(t[2], ' in e.module and '(Tag(runs["plan"].params["to"]) = "i")' in e.module
 
 
 def test_a_rule_that_reads_a_param_keeps_its_values():
@@ -196,3 +196,45 @@ def test_an_operation_with_a_string_param_replays(tmp_path):
     out = replay_joint(d, d.invariants[0], [Step("plan", "buyer", "-", start, "start", "plan"),
                                             Step("set_budget", "system", "C-1", {}, "step", "plan", "written")])
     assert out["reproduced"], out
+
+
+def test_a_new_object_claims_by_the_stage_it_is_left_in():
+    _, e = found("create-stage")                     # it starts `out`, and an effect sets it `idle`: no claim
+    made = e.module[e.module.index("\nCreate_"):]
+    assert 'Get(n, "status") \\notin {S("out")} \\/ Cardinality(' in made[:made.index("obj' =")]
+
+
+def test_a_list_param_is_tried_with_one_with_all_and_with_none():
+    _, e = found("manylist")
+    head = line(e, "Step_keep")
+    assert 'L(<<S("C-1"), S("C-2")>>)' in head and "L(<<>>)" in head
+
+
+def test_a_step_gives_a_param_only_a_value_of_its_enum():
+    _, e = found("optenum")
+    assert '\\in {S("calm"), S("loud")}' in e.module[e.module.index("\nOpStep_"):]
+
+
+def test_a_command_acts_only_on_an_object_of_its_type():
+    _, e = found("optional-in-a-step")
+    assert line(e, "Do_set_budget_system(").endswith("== i \\in Ids_Campaign \\cap DOMAIN obj /\\ \\E mv \\in {<<\"-\", \"-\">>} :")
+
+
+def test_a_run_that_does_not_end_is_not_checked(tmp_path, monkeypatch):
+    """TLC's bound counts states, and an action with four optional params has a few states and millions of moves."""
+    import subprocess
+    from toprope.tla.tlc import PASSING, model_check
+    d = load_domain(REVIEW / "patch4.domain.yaml")
+
+    def hangs(cmd, timeout=None, **kw):
+        assert timeout is not None, "TLC runs with no time limit"
+        raise subprocess.TimeoutExpired(cmd, timeout)
+    monkeypatch.setattr(subprocess, "run", hangs)
+    r = model_check(d, Path("no.jar"), tmp_path, "t")
+    assert r["verdict"].startswith("not checked: TLC did not finish in 600 seconds. Fix:") and r["judged"] not in PASSING
+
+
+def test_a_step_with_no_target_replays():
+    from toprope.tla.replay import Step, _same
+    move = {"operation": "plan", "step": 1, "action": "set_budget", "target": None, "outcome": "denied"}
+    assert _same(move, Step("set_budget", "system", "?", {}, "step", "plan", "refused"))

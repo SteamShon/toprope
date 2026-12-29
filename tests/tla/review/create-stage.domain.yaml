@@ -1,0 +1,20 @@
+domain: crset_unsound2
+version: 1
+purpose: {problem: x}
+roles: [clerk]
+objects:
+  Book: {description: r, properties: {name: {type: string}}}
+  Loan: {description: l, properties: {status: {enum: [idle, out]}}}
+links: {book: {from: Loan, to: Book, cardinality: many-to-one}}
+actions:
+  lend: {description: s, actor: [clerk], creates: Loan, params: {book: {ref: Book}}, effects: [{set: {new.status: "'idle'"}}]}
+  touch: {description: s, actor: [clerk], target: Loan}
+transitions: {Loan: {field: status, initial: out, matrix: {idle: {touch: idle}, out: {touch: out}}}}
+reservations: {one-per-book: {on: Loan, key: target.book, while_in: [out], capacity: 1}}
+invariants:
+  - {id: one, on: Book, scope: cross, check: "count(referrers('book'), l, l.status == 'idle') <= 0 or target.name == 'free'", reason: r}
+world:
+  fixtures:
+    - Book: {id: B-1}
+    - Book: {id: B-2, name: free}
+    - Loan: {id: L-1, book: B-1, status: out}
