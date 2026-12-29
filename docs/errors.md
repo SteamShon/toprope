@@ -731,20 +731,20 @@ coordinate `error:<id>` (ADR-0063 §1); `toprope gaps` lists them.
 | `where` of {…}: `in` takes a list | give the values it may be, as a list |
 | `where` of {…}: `{…}` compares numbers and times | use a value, `not` or `in` |
 | `where` of {…}: {…} is not a test | give a value, or one or more of {…} |
-| {…} answered with one of {…} pages | add `page:` and `pages:` to the binding's `sync`, so that every page is read |
 | {…} could not list {…}: {…} | check the list tool on the server, then ask again |
 | {…} did not answer with a list of {…} | name the field that holds it with `items:` in the binding's `sync`, or make it return `{items: [...]}` |
 | {…} did not say how many pages there are (`{…}`) | name the answer's field with the number of pages in the binding's `sync` |
 | {…} does not give every row's {…}, which the declaration says each {…} has | ask without it, or read the objects one by one |
 | {…} gave a row with no `{…}` | name the field that holds the id in the binding's `sync` |
+| {…} gave two rows with `{…}` {…} on one page | name the field that tells the rows apart as `id` in the binding's `sync` |
 | {…} has no property {…} | use one of {…} |
 | {…} has {…} pages, over the {…} one read may take | ask the server's own tool for less; no partial answer is given |
 | {…} is {…}, not {…} | use a value of that kind |
+| {…} says there is more than it gave (`{…}`) | add `page:` and `pages:` to the binding's `sync` if the server pages by number; a list that pages in another way cannot be read whole yet |
 | {…}.{…} is hidden from you | ask someone who may read it |
-| {…}: page {…} gave only rows of the pages before it | check that `{…}` takes the page number; if the list is changing, ask again |
 | {…}: page {…} got no answer ({…}: {…}) | ask again when the server answers; no partial answer is given |
 | {…}: reading every page took over {…} seconds ({…} of {…} read) | ask the server's own tool for less; no partial answer is given |
-| {…}: the list got shorter while it was read, so a row may have been missed | ask again; no partial answer is given |
+| {…}: {…} | ask again when the list is quiet; if it always says this, check that the binding's `page` names the argument that takes the page number and `id` the field that tells the rows apart, or leave `query` out |
 | {…}: {…} has {…}={…}, which is not a valid {…} | correct the list tool or the declaration; until then ask without it |
 
 ## `src/toprope/proxy/locks.py`

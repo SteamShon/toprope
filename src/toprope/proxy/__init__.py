@@ -66,7 +66,7 @@ from ..expr.deps import paths_read
 from ..kernel import UPSTREAM, Service, register_upstream
 from ..kernel.services import KernelServices, NotSent
 from ..types import Outcome
-from .lists import QUERY, ListError, ask, check_shape, describe, read_all, tool_problems
+from .lists import QUERY, ListError, ask, check_shape, describe, read_known, tool_problems
 from .locks import Gate, StillRunning, StoreLock
 
 LONGEST = 120.0   # seconds the proxy waits for one answer of the server
@@ -75,7 +75,6 @@ PATIENCE = 10.0   # seconds a call that got no answer may wait for its `settle_a
 BATCH = "_batch"     # the tool that takes many calls of `<tool>` (ADR-0075)
 MOST = 100           # calls in one such request
 AT_ONCE = 60.0       # seconds after which such a request starts no new call
-SYNC = (600.0, 10_000)   # seconds and pages `--sync` may take to read one list: nobody waits for it
 RUN = "run"       # the argument an executor's tools take the run's id in, when the binding names `run_status`
 JSON_TYPES = {"string": "string", "integer": "integer", "number": "number", "boolean": "boolean"}
 
@@ -332,8 +331,11 @@ def typed(value: Any, kind: str | None) -> Any:
     if not isinstance(value, str):
         return value
     v = value.strip()
-    if kind == "integer" and v.lstrip("+-").isdigit():
-        return int(v)
+    if kind == "integer" and v.isascii() and v.lstrip("+-").isdigit():
+        try:
+            return int(v)
+        except ValueError:                 # `--5`
+            return value
     if kind == "number":
         try:
             n = float(v)
@@ -792,22 +794,26 @@ def drift_of(ex: Any, oid: str) -> dict[str, Any] | None:
     return dict(evs[-1].payload)
 
 
+def _text_numbers(binding: Binding, name: str) -> bool:
+    """Whether what the list tool `name` answers has numbers written as text."""
+    return any(t.text_numbers for n, t in binding.tools.items() if n == name or t.load == name)
+
+
 def sync(ex: Any, binding: Binding, upstream: Upstream) -> dict[str, Any]:
     """Read every object the binding's list tools name (ADR-0062 §1): new ones are recorded as the
     server's, changed facts as read from it, a different stage as drift, and objects the server no
     longer lists as missing (recorded, not removed). `held` lists the objects with an open call,
-    whose stage was not compared (ADR-0074 §2)."""
+    whose stage was not compared (ADR-0074 §2). `unsteady`, when there, names the types whose list moved
+    during both readings: one may have been missed, so none is called missing (ADR-0076 §1)."""
     report: dict[str, Any] = {"loaded": [], "refreshed": [], "drift": [], "held": [], "missing": [], "unreadable": []}
     for obj_type, spec in sorted(binding.sync.items()):
-        items, _ = read_all(upstream, obj_type, spec, *SYNC)
-        listed = set()
-        text = any(t.text_numbers for t in binding.tools.values() if t.load == spec["list"])
-        for item in items:
-            oid = str(item[spec["id"]]) if "\0" not in item else None
-            if oid is None:
-                report["unreadable"].append({"type": obj_type, "item": item["\0"], "why": f"no `{spec['id']}`"})
-                continue
-            listed.add(oid)
+        known = [oid for oid, _ in ex._model.scan(obj_type)]
+        listed, unsteady = read_known(upstream, obj_type, spec, known)       # before anything is recorded
+        if unsteady:
+            report["unsteady"] = [*report.get("unsteady", []), obj_type]
+        text = _text_numbers(binding, spec["list"])
+        report["unreadable"] += [{"type": obj_type, "item": item, "why": f"no `{spec['id']}`"} for item in listed.bare]
+        for oid, item in listed.rows.items():
             try:
                 r = record_from_server(ex, obj_type, oid, item, spec["list"], text)
             except ValueError as e:
@@ -819,11 +825,7 @@ def sync(ex: Any, binding: Binding, upstream: Upstream) -> dict[str, Any]:
                 report["drift"].append({"id": oid, **r["drift"]})
             if unknown_effects(ex, oid):
                 report["held"].append(oid)
-        gone = [oid for oid, _ in ex._model.scan(obj_type) if oid not in listed]
-        if gone and "page" in spec:        # one that moved to a page already read is not missing: look once more
-            again = {str(x[spec["id"]]) for x in read_all(upstream, obj_type, spec, *SYNC)[0] if "\0" not in x}
-            gone = [oid for oid in gone if oid not in again]
-        for oid in gone:
+        for oid in [k for k in known if k not in listed.rows and not unsteady]:
             report["missing"].append(oid)
             evs = ex.store.read(DRIFT + oid)
             if not evs or evs[-1].type != "MissingOnServer":
@@ -1373,8 +1375,7 @@ def build_proxy(ex: Any, binding: Binding, upstream: Upstream, credentials: Any,
         """`<list>_query` (ADR-0076): one question over the server's whole list, answered here."""
         name = spec["list"]
         about, schema = describe(ex.d, obj, spec)
-        text = name in binding.tools and binding.tools[name].text_numbers or any(
-            t.text_numbers for t in binding.tools.values() if t.load == name)
+        text = _text_numbers(binding, name)
 
         def run(**question: Any) -> dict[str, Any]:
             caller = shared_ex.identity.resolve(credentials())

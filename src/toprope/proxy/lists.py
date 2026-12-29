@@ -2,8 +2,9 @@
 from __future__ import annotations
 
 import time
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from decimal import Decimal
+from fractions import Fraction
 from math import isfinite
 from typing import Any
 
@@ -13,6 +14,12 @@ QUERY = "_query"     # the tool that answers one question over what `<tool>` lis
 PAGES = 100          # pages one read of a list may take
 SECONDS = 60.0       # and the time
 ROWS = 100           # rows one answer shows
+SYNC = (600.0, 10_000)   # seconds and pages `--sync` may take to read one list: nobody waits for it
+# How an answer says that it is not the whole, whatever the binding knows of its pages.
+MORE = ("next_cursor", "nextCursor", "next_page_token", "nextPageToken", "has_more", "hasMore", "has_next", "hasNext")
+PAGE_COUNTS = ("pages", "total_pages", "totalPages", "page_count", "pageCount")
+TOTALS = ("total", "total_count", "totalCount")
+PARTS = {"cursor", "offset", "limit", "skip", "after", "starting_after", "per_page", "perpage", "size"}   # arguments of one
 KEYS = {"list", "id", "items", "page", "pages", "query"}
 TESTS = {"not", "in", "contains", "at_least", "at_most"}
 NUMBERS = ("integer", "number")
@@ -54,9 +61,13 @@ def tool_problems(sync: dict[str, dict[str, Any]], bound: Any, tools: dict[str, 
         if name not in bound and getattr(getattr(up, "annotations", None), "read_only_hint", None) is not True:
             out.append(fixed(f"sync of {obj} has `query: true`, but the server does not mark {name} read-only (readOnlyHint)",
                              "name a read tool, or leave `query` out"))
-        if not page and "page" in args:
-            out.append(fixed(f"sync of {obj} has `query: true`, and {name} takes a `page`, so it may answer with a part",
-                             "add `page: page` and `pages: <the answer's field with the number of pages>`"))
+        if not page and (part := sorted(a for a in args if a.lower() in PARTS or a.lower().startswith("page") or a.lower().endswith("token"))):
+            out.append(fixed(f"sync of {obj} has `query: true`, and {name} takes {', '.join(part)}, so it may answer with a part",
+                             "add `page:` (the argument that takes the page number) and `pages:` (the answer's field with the number "
+                             "of pages); if the server pages in another way, leave `query` out"))
+        if need := sorted(set((up.input_schema or {}).get("required") or []) - {page}):
+            out.append(fixed(f"sync of {obj} has `query: true`, and {name} needs {', '.join(need)}, which a question does not give",
+                             "use a list tool that needs no argument but the page, or leave `query` out"))
         if f"{name}{QUERY}" in tools:
             out.append(fixed(f"sync of {obj} has `query: true`, but the server has a tool named {name}{QUERY} of its own",
                              "leave `query` out"))
@@ -66,20 +77,48 @@ def tool_problems(sync: dict[str, dict[str, Any]], bound: Any, tools: dict[str, 
     return out
 
 
-def read_all(upstream: Any, obj: str, spec: dict[str, Any], seconds: float = SECONDS, most: int = PAGES) -> tuple[list[dict[str, Any]], bool]:
-    """Every row the list tool gives, each id once, and whether the list was seen to change while it was
-    read. Never a part: raises ListError if a page fails, or the whole takes too many pages or too long."""
+class _Moved(ListError):
+    """The list changed under the read, so a row may have been missed. Reading again may settle it."""
+
+
+@dataclass
+class Read:
+    """One pass over every page. `rows` by id, the last one read of each; `bare` those with no id."""
+    rows: dict[str, dict[str, Any]] = field(default_factory=dict)
+    bare: list[Any] = field(default_factory=list)
+    twice: str | None = None        # an id given twice on one page: it does not tell the rows apart
+    moved: str | None = None        # an id that came on two pages: another row may have been missed
+    grew: bool = False              # more pages at the end than at the start
+    seen: int = 0
+    short: str | None = None        # what the server says it holds, when that is more than came
+
+
+def _whole(v: Any) -> int | None:
+    """A whole number, also when the server writes it as text."""
+    if isinstance(v, str) and v.isascii() and v.isdigit():
+        return int(v)
+    return v if isinstance(v, int) and not isinstance(v, bool) else None
+
+
+def _more(data: dict[str, Any], paged: bool) -> str | None:
+    """What an answer itself says of rows it does not hold, when it is taken for the whole or the last."""
+    for k in MORE:
+        if data.get(k):
+            return k
+    return None if paged else next((k for k in PAGE_COUNTS if (_whole(data.get(k)) or 0) > 1), None)
+
+
+def read_once(upstream: Any, obj: str, spec: dict[str, Any], until: float, most: int, seconds: float) -> Read:
     from . import answer
-    name, until = spec["list"], time.monotonic() + seconds
-    rows: dict[str, dict[str, Any]] = {}
-    n, last, moved = 1, None, False
+    name, paged = spec["list"], "page" in spec
+    r, n, last = Read(), 1, None
     while True:
         left = until - time.monotonic()
         if left <= 0:
             raise ListError(fixed(f"{name}: reading every page took over {seconds:.0f} seconds ({n - 1} of {last} read)",
                                   "ask the server's own tool for less; no partial answer is given"))
         try:
-            res = upstream.within(left).call(name, {spec["page"]: n} if "page" in spec else {})
+            res = upstream.within(left).call(name, {spec["page"]: n} if paged else {})
         except Exception as e:                                    # noqa: BLE001 - no answer: no partial one either
             raise ListError(fixed(f"{name}: page {n} got no answer ({type(e).__name__}: {e})",
                                   "ask again when the server answers; no partial answer is given")) from None
@@ -93,37 +132,82 @@ def read_all(upstream: Any, obj: str, spec: dict[str, Any], seconds: float = SEC
         if not isinstance(items, list):
             raise ListError(fixed(f"{name} did not answer with a list of {obj}",
                                   "name the field that holds it with `items:` in the binding's `sync`, or make it return `{items: [...]}`"))
-        before = set(rows)
+        r.seen += len(items)
+        here: set[str] = set()
         for item in items:
             oid = item.get(spec["id"]) if isinstance(item, dict) else None
             if oid is None:
-                rows[f"\0{n}/{len(rows)}"] = {"\0": item}         # the caller says what a row without an id means
+                r.bare.append(item)
                 continue
-            moved = moved or str(oid) in rows
-            rows[str(oid)] = item
-        if items and n > 1 and set(rows) == before:               # the argument does not turn the page, or the list moved
-            raise ListError(fixed(f"{name}: page {n} gave only rows of the pages before it",
-                                  f"check that `{spec['page']}` takes the page number; if the list is changing, ask again"))
-        if "page" not in spec:
-            of = data.get("pages")
-            if isinstance(of, int) and not isinstance(of, bool) and of > 1:
-                raise ListError(fixed(f"{name} answered with one of {of} pages",
-                                      "add `page:` and `pages:` to the binding's `sync`, so that every page is read"))
-            return list(rows.values()), moved
-        of = data.get(spec["pages"])
-        if not isinstance(of, int) or isinstance(of, bool):
+            oid = str(oid)
+            if oid in here:
+                r.twice = r.twice or oid
+            elif oid in r.rows:
+                r.moved = r.moved or oid
+            here.add(oid)
+            r.rows[oid] = item
+        of = _whole(data.get(spec["pages"])) if paged else 1
+        if of is None:
             raise ListError(fixed(f"{name} did not say how many pages there are (`{spec['pages']}`)",
                                   "name the answer's field with the number of pages in the binding's `sync`"))
-        if last is not None and of < last:                        # a row may have moved to a page already read
-            raise ListError(fixed(f"{name}: the list got shorter while it was read, so a row may have been missed",
-                                  "ask again; no partial answer is given"))
-        moved, last = moved or last not in (None, of), of
+        if last is not None and of < last:
+            raise _Moved(fixed(f"{name}: the list got shorter while it was read, so a row may have been missed",
+                               "ask again; no partial answer is given"))
+        if not items and of > 1:
+            raise _Moved(fixed(f"{name}: page {n} of {of} came empty, so rows may be missing", "ask again; no partial answer is given"))
+        r.grew, last = r.grew or last not in (None, of), of
         if of > most:
             raise ListError(fixed(f"{name} has {of} pages, over the {most} one read may take",
                                   "ask the server's own tool for less; no partial answer is given"))
         if n >= of:
-            return list(rows.values()), moved
+            if why := _more(data, paged):
+                raise ListError(fixed(f"{name} says there is more than it gave (`{why}`)",
+                                      "add `page:` and `pages:` to the binding's `sync` if the server pages by number; "
+                                      "a list that pages in another way cannot be read whole yet"))
+            for k in TOTALS:
+                if (_whole(data.get(k)) or 0) > r.seen:
+                    r.short = f"`{k}` is {data[k]}, and {r.seen} came"
+            return r
         n += 1
+
+
+def read_whole(upstream: Any, obj: str, spec: dict[str, Any]) -> tuple[list[dict[str, Any]], bool]:
+    """Every row the list holds, and whether it grew at its end meanwhile. When rows moved between pages it
+    reads once more, in the same time. Raises ListError rather than give a part."""
+    name, until = spec["list"], time.monotonic() + SECONDS
+    for again in (True, False):
+        try:
+            r = read_once(upstream, obj, spec, until, PAGES, SECONDS)
+        except _Moved:
+            if again:
+                continue
+            raise
+        if r.bare:
+            raise ListError(fixed(f"{name} gave a row with no `{spec['id']}`", "name the field that holds the id in the binding's `sync`"))
+        if r.twice:
+            raise ListError(fixed(f"{name} gave two rows with `{spec['id']}` {r.twice} on one page", "name the field that tells the rows apart as "
+                                  "`id` in the binding's `sync`"))
+        if not (r.moved or r.short):
+            return list(r.rows.values()), r.grew
+    raise ListError(fixed(f"{name}: " + (f"{r.moved} came on two pages, so another row may have been missed" if r.moved
+                                         else f"rows are missing ({r.short})"),
+                          "ask again when the list is quiet; if it always says this, check that the binding's `page` names the argument that "
+                          "takes the page number and `id` the field that tells the rows apart, or leave `query` out"))
+
+
+def read_known(upstream: Any, obj: str, spec: dict[str, Any], known: Any) -> tuple[Read, bool]:
+    """For `--sync`: every row, and whether one may still have been missed. A paged list is read a second time
+    when rows moved or one of `known` did not come, and a row either reading gave is there."""
+    try:
+        first = read_once(upstream, obj, spec, time.monotonic() + SYNC[0], SYNC[1], SYNC[0])
+    except _Moved:
+        first = None
+    if first and ("page" not in spec or not first.moved and set(known) <= set(first.rows)):
+        return first, False
+    second = read_once(upstream, obj, spec, time.monotonic() + SYNC[0], SYNC[1], SYNC[0])
+    if first:
+        second.rows = {**first.rows, **second.rows}
+    return second, bool(second.moved)
 
 
 # -- the question -------------------------------------------------------------------------------------------
@@ -143,15 +227,16 @@ def _value(name: str, spec: Any, v: Any) -> Any:
             return at if at.tzinfo else at.replace(tzinfo=UTC)
     if (kind == "enum" and v in spec.enum) or (kind == "string" and isinstance(v, str)) or (
             kind == "boolean" and isinstance(v, bool)) or (
-            kind in NUMBERS and isinstance(v, (int, float)) and not isinstance(v, bool) and isfinite(v)):
+            kind in NUMBERS and isinstance(v, int) and not isinstance(v, bool)) or (
+            kind == "number" and isinstance(v, float) and isfinite(v)):
         return v
     raise ValueError(fixed(f"{name} is {', '.join(spec.enum) if spec.enum else ('an ' if kind == 'integer' else 'a ') + kind}, not {v!r}", "use a value of that kind"))
 
 
-def _tests(name: str, spec: Any, asked: Any) -> list[tuple[str, Any]]:
+def _tests(name: str, spec: Any, asked: Any, plain: Any) -> list[tuple[str, Any]]:
     """What `where` asks of one property, as (test, value) pairs."""
     if not isinstance(asked, dict):
-        return [("is", None if asked is None else _value(name, spec, asked))]
+        return [("is", None if asked is None else _value(name, spec, plain(name, asked)))]
     if not asked or not set(asked) <= TESTS:
         raise ValueError(fixed(f"`where` of {name}: {', '.join(sorted(set(asked) - TESTS)) or 'nothing'} is not a test",
                                f"give a value, or one or more of {', '.join(sorted(TESTS))}"))
@@ -160,7 +245,7 @@ def _tests(name: str, spec: Any, asked: Any) -> list[tuple[str, Any]]:
         if test == "in":
             if not isinstance(v, list):
                 raise ValueError(fixed(f"`where` of {name}: `in` takes a list", "give the values it may be, as a list"))
-            v = [None if x is None else _value(name, spec, x) for x in v]
+            v = [None if x is None else _value(name, spec, plain(name, x)) for x in v]
         elif test == "contains":
             if _kind(spec) != "string" or not isinstance(v, str):
                 raise ValueError(fixed(f"`where` of {name}: `contains` looks for text in text", "use it on a string property, with a string"))
@@ -168,9 +253,9 @@ def _tests(name: str, spec: Any, asked: Any) -> list[tuple[str, Any]]:
         elif test in ("at_least", "at_most"):
             if _kind(spec) not in (*NUMBERS, "datetime"):
                 raise ValueError(fixed(f"`where` of {name}: `{test}` compares numbers and times", "use a value, `not` or `in`"))
-            v = _value(name, spec, v)
+            v = _value(name, spec, plain(name, v))
         else:
-            v = None if v is None else _value(name, spec, v)
+            v = None if v is None else _value(name, spec, plain(name, v))
         out.append((test, v))
     return out
 
@@ -196,41 +281,50 @@ def ask(d: Any, obj: str, spec: dict[str, Any], upstream: Any, question: dict[st
     ValueError for a question that does not fit, before anything is read, and ListError otherwise."""
     from . import typed
     from ..decl.models import Property
-    key, props = spec["id"], dict(d.objects[obj].properties)
-    props[key] = Property(type="string")                          # the id, under the server's name for it
+    key, declared = spec["id"], d.objects[obj].properties
+    props = {key: Property(type="string"), **declared}            # the id, under the server's name for it
+
+    def seen(p: str) -> bool:
+        return p not in declared or may_read(p)
+
+    def value(p: str, v: Any) -> Any:                             # an id is compared as text, which a server may send as a number
+        return str(v) if p == key and props[p].type == "string" and isinstance(v, int) and not isinstance(v, bool) else v
     where, show, total = question.get("where"), question.get("show"), question.get("total")
     where = {} if where is None else where
     if not isinstance(where, dict) or not all(x is None or isinstance(x, list) for x in (show, total)):
         raise ValueError(fixed("`where` is an object, and `show` and `total` are lists of property names", "ask again in that shape"))
     for p in [*where, *(show or []), *(total or [])]:
         if not isinstance(p, str) or p not in props:
-            raise ValueError(fixed(f"{obj} has no property {p!r}", f"use one of {', '.join(p for p in props if p == key or may_read(p))}"))
-        if p != key and not may_read(p):
+            raise ValueError(fixed(f"{obj} has no property {p!r}", f"use one of {', '.join(p for p in props if seen(p))}"))
+        if not seen(p):
             raise ValueError(fixed(f"{obj}.{p} is hidden from you", "ask someone who may read it"))
-    tests = {p: _tests(p, props[p], v) for p, v in where.items()}
+    tests = {p: _tests(p, props[p], v, value) for p, v in where.items()}
     if bad := [p for p in total or [] if props[p].type not in NUMBERS]:
         raise ValueError(fixed(f"`total` adds up numbers, and {', '.join(bad)} is not one", "name number properties, or `[]` for only the count"))
 
-    rows, moved = read_all(upstream, obj, spec)
-    if any("\0" in r for r in rows):
-        raise ListError(fixed(f"{spec['list']} gave a row with no `{key}`", "name the field that holds the id in the binding's `sync`"))
+    rows, grew = read_whole(upstream, obj, spec)
     used = [*dict.fromkeys([*where, *(total or [])])]
     for p in dict.fromkeys([*used, *(show or [])]):
-        if p != key and rows and not props[p].optional and any(r.get(p) is None for r in rows):
+        if rows and not props[p].optional and any(r.get(p) is None for r in rows):
             raise ListError(fixed(f"{spec['list']} does not give every row's {p}, which the declaration says each {obj} has",
                                   "ask without it, or read the objects one by one"))
-    found, sums = [], {p: Decimal(0) for p in total or []}
+    found, sums = [], {p: Fraction(0) for p in total or []}
     without = dict.fromkeys(sums, 0)
+
+    def read(r: dict[str, Any], p: str, compared: bool = True) -> Any:
+        v = value(p, r.get(p))
+        try:
+            v = typed(v, props[p].type) if text_numbers else v
+            if v is not None and not (props[p].type == "datetime" and isinstance(v, str) and not compared):
+                checked = _value(p, props[p], v)
+                return checked if compared else v
+            return v
+        except ValueError:                                        # never left out in silence: it may be one that counts
+            raise ListError(fixed(f"{spec['list']}: {r[key]} has {p}={v!r}, which is not a valid "
+                                  f"{props[p].type or 'one of ' + ', '.join(props[p].enum)}",
+                                  "correct the list tool or the declaration; until then ask without it")) from None
     for r in rows:
-        have = {}
-        for p in used:
-            v = str(r[key]) if p == key else typed(r.get(p), props[p].type) if text_numbers else r.get(p)
-            try:
-                have[p] = None if v is None else _value(p, props[p], v)
-            except ValueError:                                    # never left out in silence: it may be one that counts
-                raise ListError(fixed(f"{spec['list']}: {r[key]} has {p}={v!r}, which is not a valid "
-                                      f"{props[p].type or 'one of ' + ', '.join(props[p].enum)}",
-                                      "correct the list tool or the declaration; until then ask without it")) from None
+        have = {p: read(r, p) for p in used}
         if not all(_holds(t, have[p], v) for p, ts in tests.items() for t, v in ts):
             continue
         found.append(r)
@@ -238,19 +332,19 @@ def ask(d: Any, obj: str, spec: dict[str, Any], upstream: Any, question: dict[st
             if have[p] is None:
                 without[p] += 1
             else:
-                sums[p] += Decimal(str(have[p]))
+                sums[p] += Fraction(str(have[p]))
     out: dict[str, Any] = {"count": len(found)}
     if total:
-        out["total"] = {p: int(s) if s == s.to_integral_value() else float(s) for p, s in sums.items()}
+        out["total"] = {p: int(s) if s.denominator == 1 else float(s) for p, s in sums.items()}
         if any(without.values()):
             out["without"] = {p: n for p, n in without.items() if n}
     if show is not None or total is None:
-        names = [p for p in (show if show is not None else d.objects[obj].properties) if p != key and may_read(p)]
-        out["rows"] = [{key: r[key], **{p: typed(r[p], props[p].type) if text_numbers else r[p] for p in names if p in r}}
+        names = [p for p in (show if show is not None else declared) if p != key and seen(p)]
+        out["rows"] = [{**({key: r[key]} if seen(key) else {}), **{p: read(r, p, compared=False) for p in names if p in r}}
                        for r in found[:ROWS]]
         if len(found) > ROWS:
             out["more"] = len(found) - ROWS
-    if moved:
+    if grew:
         out["changed_while_read"] = True
     return out
 
@@ -263,14 +357,15 @@ def describe(d: Any, obj: str, spec: dict[str, Any]) -> tuple[str, dict[str, Any
     names = {"type": "array", "items": {"type": "string", "enum": list(kinds)}}
     about = (f"Answers one question over every {obj} the server lists, as it is now: use it to count, add up or find some, in place of "
              f"reading {spec['list']}. {(o.description or '').strip()}").strip()
-    return about + (" It answers with the count, and with `rows` (at most 100; `more` says how many were left out) or `total`. "
+    return about + (" It answers with the count, and with `rows` (at most 100; `more` says how many were left out) or `total` "
+                    "(`without` counts those with no value). A list that cannot be read whole is an error. "
                     "Example: " + _example(o, spec["id"])), {
         "type": "object", "additionalProperties": False, "properties": {
             "where": {"type": "object", "additionalProperties": False, "properties": {p: {"description": k} for p, k in kinds.items()},
                       "description": "What must hold, all of it. For each property a value, or tests: {\"not\": v}, {\"in\": [v, w]}, "
                                      "{\"contains\": \"text\"} (upper or lower case), {\"at_least\": n}, {\"at_most\": n}. "
-                                     "null is a missing value."},
-            "show": {**names, "description": "The properties to return for each; the id always comes. All of them if left out."},
+                                     "null is a missing value. A date without a time is its midnight, in UTC."},
+            "show": {**names, "description": "The properties to return for each; the id always comes. All that the list gives if left out."},
             "total": {**names, "description": "Number properties to add up, instead of rows. [] only counts."}}}
 
 

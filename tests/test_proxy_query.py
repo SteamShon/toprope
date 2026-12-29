@@ -179,26 +179,124 @@ def test_a_list_too_long_to_read_gives_no_answer(tmp_path, monkeypatch):
     refused(g, "took over 60 seconds (3 of 4 read)", total=[])
 
 
-def test_a_list_that_moves_between_pages_counts_each_once_and_says_so(tmp_path):
+def test_a_list_that_moves_once_is_read_again_and_one_that_keeps_moving_gives_no_answer(tmp_path):
     g = gate(tmp_path, {f"P-{i}": {"stage": "live", "stock": 1} for i in range(1, 9)})
-    g.shop.after[1] = lambda: setattr(g.shop, "products", {"P-0": {"stage": "live", "stock": 1}, **g.shop.products})   # now P-3 comes again
-    assert ask(g, total=["stock"]) == {"count": 8, "total": {"stock": 8}, "changed_while_read": True}
+
+    def to_the_front():
+        rows = dict(g.shop.products)
+        last = list(rows)[-1]
+        g.shop.products = {last: rows.pop(last), **rows}
+    g.shop.after[1] = to_the_front                                                    # P-3 comes again, P-8 not at all
+    assert ask(g, total=["stock"]) == {"count": 8, "total": {"stock": 8}} and g.shop.asked == [1, 2, 3] * 2
+
+    def call(name, args):
+        out = g.real(name, args)
+        to_the_front()
+        return out
+    g.up.call = call
+    refused(g, "came on two pages, so another row may have been missed", total=["stock"])
 
 
-def test_a_list_that_grows_says_so_and_one_that_shrinks_gives_no_answer(tmp_path):
+def test_whatever_moves_the_answer_is_right_or_refused():
+    """Random moves between any two pages, once or all the time: never a wrong count or sum."""
+    d, r, right, no = domain(facts), random.Random(3), 0, 0
+    for n in range(300):
+        rows, size, often = [(f"P-{i}", 2 ** i) for i in range(r.randint(2, 14))], r.randint(1, 5), r.choice([0.1, 0.5, 1])
+        want = {"count": len(rows), "total": {"stock": sum(x for _, x in rows)}}
+
+        def call(name, args, rows=rows, size=size, often=often):
+            k = args["page"]
+            out = [{"id": i, "stage": "live", "stock": x} for i, x in rows[(k - 1) * size:k * size]]
+            pages = -(-len(rows) // size)
+            if r.random() < often:
+                rows.insert(r.randrange(len(rows)), rows.pop(r.randrange(len(rows))))
+            return SimpleNamespace(is_error=False, structured_content={"products": out, "pages": pages})
+        up = SimpleNamespace(call=call)
+        up.within = lambda s, up=up: up
+        try:
+            assert lists.ask(d, "Product", PAGED, up, {"total": ["stock"]}, lambda p: True) == want
+            right += 1
+        except lists.ListError:
+            no += 1
+    assert right > 50 and no > 50
+
+
+def test_a_server_that_does_not_turn_the_page_gives_no_answer(tmp_path):
+    g = gate(tmp_path)
+    g.up.call = lambda name, args: g.real(name, {**args, "page": 1} if name == "list_products" else args)
+    refused(g, "came on two pages", total=[])
+
+
+def test_a_list_that_grows_says_so_and_one_that_shrinks_is_read_again(tmp_path):
     many = {f"P-{i}": {"stage": "live", "stock": 1} for i in range(1, 10)}
     g = gate(tmp_path, many)
     g.shop.after[1] = lambda: setattr(g.shop, "products", {**many, "P-10": {"stage": "live", "stock": 1}})
     assert ask(g, total=[]) == {"count": 10, "changed_while_read": True}
     g = gate(tmp_path, many)                                                          # P-4 to P-6 are now on the first page
     g.shop.after[1] = lambda: setattr(g.shop, "products", {k: v for k, v in many.items() if k not in ("P-1", "P-2", "P-3")})
-    refused(g, "got shorter while it was read", total=[])
+    assert ask(g, total=[]) == {"count": 6}
 
 
-def test_a_server_that_does_not_turn_the_page_gives_no_answer(tmp_path):
+def answers(g, *pages):
+    """The list tool answers these, page after page, each time it is read."""
+    g.up.call = lambda name, args: SimpleNamespace(is_error=False, structured_content=pages[args.get("page", 1) - 1])
+
+
+def row(i, **more):
+    return {"id": i, "stage": "live", "stock": 1, **more}
+
+
+def test_an_answer_that_is_visibly_not_whole_is_none(tmp_path):
     g = gate(tmp_path)
-    g.up.call = lambda name, args: g.real(name, {**args, "page": 1} if name == "list_products" else args)
-    refused(g, "page 2 gave only rows of the pages before it", total=[])
+    answers(g, {"products": [row("a")], "pages": 3}, {"products": [], "pages": 3}, {"products": [row("b")], "pages": 3})
+    refused(g, "page 2 of 3 came empty", total=[])
+    answers(g, {"products": [row("a")], "pages": 2, "total": 3}, {"products": [row("b")], "pages": 2, "total": 3})
+    refused(g, "rows are missing (`total` is 3, and 2 came)", total=[])
+    answers(g, {"products": [row("a")], "pages": 2}, {"products": [row("b")], "pages": 1})
+    refused(g, "got shorter while it was read", total=[])
+    answers(g, {"products": [row("a"), row("a", stock=7)], "pages": 1})
+    refused(g, "two rows with `id` a on one page", total=["stock"])
+    answers(g, {"products": [row("a"), {"stock": 5}], "pages": 1})
+    refused(g, "a row with no `id`", total=["stock"])
+    answers(g, {"products": [row("a")], "pages": "1", "total": 1, "has_more": False})
+    assert ask(g, total=[]) == {"count": 1}
+
+
+@pytest.mark.parametrize("sign", [{"pages": 5}, {"pages": "5"}, {"total_pages": 5}, {"has_more": True}, {"next_cursor": "abc"},
+                                  {"nextPageToken": "t"}, {"total": 400}])
+def test_a_list_the_binding_takes_for_whole_that_says_it_is_not(tmp_path, sign):
+    t = tools()
+    g = gate(tmp_path, bound=t)
+    g.b.sync["Product"] = {"list": "list_products", "id": "id", "query": True}
+    g.server = build_proxy(g.ex, g.b, g.up, lambda: "t-dana")
+    answers(g, {"items": [row("a")], **sign})
+    refused(g, "missing" if "total" in sign else "says there is more than it gave", total=[])
+
+
+@pytest.mark.parametrize("args, need", [({"cursor": {}}, ()), ({"limit": {}, "offset": {}}, ()), ({"pageToken": {}}, ()), ({"page_size": {}}, ()),
+                                        ({"account": {}}, ("account",))])
+def test_a_list_tool_that_may_give_a_part_or_needs_more_is_not_offered_as_a_question(args, need):
+    server = {"l": SimpleNamespace(input_schema={"properties": args, "required": list(need)}, annotations=None)}
+    said = lists.tool_problems({"A": {"list": "l", "id": "id", "query": True}}, {"l"}, server)
+    assert len(said) == 1 and next(iter(args)) in said[0]
+    assert lists.tool_problems({"A": {"list": "l", "id": "id"}}, {"l"}, server) == []           # only `--sync`: as before
+
+
+def test_a_shown_value_is_of_its_kind_and_an_id_that_is_a_number_can_be_asked_about(tmp_path):
+    g = gate(tmp_path)
+    for bad in ({"name": {"secret": 1}}, {"stock": 5.5}):
+        answers(g, {"products": [row("a", **bad)], "pages": 1})
+        refused(g, "is not a valid", show=list(bad))
+        refused(g, "is not a valid")
+    answers(g, {"products": [row(5), row(6)], "pages": 1})
+    assert ask(g, where={"id": 5}, show=[]) == ask(g, where={"id": {"in": ["5"]}}, show=[]) == {"count": 1, "rows": [{"id": 5}]}
+
+
+def test_huge_numbers_are_added_exactly(tmp_path):
+    g = gate(tmp_path)
+    answers(g, {"products": [row("a", stock=10**400), row("b", stock=3), row("c", stock=-10**400)], "pages": 1})
+    assert ask(g, total=["stock"])["total"] == {"stock": 3}
+    assert ask(g, where={"stock": {"at_least": 10**400}}, total=[]) == {"count": 1}
 
 
 @pytest.mark.parametrize("row, question, says", [
@@ -216,6 +314,7 @@ def test_a_row_that_cannot_be_judged_is_not_left_out_in_silence(tmp_path, row, q
 @pytest.mark.parametrize("question, says", [
     ({"where": {"colour": "red"}}, "has no property 'colour'"), ({"show": ["colour"]}, "has no property"), ({"total": ["colour"]}, "has no property"),
     ({"where": {"stage": "sold"}}, "not 'sold'"), ({"where": {"stock": "5"}}, "stock is an integer"), ({"where": {"stock": True}}, "stock is an integer"),
+    ({"where": {"stock": {"at_least": 1.5}}}, "stock is an integer"),
     ({"where": {"stock": {"over": 5}}}, "over is not a test"), ({"where": {"stock": {}}}, "is not a test"),
     ({"where": {"stock": {"contains": "5"}}}, "looks for text"), ({"where": {"name": {"at_least": "a"}}}, "compares numbers and times"),
     ({"where": {"stock": {"in": 5}}}, "takes a list"), ({"where": {"made": "soon"}}, "made is a datetime"),
@@ -256,6 +355,10 @@ def test_numbers_sent_as_text_are_numbers_here_too(tmp_path):
     g = gate(tmp_path, {"P-1": {"stage": "live", "stock": "4"}, "P-2": {"stage": "live", "stock": "30"}}, bound=t)
     assert ask(g, where={"stock": {"at_least": 5}}, total=["stock"], show=["stock"]) == {
         "count": 1, "total": {"stock": 30}, "rows": [{"id": "P-2", "stock": 30}]}
+    r = sync(g.ex, g.b, g.up)
+    assert r["refreshed"] == ["P-1"] and r["loaded"] == ["P-2"] and r["unreadable"] == []           # and for `--sync`
+    g.shop.products["P-1"]["stock"] = "--5"
+    refused(g, "P-1 has stock='--5'", total=["stock"])
 
 
 # -- what is offered ------------------------------------------------------------------------------------------
@@ -312,18 +415,41 @@ def test_sync_reads_every_page(tmp_path):
     assert (r["loaded"], r["refreshed"], r["missing"]) == (["P-2", "P-3", "P-4"], ["P-5"], ["P-9"])
 
 
-def test_sync_does_not_miss_one_that_moved_to_a_page_already_read(tmp_path):
+@pytest.mark.parametrize("which, says", [("P-5", "drift"), ("P-4", "loaded")])
+def test_sync_records_one_that_moved_to_a_page_already_read(tmp_path, which, says):
     g = gate(tmp_path, {f"P-{i}": {"stage": "live", "stock": 1} for i in range(1, 6)}, size=2, edit=five)
+    g.shop.products[which]["stage"] = "retired"
 
     def moves():
         rows = dict(g.shop.products)
-        g.shop.products = {"P-5": rows.pop("P-5"), **rows}
+        g.shop.products = {which: rows.pop(which), **rows}
     g.shop.after[1] = moves
-    assert sync(g.ex, g.b, g.up)["missing"] == ["P-9"]
+    r = sync(g.ex, g.b, g.up)
+    assert r["missing"] == ["P-9"] and "unsteady" not in r and which in json.dumps(r[says])
+
+
+def test_sync_of_a_list_that_keeps_moving_calls_nothing_missing_and_says_so(tmp_path):
+    g = gate(tmp_path, {f"P-{i}": {"stage": "live", "stock": 1} for i in range(1, 6)}, size=2, edit=five)
+
+    def call(name, args):
+        out = g.real(name, args)
+        g.shop.products = dict([list(g.shop.products.items())[-1], *list(g.shop.products.items())[:-1]])
+        return out
+    g.up.call = call
+    r = sync(g.ex, g.b, g.up)
+    assert r["unsteady"] == ["Product"] and r["missing"] == []
+
+
+def test_a_sync_whose_second_reading_fails_records_nothing(tmp_path):
+    g = gate(tmp_path, {f"P-{i}": {"stage": "live", "stock": 1} for i in range(1, 6)}, size=2, edit=five)
+    g.up.call = lambda name, args: g.real(name, args) if len(g.shop.asked) < 3 else (_ for _ in ()).throw(TimeoutError())
+    with pytest.raises(RuntimeError, match="got no answer"):
+        sync(g.ex, g.b, g.up)
+    assert g.ex.state("P-2") is None and g.ex.store.read("drift:P-9") == []
 
 
 def test_sync_of_one_page_of_several_records_nothing(tmp_path):
     g = gate(tmp_path, size=2, edit=five, spec={"list": "list_products", "id": "id", "items": "products"})
-    with pytest.raises(RuntimeError, match="one of 5 pages"):
+    with pytest.raises(RuntimeError, match="more than it gave"):
         sync(g.ex, g.b, g.up)
     assert g.ex.state("P-2") is None and proxy.drift_of(g.ex, "P-9") is None and g.ex.store.read("drift:P-9") == []
