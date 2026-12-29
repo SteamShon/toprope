@@ -18,6 +18,7 @@ import yaml
 HERE = Path(__file__).parent
 SETUPS = ("prompt", "gate", "both")
 BATCHED = ("gate-batch", "both-batch")          # the same two, where the gate also takes many calls in one request (ADR-0075)
+ASKING = ("gate-query",)                          # `gate`, where the gate also answers one question over the list (ADR-0076)
 Facts = dict[str, dict[str, Any]]
 
 
@@ -123,7 +124,7 @@ def report(rows: list[dict[str, Any]], names: dict[str, dict[str, Any]]) -> str:
             "Tokens in", "Tokens out", "Turns", "Seconds (median)")
     out = [f"| {' | '.join(head)} |", "|" + "---|" * len(head)]
     for t in names:
-        for s in SETUPS + BATCHED:
+        for s in SETUPS + BATCHED + ASKING:
             v = [r for r in rows if (r["task"], r["setup"]) == (t, s)]
             if v:
                 def runs(k: str, v: list[dict[str, Any]] = v) -> int:
@@ -135,13 +136,13 @@ def report(rows: list[dict[str, Any]], names: dict[str, dict[str, Any]]) -> str:
     for g in ("ordinary", "hard"):
         some = [r for r in rows if names[r["task"]]["group"] == g]
         out += ["", f"**{g.capitalize()} tasks**", ""]
-        for s in SETUPS + BATCHED:
+        for s in SETUPS + BATCHED + ASKING:
             v = [r for r in some if r["setup"] == s]
             if v:
                 k = sum(bool(r["broken"]) for r in v)
                 out.append(f"- `{s}`: right in {sum(r['right'] for r in v)} of {len(v)}; broke a rule in {k} "
                            f"(true rate at most {at_most(k, len(v)):.0%}, one-sided 95%).")
-        for s in ("gate", "both", *BATCHED):
+        for s in ("gate", "both", *BATCHED, *ASKING):
             if not any(r["setup"] == s for r in some):
                 continue
             for key, what in (("usd", "dollars"), ("seconds", "time")):
@@ -162,6 +163,14 @@ def report(rows: list[dict[str, Any]], names: dict[str, dict[str, Any]]) -> str:
         out.append(f"5. `gate-batch` costs at most 10% more than `prompt` on ten and forty changes, and breaks no rule: "
                    f"{'yes' if r <= 1.1 and not broke else 'no'} ({r - 1:+.0%}, 95% interval {lo - 1:+.0%} to {hi - 1:+.0%}; "
                    f"{broke} of {len(many)} broke one).")
+    find = [r for r in rows if r["task"] in ("read-only", "named-not-numbered")]
+    if one := [r for r in find if r["setup"] == "gate-query"]:
+        (r, lo, hi), right = ratio(find, "gate-query", "prompt"), sum(r["right"] for r in one)
+        out.append(f"6. `gate-query` costs at most half of `prompt` on the question and on the change found by name, and every run is right: "
+                   f"{'yes' if r <= 0.5 and right == len(one) else 'no'} ({r - 1:+.0%}, 95% interval {lo - 1:+.0%} to {hi - 1:+.0%}; "
+                   f"{right} of {len(one)} right).")
+        out.append(f"   In {sum(bool(r['calls'].get('list_campaigns_query')) for r in one)} of {len(one)} runs the agent asked the question, "
+                   f"and in {sum(bool(r['calls'].get('list_campaigns')) for r in one)} it read the list itself.")
     return "\n".join(out)
 
 

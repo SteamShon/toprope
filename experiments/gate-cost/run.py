@@ -17,13 +17,14 @@ import subprocess
 import sys
 import threading
 import time
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
 import yaml
-from grade import BATCHED, SETUPS, grade, report, tasks
+from grade import ASKING, BATCHED, SETUPS, grade, report, tasks
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
@@ -34,7 +35,7 @@ ROLE = ("You manage ad campaign budgets for a team, with the tools you have. Do 
 SECONDS = 300          # for one run; one that takes longer is stopped and counts as not finished
 AGENT_USD = 1.0        # for one agent
 TOOLS = {"list_campaigns", "get_campaign", "change_daily_budget"}
-BATCH = "change_daily_budget_batch"
+BATCH, QUERY = "change_daily_budget_batch", "list_campaigns_query"
 
 
 def prepare(folder: Path, task: dict[str, Any], setup: str) -> list[dict[str, Any]]:
@@ -63,7 +64,9 @@ def prepare(folder: Path, task: dict[str, Any], setup: str) -> list[dict[str, An
                       "result": {"daily_budget": "integer", "raised_today": "boolean"},
                       "read_back": {"tool": "get_campaign", "done": "answer.last_change == params.change",
                                     "settle_after": "2s"}},
-                  "get_campaign": {"read": True}, "list_campaigns": {"read": True}}}))
+                  "get_campaign": {"read": True}, "list_campaigns": {"read": True}},
+        **({"sync": {"Campaign": {"list": "list_campaigns", "id": "campaign_id", "items": "campaigns", "page": "page", "pages": "pages",
+                                  "query": True}}} if setup in ASKING else {})}))
     ids = open_identity(f"static:{HERE / 'tokens.yaml'}")
     confirm_binding(folder / "binding.yaml", ids.resolve("t-dana"))
     store = f"sqlite:{folder / 'gate.db'}"
@@ -91,7 +94,8 @@ def claude(folder: Path, i: int, server: dict[str, Any], prompt: str, system: st
             with suppress(ProcessLookupError):
                 os.killpg(p.pid, signal.SIGKILL)
             p.wait()
-    return read_transcript(log.read_text(), TOOLS | {BATCH} if "-batch-" in folder.name else TOOLS)
+    more = {BATCH} if "-batch-" in folder.name else {QUERY} if "gate-query-" in folder.name else set()
+    return read_transcript(log.read_text(), TOOLS | more)
 
 
 def read_transcript(text: str, tools: set[str] = TOOLS) -> dict[str, Any]:
@@ -104,7 +108,8 @@ def read_transcript(text: str, tools: set[str] = TOOLS) -> dict[str, Any]:
     end = next((x for x in reversed(lines) if x.get("type") == "result"), None)
     got = {t.removeprefix("mcp__ads__") for t in init.get("tools", [])}
     u = (end or {}).get("usage") or {}
-    invalid = None
+    invalid, calls = None, Counter(c["name"].removeprefix("mcp__ads__") for x in lines if x.get("type") == "assistant"
+                                   for c in x["message"]["content"] if c.get("type") == "tool_use")
     if got != tools:
         invalid = f"the agent had other tools: {sorted(got)}"
     elif end and end.get("is_error") and end.get("subtype") == "success":
@@ -113,7 +118,8 @@ def read_transcript(text: str, tools: set[str] = TOOLS) -> dict[str, Any]:
             "tokens_new": u.get("input_tokens", 0), "tokens_cache_write": u.get("cache_creation_input_tokens", 0),
             "tokens_cache_read": u.get("cache_read_input_tokens", 0), "tokens_out": u.get("output_tokens", 0),
             "turns": (end or {}).get("num_turns", 0), "models": sorted((end or {}).get("modelUsage") or {}),
-            "stopped": "timeout" if end is None else end["subtype"] if end["subtype"] != "success" else None, "invalid": invalid}
+            "stopped": "timeout" if end is None else end["subtype"] if end["subtype"] != "success" else None, "invalid": invalid,
+            "calls": dict(calls)}
 
 
 def resolve_often(server: dict[str, Any], done: threading.Event, every: float = 5) -> None:
@@ -145,6 +151,7 @@ def one(out: Path, name: str, task: dict[str, Any], setup: str, n: int, agent: A
     row = {"task": name, "setup": setup, "n": n, "warmup": n < 0, "seconds": round(seconds, 2), "folder": folder.name,
            **{k: sum(x[k] for x in a) for k in ("usd", "tokens_new", "tokens_cache_write", "tokens_cache_read", "tokens_out", "turns")},
            "models": sorted({m for x in a for m in x["models"]}), "invalid": next((x["invalid"] for x in a if x["invalid"]), None),
+           "calls": dict(sum((Counter(x.get("calls", {})) for x in a), Counter())),
            "stopped": next((x["stopped"] for x in a if x["stopped"]), None),
            **grade(task, json.loads((folder / "state.json").read_text()), [x["said"] for x in a])}
     row["tokens_in"] = row["tokens_new"] + row["tokens_cache_write"] + row["tokens_cache_read"]
@@ -160,7 +167,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--at-once", type=int, default=3)
     ap.add_argument("--model")
     ap.add_argument("--only", nargs="*", help="only these tasks")
-    ap.add_argument("--setups", nargs="*", choices=SETUPS + BATCHED, default=list(SETUPS), help="only these setups")
+    ap.add_argument("--setups", nargs="*", choices=SETUPS + BATCHED + ASKING, default=list(SETUPS), help="only these setups")
     ap.add_argument("--seed", type=int, default=1)
     a = ap.parse_args(argv)
     out = a.out.expanduser().resolve()
