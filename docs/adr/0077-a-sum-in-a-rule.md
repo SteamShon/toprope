@@ -61,7 +61,11 @@ sync:
   Campaign: {list: list_campaigns, id: campaign_id, items: campaigns, page: page, pages: pages, before_sums: true}
 ```
 - Before a call whose rules sum over campaigns, the proxy reads the whole list (ADR-0076) and records what changed, as `--sync` does. If it
-  cannot be read whole, the call is refused and nothing is sent. A `<tool>_batch` reads it once, before its first call.
+  cannot be read whole, the call is refused and nothing is sent. A `<tool>_batch` reads it before each such call as well.
+  - **Changed on 2026-12-29, decided by the researcher.** At first a batch read it once, before its first call. Preparing the
+    [measurement](../experiments/gate-sum-design.md) showed what that missed: a campaign raised by 400 was made in the console during a batch of four,
+    and the batch passed a limit of 1,000 by 200, where the same four calls made one by one kept it. Reading each time costs no tokens. It costs the
+    server one reading of the list for each call, and the time of it.
 - Without `before_sums`, `check` prints a warning that such a rule trusts the last `--sync`.
 - **Changed on 2026-12-29, decided by the researcher.** Building §1 showed that this was not enough: what the gate reads from a server was
   recorded without its links, so a campaign made in the console was in no account's list, and in no sum, however often the list was read.

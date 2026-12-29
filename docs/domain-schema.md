@@ -643,8 +643,8 @@ preconditions:
     (`target.account.campaigns`): an object made in the console is in no kept list. A field of the server's answer named as a link to
     one object, with the id of one recorded here (`account: A-1`), is recorded as that link, whether or not a rule adds anything up. A name, or
     a list for a link to many, leaves the link as it was.
-  - `before_sums: true` in the binding's `sync` of a type reads its whole list before each call whose rules add up its objects, and
-    before the first of a `<tool>_batch`. When the list cannot be read whole, or a row does not name a recorded object by the link the sum goes by, nothing is
+  - `before_sums: true` in the binding's `sync` of a type reads its whole list before each call whose rules add up its objects, in a
+    `<tool>_batch` too, so a long list and many calls ask the server a lot. When the list cannot be read whole, or a row does not name a recorded object by the link the sum goes by, nothing is
     sent: give the linked type a `sync` too. Without it a sum holds what was last recorded; `toprope-proxy --check` warns of that. It reads for `sum()` only, not for
     `count`, `any` or `all`. The list is trusted as
     the server gives it, even if it lags. An object the server no longer lists still counts, so a rule that asks for a *minimum* total may

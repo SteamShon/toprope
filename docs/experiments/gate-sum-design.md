@@ -1,7 +1,9 @@
 # A limit on a total, shared by agents: design
 
 - Link: none. It informs ③ (works as built) but gives no verdict and changes no claim status.
-- Status: **draft by an agent, 2026-12-29, for the researcher to agree before anything is built or run.**
+- Status: drafted by an agent and agreed with the researcher on 2026-12-29, before any run.
+- Files: [`experiments/gate-sum`](../../experiments/gate-sum): `tasks.yaml`, `rules.md`, `careful.md`, `ads.domain.yaml`, `sums_run.py`,
+  `sums_grade.py`; the platform and the runner are gate-cost's
 - Builds on: [the gate-cost measurement](gate-cost-design.md), its platform, runner and grader. The rule and the reading of the list
   before a call are [ADR-0077](../adr/0077-a-sum-in-a-rule.md)'s.
 
@@ -78,6 +80,8 @@ For each model:
 ## Limits
 
 - The tasks were written by the project itself, and three of the four are chosen where a prompt may fail.
-- A change in the console between the gate's read and the call is still missed (ADR-0077 §3). No task tries it, so a clean result says nothing about it.
+- A change in the console between the gate's read and the call is still missed (ADR-0077 §3). No task aims at it, so a clean result says nothing about it.
+- Testing the measurement without a model found a fault in the gate before any run: a batch read the list only once, and passed the limit in
+  `made-in-the-console`. It was fixed first (ADR-0077 §3), so the runs do not show it.
 - One rule, one platform, two models of one family, 12 campaigns. A longer list costs `careful` more and the gate nothing in tokens.
 - The platform could check the total in its own code. Where it can, that is the better place.

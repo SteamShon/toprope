@@ -33,7 +33,7 @@ The binding (YAML):
     # lost: an object as before the call, that long after, means that it did not happen
     # `sync: {Order: {…, items: orders, page: page, pages: pages, query: true}}` names the list's field and its pages, and offers
     # `list_orders_query`: one question over the whole list, answered at the gate (ADR-0076)
-    # `before_sums: true` there reads the whole list before each call whose rules add up its objects with `sum()`, once for a batch,
+    # `before_sums: true` there reads the whole list before each call whose rules add up its objects with `sum()`, each call of a batch too,
     # and records it, links included: a total then holds what was changed outside the gate too (ADR-0077)
     # a tool with `batch: true` is offered as `<tool>_batch` too: one request with many calls, each decided and
     # sent by itself, in order (ADR-0075)
@@ -58,7 +58,6 @@ import time
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager, nullcontext
-from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -80,7 +79,6 @@ BATCH = "_batch"     # the tool that takes many calls of `<tool>` (ADR-0075)
 MOST = 100           # calls in one such request
 AT_ONCE = 60.0       # seconds after which such a request starts no new call
 RUN = "run"       # the argument an executor's tools take the run's id in, when the binding names `run_status`
-_READ_FOR_SUMS: ContextVar[set[str] | None] = ContextVar("read_for_sums", default=None)   # the types a batch has read (ADR-0077 §3)
 JSON_TYPES = {"string": "string", "integer": "integer", "number": "number", "boolean": "boolean"}
 
 
@@ -1081,19 +1079,16 @@ def guard(ex: Any, binding: Binding, upstream: Upstream, audit: str | Path | Non
 
     def read_summed(action: str, target: str, who: str) -> Outcome | None:
         """Read the whole list of each type the action's rules add up, where the binding asks for it (`before_sums`,
-        ADR-0077 §3), and record it. Returns why the call may not be made on it. A batch reads each once. What is
+        ADR-0077 §3), and record it. Returns why the call may not be made on it. What is
         wrong with a row goes to the audit log, not to the caller, who may not see that object (ADR-0073)."""
         def note(kind: str, detail: str | None = None) -> None:
             ex.unread = kind
             if detail is not None:
                 audit_line(audit, {"tool": name, "caller": who, "for": action, "unreadable": detail})
-        done = _READ_FOR_SUMS.get()
         sums = sums_deciding(ex.d, action)
         owners = {ex.d.links[s.link].to for s in sums if s.link}          # first: a row may name one that is new
         wanted = {t for s in sums for t in s.types} | owners
         for obj_type in sorted((t for t in wanted if binding.sync.get(t, {}).get("before_sums")), key=lambda t: (t not in owners, t)):
-            if done is not None and obj_type in done:
-                continue
             spec, links = binding.sync[obj_type], sorted({s.link for s in sums if s.item == obj_type and s.link})
             name, text = spec["list"], _text_numbers(binding, spec["list"])
             for _ in range(3):
@@ -1155,8 +1150,6 @@ def guard(ex: Any, binding: Binding, upstream: Upstream, audit: str | Path | Non
             else:
                 note("changing")
                 return Outcome("rejected", "unreadable", fixed(f"{obj_type} objects kept changing here while {name} read them", "ask again in a moment; nothing was sent"), held=True)
-            if done is not None and not open_:
-                done.add(obj_type)
         return None
 
     def summed_drift(cmd: Any) -> Outcome | None:
@@ -1493,11 +1486,7 @@ def build_proxy(ex: Any, binding: Binding, upstream: Upstream, credentials: Any,
             if twice := [" and ".join(map(str, at)) for at in same.values() if len(at) > 1]:
                 raise ToolError(fixed(f"{name}{BATCH}: calls {'; '.join(twice)} are the same call, or have the same key; nothing was sent",
                                       "leave one of them, or, to make each, give each its own `idempotency_key`"))
-            token = _READ_FOR_SUMS.set(set())                 # one read of a list serves the whole request
-            try:
-                return each(calls, idempotency_key)
-            finally:
-                _READ_FOR_SUMS.reset(token)
+            return each(calls, idempotency_key)
 
         def each(calls: list[dict[str, Any]], idempotency_key: Any) -> dict[str, Any]:
             until, stopped = time.monotonic() + AT_ONCE, None
@@ -1535,11 +1524,8 @@ def build_proxy(ex: Any, binding: Binding, upstream: Upstream, credentials: Any,
                     done.append({**which, **got, **which})
                     continue
                 except Told as e:
-                    if (read := _READ_FOR_SUMS.get()) and e.kind != "refused":
-                        read.clear()                              # the record may hold what the call did not do
                     kind, why, stop = e.kind, e.why, e.stop
                 except Exception as e:                            # noqa: BLE001 - what was done before it must still be said
-                    (_READ_FOR_SUMS.get() or set()).clear()
                     kind, why, stop = "unknown", fixed(f"{type(e).__name__}: {e}", f"read {of[i]} before you ask again"), True
                 rest[kind].setdefault(why, []).append(i)
                 if stop or (kind == "unknown" and not asked_before):   # one asked again is only told again

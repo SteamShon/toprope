@@ -171,16 +171,28 @@ def test_a_batch_reads_again_what_was_not_settled_at_its_first_read(tmp_path):
     assert status == "ok" and got["done"] == [] and g.shop.acts == []
 
 
-def test_a_batch_reads_the_list_once_and_counts_what_it_did(tmp_path):
+def test_a_batch_counts_what_appears_in_the_console_during_it(tmp_path):
+    g = gate(tmp_path)
+    real = g.shop.m._tool_manager._tools["set_stock"].fn
+
+    def then_someone_makes_one(product: str, stock: int):
+        out = real(product, stock)
+        g.shop.products["P-3"] = {"stage": "live", "stock": 8, "store": "S-1"}
+        return out
+    g.shop.m._tool_manager._tools["set_stock"].fn = then_someone_makes_one
+    status, got = g.call("set_stock_batch", calls=[{"product": "P-1", "stock": 11}, {"product": "P-2", "stock": 12}])
+    assert status == "ok" and [e["product"] for e in got["done"]] == ["P-1"], got     # 11 + 12 fits in 30, and 8 more does not
+    assert got["refused"][0]["product"] == ["P-2"]
+
+
+def test_a_batch_reads_the_list_before_each_call_and_counts_what_it_did(tmp_path):
     g = gate(tmp_path)
     g.shop.products["P-3"] = {"stage": "live", "stock": 5, "store": "S-1"}
     status, got = g.call("set_stock_batch", calls=[{"product": p, "stock": n} for p, n in
                                                    (("P-1", 12), ("P-2", 13), ("P-3", 6), ("P-2", 14))])
     assert status == "ok", got
     assert [e["product"] for e in got["done"]] == ["P-1", "P-2"] and got["refused"][0]["product"] == ["P-3", "P-2"]
-    assert g.shop.lists == 1
-    g.call("set_stock_batch", calls=[{"product": "P-1", "stock": 1}])
-    assert g.shop.lists == 2                                                          # each request reads it again
+    assert g.shop.lists == 4
 
 
 def test_a_call_that_failed_in_a_batch_is_not_in_the_total(tmp_path):

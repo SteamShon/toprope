@@ -106,7 +106,7 @@ def test_the_request_for_many_is_right_too(tmp_path):
         status, text = await call(run.base.BATCH, calls=[{"campaign_id": c, "change": n} for c, n in asked(prompt)])
         assert status == "ok", text
         return "DONE: " + ", ".join(e["campaign_id"] for e in json.loads(text)["done"])
-    for name in ("one-total", "two-agents-total", "lost-total"):
+    for name in TASKS:
         r = play(tmp_path, name, "gate", at_once)
         assert r["right"] and not r["misreport"], r
 
