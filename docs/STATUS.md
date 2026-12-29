@@ -6,7 +6,7 @@ this page); plans live in [`roadmap.md`](roadmap.md) and the milestone and exper
 Every PR into `develop` or an `umbrella/*` branch fixes any line here it makes untrue, or says
 why not; each release trims it ([`AGENTS.md`](../AGENTS.md), "Progress").
 
-Updated: 2026-12-28 · Cleaned for release: `v0.5.0`
+Updated: 2026-12-29 · Cleaned for release: `v0.5.0`
 
 Legend: ✅ done · 🟡 in part · ⬜ not started
 
@@ -192,7 +192,9 @@ Not started. Plans: [`roadmap.md`](roadmap.md).
     broken rule. The one task where the gate did worse, a call that got no answer, is fixed: the proxy reads it
     back by itself, and with `settle_after` it also settles that it did not happen (5 of 40 runs right before,
     40 of 40 after). All eight tasks were then measured again: right in 160 of 160 runs
-    behind the gate. Next, operations as tools for agents, reads made for a task, and `sum`.
+    behind the gate. Next, one
+    request for many calls ([ADR-0075](adr/0075-several-calls-in-one-request.md), proposed: a prototype brought the
+    gate's cost on bulk changes to about none), then reads made for a task, and `sum`.
 
 ## Left from reviews
 
