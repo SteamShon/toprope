@@ -1293,10 +1293,11 @@ def build_proxy(ex: Any, binding: Binding, upstream: Upstream, credentials: Any,
             calls = [{k: v for k, v in c.items() if v is not None and (v or k != "idempotency_key")} for c in calls]
             same: dict[str, list[int]] = {}
             for i, c in enumerate(calls, 1):
-                same.setdefault(json.dumps(c, sort_keys=True, default=str), []).append(i)
+                own = c.get("idempotency_key")            # two on one object with one key count as one call, whatever they ask
+                same.setdefault(json.dumps([c.get(named) if named else None, str(own)] if own else c, sort_keys=True, default=str), []).append(i)
             if twice := [" and ".join(map(str, at)) for at in same.values() if len(at) > 1]:
-                raise ToolError(fixed(f"{name}{BATCH}: calls {'; '.join(twice)} are the same call; nothing was sent",
-                                      "leave one of them, or, to make it more than once, give each its own `idempotency_key`"))
+                raise ToolError(fixed(f"{name}{BATCH}: calls {'; '.join(twice)} are the same call, or have the same key; nothing was sent",
+                                      "leave one of them, or, to make each, give each its own `idempotency_key`"))
             until, stopped = time.monotonic() + AT_ONCE, None
             of = [c.get(named) if named else None for c in calls]
             done: list[dict[str, Any]] = []
@@ -1307,20 +1308,29 @@ def build_proxy(ex: Any, binding: Binding, upstream: Upstream, credentials: Any,
                 if stopped is not None:
                     rest["not_tried"].setdefault(stopped, []).append(i)
                     continue
-                caller = shared_ex.identity.resolve(credentials())
+                try:
+                    caller = shared_ex.identity.resolve(credentials())
+                    if caller is not None:
+                        if idempotency_key:                       # a new one makes every call new, with or without its own
+                            c = {**c, "idempotency_key": "batch:" + default_key(str(idempotency_key), name, c)}
+                        ikey = c.get("idempotency_key") or default_key(caller.actor.id, name, c)
+                        asked_before = shared_ex.store.claimed(
+                            (caller.actor.id, tb.action, str(tb.target_value or of[i]), f"proxy:{ikey}"))
+                except Exception as e:                            # noqa: BLE001 - what was done before it must still be said
+                    stopped = fixed(f"{type(e).__name__}: {e}; nothing was sent", "ask for these again")
+                    rest["not_tried"].setdefault(stopped, []).append(i)
+                    continue
                 if caller is None:                                # the caller, not the call
                     stopped = fixed("Unknown or missing credentials", "connect with a token the proxy's identity knows")
                     if i == 0:
                         raise ToolError(stopped)
                     rest["not_tried"].setdefault(stopped, []).append(i)
                     continue
-                if idempotency_key and "idempotency_key" not in c:
-                    c = {**c, "idempotency_key": "batch:" + default_key(str(idempotency_key), name, c)}
-                ikey = c.get("idempotency_key") or default_key(caller.actor.id, name, c)
-                asked_before = shared_ex.store.claimed((caller.actor.id, tb.action, str(tb.target_value or of[i]), f"proxy:{ikey}"))
                 try:
                     got, which = call(**c), _which(of, i, named)
-                    done.append({**which, **got, **which})        # a field of the server's may have the same name
+                    if "place" in got:                            # a field of the server's has the name of ours
+                        which["place"] = i + 1
+                    done.append({**which, **got, **which})
                     continue
                 except Told as e:
                     kind, why, stop = e.kind, e.why, e.stop
@@ -1328,7 +1338,7 @@ def build_proxy(ex: Any, binding: Binding, upstream: Upstream, credentials: Any,
                     kind, why, stop = "unknown", fixed(f"{type(e).__name__}: {e}", f"read {of[i]} before you ask again"), True
                 rest[kind].setdefault(why, []).append(i)
                 if stop or (kind == "unknown" and not asked_before):   # one asked again is only told again
-                    stopped = "not sent, since the server did not answer an earlier call here; ask for these again"
+                    stopped = "not sent, since the server did not answer an earlier call here; ask for these again, without that one if it stays so"
             return {"done": done, **{k: [{"why": why, **_which(of, at, named)} for why, at in rest[k].items()] for k in kinds}}
 
         fields = {"calls": (Any, Field(None)), "idempotency_key": (Any, Field(None))}
@@ -1346,7 +1356,7 @@ def build_proxy(ex: Any, binding: Binding, upstream: Upstream, credentials: Any,
                         "calls": {"type": "array", "minItems": 1, "maxItems": MOST, "items": item},
                         "idempotency_key": {"type": "string", "description": (
                             "Optional. With the same key, a call already made is not made again, wherever it is in the list. Give a "
-                            "new one to try a failed call again.")}}},
+                            "new one to try a refused or failed call again.")}}},
                     fn_metadata=_RawArgs(arg_model=create_model(f"{name}BatchArgs", __base__=_StrictArgs, **fields),
                                          output_schema=out.output_schema, output_model=out.output_model, wrap_output=out.wrap_output),
                     is_async=False)

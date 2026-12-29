@@ -96,7 +96,7 @@ def test_the_same_call_twice_needs_a_key_for_each_and_keeps_it_when_asked_again(
     """Counted by its place among equals, a call not tried yet would be taken for the one done before it."""
     g = gate(tmp_path)
     status, text = g.call("set_stock_batch", calls=[{"product": p, "stock": n} for p, n in [("P-1", 1), ("P-1", 3), ("P-1", 1)]])
-    assert status == "error" and "calls 1 and 3 are the same call; nothing was sent" in text and g.shop.acts == []
+    assert status == "error" and "calls 1 and 3 are the same call, or have the same key; nothing was sent" in text and g.shop.acts == []
     g.lose("set_stock")
     first, lose = g.up.call, True
     g.up.call = lambda n, a: first(n, a) if lose and a.get("product") == "P-2" else g.real(n, a)
@@ -109,9 +109,37 @@ def test_the_same_call_twice_needs_a_key_for_each_and_keeps_it_when_asked_again(
     assert g.shop.products["P-1"]["stock"] == 1
     assert names(g.call("set_stock_batch", key="k", calls=[a, away, lost_, again])[1], "done") == ["P-1", "P-1", "P-2", "P-1"]
     assert len(g.shop.acts) == 4
-    assert g.call("set_stock", key="b", product="P-1", stock=1)[0] == "ok" and len(g.shop.acts) == 4     # its own key, alone too
+    g.shop.acts.clear()
+    assert names(g.call("set_stock_batch", key="new", calls=[a, away, again])[1], "done") == ["P-1"] * 3
+    assert len(g.shop.acts) == 3                                    # a new key for the request makes each call new
+    c = {"product": "P-4", "stock": 7, "idempotency_key": "c"}      # without one, a call's own key is the one it has alone
+    g.call("set_stock_batch", calls=[c])
+    assert g.call("set_stock", key="c", product="P-4", stock=7)[0] == "ok" and len(g.shop.acts) == 4
     empty = {"product": "P-3", "stock": 1, "idempotency_key": ""}                     # an empty key is none
     assert "are the same call" in g.call("set_stock_batch", calls=[empty, {"product": "P-3", "stock": 1}])[1]
+
+
+@pytest.mark.parametrize("one, two", [("x", "x"), (5, "5")])
+def test_one_key_for_two_calls_on_an_object_sends_nothing(tmp_path, one, two):
+    """The gate knows a call by its object and key: the second would be answered as the first."""
+    g = gate(tmp_path)
+    ask = [{"product": "P-1", "stock": 1, "idempotency_key": one}, {"product": "P-1", "stock": 3, "idempotency_key": two}]
+    assert "calls 1 and 2" in g.call("set_stock_batch", calls=ask)[1] and g.shop.acts == []
+    ask[1]["product"] = "P-2"                                        # on two objects they are two calls
+    assert names(g.call("set_stock_batch", calls=ask)[1], "done") == ["P-1", "P-2"]
+
+
+def test_a_store_that_fails_in_the_middle_does_not_lose_what_was_done(tmp_path):
+    g = gate(tmp_path)
+    real = g.ex.store.claimed
+
+    def claimed(key):
+        if key[2] == "P-2":
+            raise OSError("database is locked")
+        return real(key)
+    g.ex.store.claimed = claimed
+    got = many(g, ("P-1", 1), ("P-2", 2), ("P-3", 3))
+    assert (names(got, "done"), names(got, "not_tried")) == (["P-1"], ["P-2", "P-3"]) and g.shop.acts == [("set", "P-1", 1)]
 
 
 def test_a_caller_whose_token_ends_in_the_middle_is_still_told_what_was_done(tmp_path):
@@ -158,6 +186,7 @@ def test_a_field_of_the_server_named_place_does_not_hide_which_call_it_was(tmp_p
     proxy.answer = lambda r: {**say(r), "place": 9} if "receipt" in say(r) else say(r)
     try:
         assert [e["place"] for e in many(g, ("P-1", 1), ("P-1", 2))["done"]] == [1, 2]
+        assert [e["place"] for e in many(g, ("P-2", 1), ("P-3", 2))["done"]] == [1, 2]
     finally:
         proxy.answer = say
 
@@ -293,6 +322,7 @@ def test_the_tool_is_offered_only_where_the_binding_says_so_and_tells_the_rules(
     assert [n for n in ts if n.endswith("_batch")] == ["set_stock_batch"]
     t, one = ts["set_stock_batch"], ts["set_stock"]
     for reason in (FEW, HELD, LIMIT, "It is retired."):
+        assert "a refused or failed call again" in t.input_schema["properties"]["idempotency_key"]["description"]
         assert reason in t.description and reason not in (one.description or "")
     assert t.input_schema["required"] == ["calls"]
     item = t.input_schema["properties"]["calls"]["items"]

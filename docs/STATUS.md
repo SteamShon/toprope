@@ -212,6 +212,8 @@ store lock's item (#235), and each other item waits on M0b, an ADR or later work
   imperatives without one ("Keep PRs small") are missed, and some descriptive sentences ("these
   cannot be enforced") become questions. A sentence parser, or a model behind the same port, could
   do better; the interview covers the gap until then.
+- `<tool>_batch` (ADR-0075, review 2026-12-29): a call recorded but not sent, because the proxy died between, is taken for one asked
+  before, so a request that sends it and gets no answer goes on to the next. Nothing is sent twice.
 - `toprope-proxy` (#395, review 2026-12-28): a call set off beside a reaction that called upstream first, or an
   action's second call, has no record of its object before it, so a person decides when `--resolve` cannot. A tick on
   a server that hangs waits 10 seconds for each open call.

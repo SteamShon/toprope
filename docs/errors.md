@@ -700,7 +700,7 @@ coordinate `error:<id>` (ADR-0063 §1); `toprope gaps` lists them.
 | {…}: {…} was recorded, but calls nothing upstream | check the declaration's effect for this action |
 | {…}_batch: `calls` is a list of 1 to {…} calls of {…}; nothing was sent | send such a list, in parts if there are more |
 | {…}_batch: call {…} does not have the arguments of {…}; nothing was sent | give each call {…}{…} |
-| {…}_batch: calls {…} are the same call; nothing was sent | leave one of them, or, to make it more than once, give each its own `idempotency_key` |
+| {…}_batch: calls {…} are the same call, or have the same key; nothing was sent | leave one of them, or, to make each, give each its own `idempotency_key` |
 
 ## `src/toprope/proxy/cli.py`
 
