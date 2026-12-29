@@ -15,12 +15,18 @@ class Sum:
     item: str
     over: Any
     link: str | None
-    reads: frozenset[tuple[str, str | None]]
+    reads: frozenset[tuple[str, str | None]] | None        # None when it cannot be told
+
+    @property
+    def types(self) -> list[str]:
+        """Every type whose facts are in the total."""
+        return sorted({self.item} | {t for t, p in self.reads or () if p is not None})
 
 
 def sums_deciding(d: Domain, action: str) -> list[Sum]:
     """Every sum over objects in what decides `action`: its preconditions, the `check` rules on what it touches
-    in any stage, its actors' `where`, and its type's invariants (ADR-0077 §3)."""
+    in any stage, its actors' `where`, its type's invariants, and what it sets
+    and sends (ADR-0077 §3)."""
     from ..expr import parse
     from .rules import covering
     a = d.actions[action]
@@ -34,6 +40,9 @@ def sums_deciding(d: Domain, action: str) -> list[Sum]:
         if (src := getattr(r, "where", None)) is not None:
             checks[f"actions.{action}.actor[{k}]"] = src
     checks |= {f"invariants.{i.id}": i.check for i in d.invariants if i.on == obj and i.scope == "aggregate"}
+    for k, e in enumerate(a.effects):
+        checks |= {f"actions.{action}.effects[{k}].{f}": v for f, v in {**(e.set or {}), **(e.with_ or {})}.items()
+                   if isinstance(v, str) and "sum" in v}
     return [s for where, src in checks.items() for s in _sums(d, parse(src), where, {"target": obj, "new": obj})]
 
 
@@ -49,7 +58,7 @@ def _sums(d: Domain, node: Any, where: str, scope: dict[str, str | None]) -> lis
     out = []
     if node.name == "sum" and item in d.objects:
         link = over.args[0].value if isinstance(over, Call) else None
-        out = [Sum(where, item, over, link, frozenset(fields_read(d, node, scope) or ()))]
+        out = [Sum(where, item, over, link, None if (got := fields_read(d, node, scope)) is None else frozenset(got))]
     return out + [s for k in (over, *node.args[2:]) for s in _sums(d, k, where, {**scope, b: item})]
 
 

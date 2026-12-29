@@ -211,6 +211,10 @@ store lock's item (#235), and each other item waits on M0b, an ADR or later work
 
 - **The harness stops on a `check` rule over a param** (found 2026-12-29 by ADR-0077's review): with the default levels, `toprope-harness`
   raises "an agent caller needs a principal and a grant" for a declaration that has one. `model,execution` alone run. Older than `sum`.
+- **A call that moves an object out of a `referrers()` list** (found 2026-12-29 by the review of ADR-0077 §3): while its answer is unknown, a rule
+  over the list it left does not wait for it, so a total may come out low. With `before_sums` it waits; without, not yet.
+- **False harness findings, older than `sum`** (found by the same review): a policy `check` over a param gives `param:` findings on a correct
+  declaration, and so does a kept list (`target.store.products`) together with a reservation.
 - **An operation's fan-out** (found 2026-12-29 with ADR-0077's first point): `for_each` over a many-link leaves out an object that is
   not recorded, takes the step for the others, and says nothing. A quantifier now refuses there; the fan-out needs its own decision.
 - **ADR-0076's code** (review 2026-12-29): the question tool's description and example name every declared property, also one a

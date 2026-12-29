@@ -727,23 +727,34 @@ def _goes_to(cell: Any) -> set[str]:
 DRIFT = "drift:"
 
 
-def names_link(d: Any, obj_type: str, k: str, v: Any) -> bool:
-    """Whether the server's field `k` says what the link `k` of the object names: an id or null, or for a link
-    to many a list of ids."""
-    link = d.links.get(k)
-    if link is None or link.from_ != obj_type:
+def names_link(ex: Any, obj_type: str, k: str, v: Any) -> bool:
+    """Whether the server's field `k` says which object the link `k` names: the id of one recorded here as its
+    type, or null where the link may be empty. A name or a number that is no such id says nothing, and neither
+    does a list for a link to many: it may hold a part (ADR-0077 §3)."""
+    link = ex.d.links.get(k)
+    if link is None or link.from_ != obj_type or link.cardinality.endswith("-to-many"):
         return False
-
-    def an_id(x: Any) -> bool:
-        return isinstance(x, str) and bool(x) or isinstance(x, int) and not isinstance(x, bool)
-    if link.cardinality.endswith("-to-many"):
-        return isinstance(v, list) and all(an_id(x) for x in v)
-    return v is None or an_id(v)
+    if v is None:
+        return not link.required
+    found = ex.lookup(str(v)) if isinstance(v, (str, int)) and not isinstance(v, bool) and v != "" else None
+    return found is not None and found[0] == link.to
 
 
-def _ids(v: Any) -> Any:
-    """Ids as the gate keeps them: text."""
-    return [str(x) for x in v] if isinstance(v, list) else None if v is None else str(v)
+def _adds(ex: Any, sums: list[Any], link: str, target: str, named: Any) -> bool:
+    """Whether a sum over the referrers by `link` may be over those of `named`: yes when it cannot be told."""
+    from ..expr import EvalError, evaluate
+    from ..semantics.interpreter import ObjectView
+    found = ex.lookup(target)
+    for s in [s for s in sums if s.link == link]:
+        try:
+            of = ObjectView(ex.d, found[0], found[1], ex.lookup)
+            if len(s.over.args) == 2:
+                of = evaluate(s.over.args[1], ex._model.interp._env(of, None, {}))
+            if of["id"] == str(named):
+                return True
+        except (EvalError, KeyError, TypeError):
+            return True
+    return False
 
 
 def record_from_server(ex: Any, obj_type: str, oid: str, raw: dict[str, Any], source: str,
@@ -751,9 +762,9 @@ def record_from_server(ex: Any, obj_type: str, oid: str, raw: dict[str, Any], so
     """Record one object as the server describes it. A new object is recorded as the server's (a
     system fixture). For one the gate has, the facts that changed are recorded as read from the
     server. The stage stays the gate's: a different stage on the server is drift, recorded in
-    `drift:<id>`. A field named as a link of the object, with an id or a list of ids, is recorded as that
-    link; anything else there leaves the link as it was (ADR-0077 §3). While a call on the object is open its stage is not compared: the call may be
-    why it differs (ADR-0074 §2). Returns {result: loaded | refreshed | unchanged, changed, drift}.
+    `drift:<id>`. A field named as a link of the object to one other, with the id of one recorded here, is
+    recorded as that link; anything else there leaves the link as it was, and is named in `left` (ADR-0077 §3). While a call on the object is open its stage is not compared: the call may be
+    why it differs (ADR-0074 §2). Returns {result: loaded | refreshed | unchanged, changed, drift, left}.
     Raises ValueError, with its fix, when the server's description cannot be checked."""
     from ..semantics.model import SYSTEM
     from ..semantics.types import Event
@@ -761,7 +772,9 @@ def record_from_server(ex: Any, obj_type: str, oid: str, raw: dict[str, Any], so
     field_ = ex.d.transitions[obj_type].field if obj_type in ex.d.transitions else None
     data = {k: typed(v, obj.properties[k].type) if text_numbers else v
             for k, v in raw.items() if k in obj.properties}
-    data |= {k: _ids(v) for k, v in raw.items() if k not in obj.properties and names_link(ex.d, obj_type, k, v)}
+    linked = {k: v for k, v in raw.items() if k in ex.d.links and ex.d.links[k].from_ == obj_type and k not in obj.properties}
+    data |= {k: None if v is None else str(v) for k, v in linked.items() if names_link(ex, obj_type, k, v)}
+    left = sorted(k for k in linked if k not in data)
     found = ex.lookup(oid)
     have = found[1] if found else {}
     new = {k: v for k, v in data.items() if not (k == field_ and found)}   # the stage is the gate's
@@ -777,7 +790,7 @@ def record_from_server(ex: Any, obj_type: str, oid: str, raw: dict[str, Any], so
             "with their declared types; nothing was sent"))
     if not found:
         ex.seed(obj_type, {"id": oid, **new})
-        return {"result": "loaded", "changed": sorted(new), "drift": None}
+        return {"result": "loaded", "changed": sorted(new), "drift": None, "left": left}
     changed = {k: v for k, v in new.items() if have.get(k) != v}
     if changed:
         ex.store.append(oid, ex.store.version(oid), [Event(
@@ -794,7 +807,7 @@ def record_from_server(ex: Any, obj_type: str, oid: str, raw: dict[str, Any], so
             drift = None                       # a person kept the gate's stage against this very difference
         elif not (last is not None and last.type == "DriftObserved" and same):
             _drift_event(ex, oid, obj_type, "DriftObserved", {**drift, "field": field_, "source": source})
-    return {"result": "refreshed" if changed else "unchanged", "changed": sorted(changed), "drift": drift}
+    return {"result": "refreshed" if changed else "unchanged", "changed": sorted(changed), "drift": drift, "left": left}
 
 
 def _fits(spec: Any, v: Any) -> bool:
@@ -829,13 +842,19 @@ def drift_of(ex: Any, oid: str) -> dict[str, Any] | None:
 def cautions(d: Any, binding: Binding) -> list[str]:
     """What a person should know of the rules that add up other objects (ADR-0077 §3). Nothing here stops the proxy."""
     out: list[str] = []
-    for name, tb in sorted(binding.tools.items()):
-        if tb.read or tb.action not in d.actions:
-            continue
-        for s in sums_deciding(d, tb.action):
-            if not binding.sync.get(s.item, {}).get("before_sums"):
-                out.append(fixed(f"{s.where} adds up {s.item} objects as they were last recorded here, so a change made outside the gate is not in it",
-                                 f"set `before_sums: true` in the binding's `sync` of {s.item}, or run `toprope-proxy --sync` often"))
+    for action, a in sorted(d.actions.items()):
+        calls = any((e.call or "").startswith(UPSTREAM) for e in a.effects)
+        if not calls and all(r.startswith("external:") or r == "system" for r in (getattr(r, "role", r) for r in a.actor)):
+            continue                       # it records what the server answered
+        for s in sums_deciding(d, action):
+            if not calls and s.where.startswith("invariants."):
+                continue
+            for t in s.types:
+                if calls and binding.sync.get(t, {}).get("before_sums"):
+                    continue
+                out.append(fixed(f"{s.where} adds up what was last recorded here of each {t}, so a change made outside the gate is not in it",
+                                 f"set `before_sums: true` in the binding's `sync` of {t}, or run `toprope-proxy --sync` often" if calls else
+                                 f"run `toprope-proxy --sync` often: {action} calls no tool of the server, so nothing is read before it"))
             if s.link is None:
                 owner = d.links[s.over.attrs[-1]].from_
                 back = sorted(k for k, l in d.links.items() if l.from_ == s.item and l.to == owner and not l.cardinality.endswith("-to-many"))
@@ -858,6 +877,7 @@ def sync(ex: Any, binding: Binding, upstream: Upstream) -> dict[str, Any]:
     whose stage was not compared (ADR-0074 §2). `unsteady`, when there, names the types whose list moved
     during both readings: one may have been missed, so none is called missing (ADR-0076 §1)."""
     report: dict[str, Any] = {"loaded": [], "refreshed": [], "drift": [], "held": [], "missing": [], "unreadable": []}
+    again = []                                       # rows with a link to an object that was not recorded yet
     for obj_type, spec in sorted(binding.sync.items()):
         known = [oid for oid, _ in ex._model.scan(obj_type)]
         listed, unsteady = read_known(upstream, obj_type, spec, known)       # before anything is recorded
@@ -873,6 +893,8 @@ def sync(ex: Any, binding: Binding, upstream: Upstream) -> dict[str, Any]:
                 continue
             if r["result"] in ("loaded", "refreshed"):
                 report[r["result"]].append(oid)
+            if r["left"]:
+                again.append((obj_type, oid, item, spec["list"], text))
             if r["drift"]:
                 report["drift"].append({"id": oid, **r["drift"]})
             if unknown_effects(ex, oid):
@@ -882,6 +904,10 @@ def sync(ex: Any, binding: Binding, upstream: Upstream) -> dict[str, Any]:
             evs = ex.store.read(DRIFT + oid)
             if not evs or evs[-1].type != "MissingOnServer":
                 _drift_event(ex, oid, obj_type, "MissingOnServer", {"source": spec["list"]})
+    for obj_type, oid, item, name, text in again:
+        r = record_from_server(ex, obj_type, oid, item, name, text)
+        if r["result"] == "refreshed" and oid not in report["loaded"] and oid not in report["refreshed"]:
+            report["refreshed"].append(oid)
     return report
 
 
@@ -1001,9 +1027,8 @@ def guard(ex: Any, binding: Binding, upstream: Upstream, audit: str | Path | Non
             if why is not None:
                 ex.unread = why[0]
                 return Outcome("rejected", "unreadable", why[1], held=True)
-        if tools and (why := read_summed(action, actor.id)) is not None:
-            ex.unread = why[0]
-            return Outcome("rejected", "unreadable", why[1], held=True)
+        if tools and (out := read_summed(action, target, actor.id)) is not None:
+            return out
         if (dr := drift_of(ex, target)) is not None:               # the gate's stage may no longer be true
             return Outcome("denied", "drift", fixed(
                 f"Refused: {target} drifted, its stage is {dr['gate']!r} here and {dr['server']!r} on the server",
@@ -1044,12 +1069,18 @@ def guard(ex: Any, binding: Binding, upstream: Upstream, audit: str | Path | Non
             audit_line(audit, {"tool": tb.load, "caller": who, "drift": target, field_: r["drift"]})
         return None
 
-    def read_summed(action: str, who: str) -> tuple[str, str] | None:
+    def read_summed(action: str, target: str, who: str) -> Outcome | None:
         """Read the whole list of each type the action's rules add up, where the binding asks for it (`before_sums`,
-        ADR-0077 §3), and record it. Returns why it could not, as `load` does. A batch reads each once."""
+        ADR-0077 §3), and record it. Returns why the call may not be made on it. A batch reads each once. What is
+        wrong with a row goes to the audit log, not to the caller, who may not see that object (ADR-0073)."""
+        def no(kind: str, why: str, detail: Any = None) -> Outcome:
+            ex.unread = kind
+            if detail is not None:
+                audit_line(audit, {"tool": name, "caller": who, "for": action, "unreadable": str(detail)})
+            return Outcome("rejected", "unreadable", why, held=True)
         done = _READ_FOR_SUMS.get()
         sums = sums_deciding(ex.d, action)
-        for obj_type in sorted({s.item for s in sums if binding.sync.get(s.item, {}).get("before_sums")}):
+        for obj_type in sorted({t for s in sums for t in s.types if binding.sync.get(t, {}).get("before_sums")}):
             if done is not None and obj_type in done:
                 continue
             spec, links = binding.sync[obj_type], sorted({s.link for s in sums if s.item == obj_type and s.link})
@@ -1057,41 +1088,66 @@ def guard(ex: Any, binding: Binding, upstream: Upstream, audit: str | Path | Non
             for _ in range(3):
                 seen = {oid: ex.store.version(oid) for oid, _ in ex._model.scan(obj_type)}
                 try:
-                    rows, _grew = read_whole(upstream, obj_type, spec)
+                    listed, _grew = read_whole(upstream, obj_type, spec)
                 except ListError as e:
-                    return "unreadable", f"{action} adds up every {obj_type}, and nothing was sent. {e}"
-                moved, got = False, {"loaded": [], "refreshed": [], "drift": []}
-                for row in rows:
-                    oid = str(row[spec["id"]])
-                    if lost := [k for k in links if k not in row or not names_link(ex.d, obj_type, k, row[k])]:
-                        return "unreadable", fixed(
-                            f"{name} does not say which {ex.d.links[lost[0]].to} a {obj_type} belongs to, so what {action} adds up may "
-                            "miss it; nothing was sent", f"make {name} return `{lost[0]}`, with its id, for every {obj_type}")
+                    return no("unreachable", fixed(f"{action} adds up every {obj_type}, and {name} could not be read whole; nothing was sent",
+                              "ask again in a moment; if it stays, `toprope-proxy --sync` and the audit log say why"), e)
+                rows = {str(row[spec["id"]]): row for row in listed}
+                facts = dict(rows)
+                for (oid, _tool), res in ex.readings.items():          # just read by itself: the list only adds what that left out
+                    if oid in rows and obj_type == ex.d.actions[action].object_type:
+                        said = answer(res)
+                        facts[oid] = {k: v for k, v in rows[oid].items() if k not in said
+                                      or k in ex.d.links and not names_link(ex, obj_type, k, said[k])}
+                moved, open_, got = False, [], {"loaded": [], "refreshed": [], "drift": []}
+                again = []
+                for oid, row in facts.items():
+                    if oid in seen and ex.unsettled(oid):              # the row may be from before that call
+                        open_.append(oid)
+                        continue
                     if ex.store.version(oid) != seen.get(oid, 0):      # it changed here meanwhile: the row may be older
                         moved = True
                         continue
                     try:
                         r = record_from_server(ex, obj_type, oid, row, name, text)
                     except ValueError as e:
-                        return "unreadable", str(e)
+                        return no("unreadable", fixed(f"a {obj_type} from {name} cannot be checked, and {action} adds up every one; nothing was sent",
+                                  f"see which and why with `toprope-proxy --sync` or in the audit log, and correct it on the server or in {name}"), e)
+                    if r["left"]:
+                        again.append(oid)
                     if r["result"] in got:
                         got[r["result"]].append(oid)
                     if r["drift"]:
                         got["drift"].append(oid)
+                for oid in again:                                      # one it names may have come after it
+                    record_from_server(ex, obj_type, oid, facts[oid], name, text)
                 if any(got.values()):
                     audit_line(audit, {"tool": name, "caller": who, "for": action, **{k: v for k, v in got.items() if v}})
+                for oid, row in rows.items():
+                    if lost := [k for k in links if k not in row or not names_link(ex, obj_type, k, row[k])]:
+                        to = ex.d.links[lost[0]].to
+                        return no("unreadable", fixed(f"{name} does not say which {to} recorded here a {obj_type} belongs to, so what {action} "
+                                  "adds up may miss it; nothing was sent",
+                                  f"make {name} return `{lost[0]}`, the id of the {to}, for every {obj_type}; if it does, record every {to} "
+                                  f"too, with `sync` of {to} and `toprope-proxy --sync`"), f"{oid}: {lost[0]}={row.get(lost[0])!r}")
+                for oid in open_:
+                    # the gate's record holds what the call was to do: the total counts it there, and the check for unsettled calls
+                    # sees it. One that the server still has elsewhere is in a total that does not count it here
+                    have = ex.lookup(oid)[1]
+                    if any(have.get(k) != rows[oid][k] and _adds(ex, sums, k, target, rows[oid][k]) for k in links):
+                        return ex.another_unsettled(action)
                 if not moved:
                     break
             else:
-                return "changing", fixed(f"{obj_type} objects kept changing here while {name} read them", "ask again in a moment; nothing was sent")
-            if done is not None:
+                return no("changing", fixed(f"{obj_type} objects kept changing here while {name} read them", "ask again in a moment; nothing was sent"))
+            if done is not None and not open_:
                 done.add(obj_type)
         return None
 
     def summed_drift(cmd: Any) -> Outcome | None:
         """A sum that reads a stage may not trust an object whose stage differs on the server."""
         staged = {s.item for s in sums_deciding(ex.d, cmd.action)
-                  if s.item in ex.d.transitions and (s.item, ex.d.transitions[s.item].field) in s.reads}
+                  if s.item in ex.d.transitions and (s.reads is None or (s.item, ex.d.transitions[s.item].field) in s.reads)}
         if not staged:
             return None
         _, reads = ex._model.preview(cmd)

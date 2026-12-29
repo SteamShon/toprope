@@ -28,6 +28,7 @@ ISSUE_FIXES: dict[str, str] = {
     "not-system": "add `system` to the action's `actor`, or name another action",
     "param-type": "pass a value of the param's declared type",
     "parse-error": "fix the expression's syntax; docs/domain-schema.md lists what a check may write",
+    "referrers-on-create": "put the limit on the action that comes after the creation and has a target, such as starting it",
     "referrers-in-invariant": "move the rule to a precondition, or declare the invariant `scope: cross`",
     "reply-actor": "add the kernel to the reply action's `actor`",
     "reply-param": "declare the param the kernel replies with on the reply action",

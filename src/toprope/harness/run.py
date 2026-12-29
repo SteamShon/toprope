@@ -141,11 +141,12 @@ class Harness:
         self._around = _asks_of_another(d)
 
     # -- surfaces --------------------------------------------------------------------------
-    def surface(self, level: str) -> Surface:
+    def surface(self, level: str, world: list[tuple[str, dict[str, Any]]] | None = None) -> Surface:
+        world = self.world.fixtures if world is None else world
         if level in self.attached:
             s = self.attached[level](self.d, self.clock)
             self._compares[level] = s.compares
-            for obj, data in self.world.fixtures:
+            for obj, data in world:
                 s.seed(obj, copy.deepcopy(data))
             return s
         cls = LEVELS[level]
@@ -153,7 +154,7 @@ class Harness:
         store = self.store_factory() if self.store_factory and level != "model" else None
         d = self.d if level == "model" else self.implementation
         s = cls(d, self.clock, store, build=self.build_server) if level == "mcp" else cls(d, self.clock, store)
-        for obj, data in self.world.fixtures:
+        for obj, data in world:
             s.seed(obj, copy.deepcopy(data))
         return s
 
@@ -167,34 +168,23 @@ class Harness:
                 moved = {k: (oid if v == was else [oid if x == was else x for x in v]) for k, v in hit.items()}
                 s.seed(other, {**copy.deepcopy(data), **moved, "id": f"{data['id']}~h{n}"})
 
-    def _seed_around(self, s: Surface, c: Case, n: int) -> None:
-        """The case's instance and a copy of every object linked to it, whichever way and however far, that link
-        to each other: `referrers('LINK', OBJECT)` reads the objects of another one, where the copies of the
-        other cases would count too. `alone`: without those that link to the instance."""
-        target = c.instance.data
-        world = {data["id"]: (obj, data) for obj, data in self.world.fixtures} | {target["id"]: (c.obj, target)}
-
-        def named(oid: str) -> set[str]:
-            obj, data = world[oid]
-            got = [data.get(k) for k, l in self.d.links.items() if l.from_ == obj]
-            return {i for v in got for i in (v if isinstance(v, list) else [v]) if isinstance(i, str) and i in world}
-        names = {oid: named(oid) for oid in world}
-        if c.alone:
-            for oid in [o for o, to in names.items() if target["id"] in to and o != target["id"]]:
-                del names[oid]
-        near, todo = set(), [target["id"]]
+    def _world_of(self, c: Case) -> list[tuple[str, dict[str, Any]]]:
+        """The world with the case's instance in the place of its example. `alone`: without the objects that link
+        to it, but for those it links to itself."""
+        if c.instance is None:
+            return list(self.world.fixtures)
+        was = c.instance.data
+        names = {data["id"]: {i for k, l in self.d.links.items() if l.from_ == obj for v in [data.get(k)]
+                              for i in (v if isinstance(v, list) else [v]) if isinstance(i, str)}
+                 for obj, data in [*self.world.fixtures, (c.obj, was)]}
+        near, todo = set(), [was["id"]]
         while todo:
             if (oid := todo.pop()) not in near:
                 near.add(oid)
-                todo += [o for o in names if o in names[oid] or oid in names[o]]
-        new = {oid: f"{oid}~h{n}" for oid in near}
-        for oid in sorted(near):
-            obj, data = world[oid]
-            data = copy.deepcopy(data)
-            for k in [k for k, l in self.d.links.items() if l.from_ == obj and k in data]:
-                v = data[k]
-                data[k] = [new.get(i, i) if isinstance(i, str) else i for i in v] if isinstance(v, list) else new.get(v, v)
-            s.seed(obj, {**data, "id": new[oid]})
+                todo += names.get(oid, ())
+        out = [(obj, was if data["id"] == was["id"] else data) for obj, data in self.world.fixtures
+               if not c.alone or data["id"] in near or was["id"] not in names[data["id"]]]
+        return out if any(data["id"] == was["id"] for _, data in out) else [*out, (c.obj, was)]
 
     def _check_invariants(self, s: Surface, level: str, case: str, obj: str, oid: str) -> None:
         st = s.state(oid)
@@ -207,7 +197,7 @@ class Harness:
     # -- cases at one level ----------------------------------------------------------------
     def run_cases(self, level: str, cases: list[Case]) -> tuple[dict[str, Any], dict[str, Any]]:
         """Returns (observed outcome per case, observed side data per case: events, allowed)."""
-        s = self.surface(level)
+        s = None if self._around else self.surface(level)
         obs: dict[str, Any] = {}
         side: dict[str, Any] = {}
         try:
@@ -216,10 +206,13 @@ class Harness:
                     continue
                 actor = c.actor or self.world.actors[c.role]
                 oid = f"{c.instance.data['id']}~h{n}" if c.instance else f"{c.obj}~h{n}"
+                if self._around:                   # copies in one world would count in each other's checks
+                    if s is not None:
+                        s.close()
+                    s = self.surface(level, self._world_of(c))
+                    oid = c.instance.data["id"] if c.instance else oid
                 if c.instance:
-                    if self._around:
-                        self._seed_around(s, c, n)
-                    else:
+                    if not self._around:
                         s.seed(c.obj, {**copy.deepcopy(c.instance.data), "id": oid})
                     if not c.alone and not self._around:
                         self._seed_referrers(s, c.obj, c.instance.data["id"], oid, n)
@@ -251,7 +244,8 @@ class Harness:
                                                      {"outcome_state": o.get("state"), "replayed": project(evs)}))
                     side[c.id + "#events"] = [(e.type, e.kind, e.version, e.actor, e.payload) for e in evs]
         finally:
-            s.close()
+            if s is not None:
+                s.close()
         return obs, side
 
     # -- races (docs/semantics.md §3) ------------------------------------------------------

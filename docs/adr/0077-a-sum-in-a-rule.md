@@ -65,11 +65,14 @@ sync:
 - Without `before_sums`, `check` prints a warning that such a rule trusts the last `--sync`.
 - **Changed on 2026-12-29, decided by the researcher.** Building §1 showed that this was not enough: what the gate reads from a server was
   recorded without its links, so a campaign made in the console was in no account's list, and in no sum, however often the list was read.
-  - **Links are recorded too.** Where the server's answer has a field named as a link of the object (`account: A-1`, or a list of ids for a
-    link to many), it is recorded as the properties are. An answer without the field leaves the link as it was.
+  - **Links are recorded too.** Where the server's answer has a field named as a link of the object to one other, with the id of one
+    recorded here (`account: A-1`), it is recorded as the properties are. Anything else there, such as a name, leaves the link as it was.
+    A list for a link to many is not recorded: it may hold a part, and the total would come out low.
   - **`referrers('LINK', OBJECT)`** gives the objects whose `LINK` names `OBJECT`: `sum(referrers('account', target.account), c, …)` is every
     campaign of the target's account. Without `OBJECT` it is the object the check is about, as before. An `OBJECT` that is not recorded fails closed.
-  - With `before_sums`, a row without the link that the sum follows is refused: it may belong to the sum, and nobody could tell.
+  - With `before_sums`, a row that does not name a recorded object by the link the sum follows is refused: it may belong to the sum, and
+    nobody could tell. So the accounts are to be recorded too.
+  - A row of an object with an unsettled call is not recorded: it may be from before that call.
   - A sum over a kept list (`target.account.campaigns`) still adds what the list names. `check` warns that a new object is in it only
     when something records it there, and names the `referrers()` form.
 - This costs one read of the list per request, in time and server calls, not in tokens.

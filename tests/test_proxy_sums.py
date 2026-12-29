@@ -50,18 +50,30 @@ def gate(tmp_path, spec=SPEC, edit=rules, products=None, **set_stock):
     return g
 
 
-def test_the_links_the_server_names_are_recorded_and_anything_else_there_is_left(tmp_path):
+def test_a_link_the_server_names_by_id_is_recorded_and_anything_else_there_is_left(tmp_path):
     ex = gate(tmp_path).ex
 
     def store_of(v):
-        record_from_server(ex, "Product", "P-9", {"stage": "live", "stock": 1, **({} if v == "-" else {"store": v})}, "x")
-        return ex.state("P-9").get("store")
-    assert [store_of(v) for v in ("S-1", "-", {"id": "S-2"}, "", True, "S-2", 7, None)] == ["S-1"] * 5 + ["S-2", "7", None]
-    for v, kept in ((["P-9", 3], ["P-9", "3"]), (4, ["P-9", "3"]), ([{"id": "P-1"}], ["P-9", "3"]), ([], [])):
-        record_from_server(ex, "Store", "S-1", {"products": v}, "x")
-        assert ex.state("S-1")["products"] == kept
-    record_from_server(ex, "Store", "S-1", {"store": "S-2"}, "x")                    # a link of another type's
-    assert "store" not in ex.state("S-1")
+        r = record_from_server(ex, "Product", "P-9", {"stage": "live", "stock": 1, **({} if v == "-" else {"store": v})}, "x")
+        return ex.state("P-9").get("store"), r["left"]
+    assert store_of("S-1") == ("S-1", []) and store_of("-") == ("S-1", [])
+    for v in ("Main Street", {"id": "S-2"}, "", True, 7, "P-1"):                      # a name, a shape, no store recorded here
+        assert store_of(v) == ("S-1", ["store"])
+    assert store_of("S-2") == ("S-2", []) and store_of(None) == (None, [])
+    record_from_server(ex, "Store", "S-1", {"products": ["P-1"]}, "x")               # it may be the first of many
+    assert ex.state("S-1")["products"] == ["P-1", "P-2"]
+
+
+def test_sync_records_a_link_to_what_it_reads_later(tmp_path):
+    g = gate(tmp_path)
+    g.shop.products["P-3"] = {"stage": "live", "stock": 5, "store": "S-9"}
+
+    @g.shop.m.tool(annotations={"readOnlyHint": True})
+    def list_stores() -> dict:
+        return {"items": [{"id": "S-9", "name": "New"}]}
+    g.b.sync["Store"] = {"list": "list_stores", "id": "id"}
+    r = sync(g.ex, g.b, g.up)
+    assert g.ex.state("P-3")["store"] == "S-9" and r["loaded"] == ["P-3", "S-9"] and r["refreshed"] == []
 
 
 def test_a_product_made_or_changed_in_the_console_counts(tmp_path):
@@ -98,15 +110,59 @@ def test_nothing_is_sent_when_the_list_cannot_be_read_whole(tmp_path):
     g.shop.products["P-3"]["store"] = {"id": "S-1"}
     says("does not say which Store")
     g.shop.products["P-3"] = {"stage": "live", "stock": "many", "store": "S-1"}
-    says("P-3", "cannot be checked")
+    says("a Product from list_products cannot be checked", "--sync")
     g.shop.products["P-3"]["stock"] = 5
 
     def fail():
         raise RuntimeError("down")
     g.shop.meanwhile = [fail]
-    says("adds up every Product", "nothing was sent")
+    says("adds up every Product", "nothing was sent", "could not be read whole")
     g.shop.products["P-3"]["store"] = None                                             # it says: in none
     assert g.call("set_stock", product="P-1", stock=20)[0] == "ok"
+
+
+def test_a_refusal_does_not_say_what_the_caller_may_not_see(tmp_path):
+    g = gate(tmp_path)
+    g.server = build_proxy(g.ex, g.b, g.up, lambda: "t-dana", audit=tmp_path / "audit")
+    for bad in ({"stage": "live", "stock": "987 unannounced", "store": "S-1"}, {"stage": "live", "stock": 1, "store": "Secret Street"}):
+        g.shop.products["P-SECRET"] = bad
+        status, said = g.call("set_stock", product="P-1", stock=1)
+        assert status == "error" and not [w for w in ("SECRET", "987", "Secret") if w in said], said
+    log = (tmp_path / "audit").read_text()
+    assert "P-SECRET" in log and "987 unannounced" in log and "Secret Street" in log
+
+
+def move(to, start):
+    """`retire` moves a product to the store `to`; P-3 starts in `start`."""
+    def edit(raw):
+        rules(raw)
+        raw["actions"]["retire"]["effects"].insert(0, {"set": {"target.store": f"'{to}'"}})
+        raw["transitions"]["Product"]["matrix"]["live"] |= {"retire": "live", "retired": "live"}
+        raw["world"]["fixtures"].append({"Product": {"id": "P-3", "stage": "live", "stock": 10, "store": start}})
+    return edit
+
+
+@pytest.mark.parametrize("to, start", [("S-1", "S-2"), ("S-2", "S-1")])
+def test_a_row_does_not_undo_a_call_that_is_not_settled(tmp_path, to, start):
+    """P-3 is being moved, and nobody knows whether it was: it may count, whatever the list says."""
+    g = gate(tmp_path, edit=move(to, start), products={
+        i: {"stage": "live", "stock": 10, "store": s} for i, s in (("P-1", "S-1"), ("P-2", "S-1"), ("P-3", start))})
+    g.lose("retire", acts=False, reads=True)
+    assert g.call("retire", product="P-3")[0] == "error"
+    g.back()
+    status, said = g.call("set_stock", product="P-1", stock=15)                      # 15 + 10, and 10 more if P-3 is there
+    assert status == "error", said
+    assert g.shop.acts == [] and g.ex.state("P-3")["store"] == to
+
+
+def test_a_batch_reads_again_what_was_not_settled_at_its_first_read(tmp_path):
+    g = gate(tmp_path)
+    g.lose("set_stock", acts=False, reads=True)
+    assert g.call("set_stock", product="P-2", stock=20)[0] == "error"
+    g.back()
+    g.shop.meanwhile = [lambda: g.shop.products["P-2"].update(stock=20)]              # the server gets to it after the list
+    status, got = g.call("set_stock_batch", calls=[{"product": "P-1", "stock": 11}, {"product": "P-1", "stock": 20}])
+    assert status == "ok" and got["done"] == [] and g.shop.acts == []
 
 
 def test_a_batch_reads_the_list_once_and_counts_what_it_did(tmp_path):
@@ -149,6 +205,10 @@ def test_a_sum_by_stage_does_not_trust_a_stage_the_server_denies(tmp_path):
     g.shop.products["P-2"] = {"stage": "retired", "stock": 25, "store": "S-1"}
     status, said = g.call("set_stock", product="P-1", stock=10)
     assert status == "error" and "another stage on the server" in said and "P-2" not in said and g.shop.acts == []
+    odd = gate(tmp_path, edit=lambda raw: rules(raw, "sum(referrers('store', target.store), p, p.stock, p.id != target.id and "
+                                                "p.stage == 'retired' and any(['a'], t, t != p.id))"))       # what it reads cannot be told
+    odd.shop.products["P-2"] = {"stage": "retired", "stock": 25, "store": "S-1"}
+    assert odd.call("set_stock", product="P-1", stock=10)[0] == "error" and odd.shop.acts == []
     plain = gate(tmp_path)                                                            # one that reads no stage goes on
     plain.shop.products["P-2"]["stage"] = "retired"
     assert plain.call("set_stock", product="P-1", stock=10)[0] == "ok"
@@ -162,6 +222,59 @@ def test_check_says_what_a_total_misses(tmp_path):
     assert "actions.set_stock.room" in one and "`before_sums: true`" in one
     [kept] = told(SPEC, lambda raw: rules(raw, "sum(target.store.products, p, p.stock)"))
     assert "target.store.products" in kept and "`referrers('store', target.store)`" in kept
+
+
+def test_check_looks_at_every_action_that_adds_up(tmp_path):
+    def told(edit):
+        g = gate(tmp_path, {"list": "list_products", "id": "id"}, edit)
+        return cautions(g.d, g.b)
+
+    def timer(raw):
+        rules(raw)
+        raw["actions"]["set_stock"].pop("preconditions")
+        raw["actions"]["restock"]["preconditions"] = [{"id": "room", "reason": ROOM, "check": f"{ALL} + 15 <= 30"}]
+
+    def local(raw):
+        timer(raw)
+        raw["actions"]["restock"]["effects"] = []
+        raw["actions"]["restock"]["actor"] = ["support"]
+
+    def sent(raw):
+        rules(raw)
+        raw["actions"]["set_stock"].pop("preconditions")
+        raw["actions"]["set_stock"]["effects"][0] = {"set": {"target.stock": f"30 - {ALL}"}}
+
+    def other(raw):
+        rules(raw, "sum(referrers('store', target.store), p, p.stock * p.store.weight)")
+        raw["objects"]["Store"]["properties"]["weight"] = {"type": "integer", "optional": True}
+    assert "actions.restock.room" in told(timer)[0]
+    assert "calls no tool of the server" in told(local)[0]
+    assert "actions.set_stock.effects[0].target.stock" in told(sent)[0]
+    assert ["Product" in told(other)[0], "Store" in told(other)[1]] == [True, True]
+
+
+def test_a_required_link_that_is_null_is_not_an_answer(tmp_path):
+    def required(raw):
+        rules(raw)
+        raw["links"]["store"]["required"] = True
+    g = gate(tmp_path, edit=required)
+    g.shop.products["P-2"]["store"] = None
+    status, said = g.call("set_stock", product="P-1", stock=30)
+    assert status == "error" and "does not say which Store" in said and g.shop.acts == []
+
+
+def test_what_load_read_is_not_undone_by_the_list(tmp_path):
+    g = gate(tmp_path)
+    real = g.shop.m._tool_manager._tools["list_products"].fn
+
+    def late():
+        out = real()
+        out["items"][0]["stock"] = 3                                                  # the list lags behind the object's own page
+        return out
+    g.shop.m._tool_manager._tools["list_products"].fn = late
+    g.shop.products["P-1"]["stock"] = 12
+    g.call("set_stock", product="P-1", stock=99)
+    assert g.ex.state("P-1")["stock"] == 12
 
 
 def test_two_calls_at_once_keep_the_total(tmp_path):
@@ -182,6 +295,16 @@ def test_two_calls_at_once_keep_the_total(tmp_path):
     third = r.set("P-2", 14)
     assert "14" not in json.dumps([a for a in r.shop.acts if a[1] == "P-2"]), (second, third)
     assert sum(p["stock"] for p in r.shop.products.values()) == 29
+
+
+@pytest.mark.parametrize("extra", ["target.store.id == 'S-1'", "target.store.id in ['S-1', 'S-2']", "true"])
+def test_the_harness_keeps_the_worlds_ids(extra):
+    def edit(raw):
+        rules(raw)
+        raw["actions"]["set_stock"]["preconditions"].append({"id": "main", "reason": "Only the main store.", "check": extra})
+        raw["reservations"] = {"one": {"on": "Product", "key": "target.id", "while_in": ["live"]}}
+    r = run_harness(domain(edit), levels=("model", "execution", "mcp"))
+    assert r.ok, r.findings[:3]
 
 
 def test_the_harness_gives_each_case_its_own_objects():

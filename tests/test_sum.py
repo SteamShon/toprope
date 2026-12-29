@@ -260,6 +260,11 @@ def test_referrers_of_another_object():
     assert wrong("target.account") == set()
     for arg in ("target", "target.name", "target.account.campaigns", "'A'", "x.account"):
         assert "unknown-link" in wrong(arg), arg
+
+    def made(raw):
+        of("target.account")(raw)
+        raw["actions"]["raise_it"].update(creates=raw["actions"]["raise_it"].pop("target"), effects=[])
+    assert "referrers-on-create" in {i.code for i in validate_domain(domain(made))}
     ex = run(of("target.account"))
     ex.seed("Campaign", {"id": "C-3", "account": "A", "budget": 90, "morning": 0})        # in no list
     ex.seed("Campaign", {"id": "C-4", "account": "B", "budget": 9000, "morning": 0})

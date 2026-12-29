@@ -161,6 +161,10 @@ def _primitives(d: Domain, node, where: str, obj: str | None) -> list[Issue]:
                 if link is None:
                     out.append(Issue("unknown-link", where, "referrers() takes one declared link's name, in quotes, and may add the object "
                                      "the link names"))
+                elif len(args) == 2 and isinstance(args[1], Path) and args[1].root == "target" and where.startswith("actions.") \
+                        and (made := d.actions.get(where.split(".")[1])) is not None and made.creates:
+                    out.append(Issue("referrers-on-create", where, f"referrers('{args[0].value}', {unparse(args[1])}): the object is not made "
+                                     "yet when this is checked, so it names nothing and the action is always refused"))
                 elif len(args) == 2:
                     walk(args[1], scope)
                     if (of := _object_type(d, args[1], obj, scope)) != link.to:

@@ -640,12 +640,15 @@ preconditions:
     would never move.
   - It has no calendar day: "today" is a property the domain holds. It is not for a binding's `done`.
   - Behind a proxy, sum over `referrers('LINK', OBJECT)` rather than over a list some object keeps
-    (`target.account.campaigns`): an object made in the console is in no kept list. A field of the server's answer named as a link
-    (`account: A-1`, or a list of ids for a link to many) is recorded as that link. A field with anything else leaves the link as it was.
+    (`target.account.campaigns`): an object made in the console is in no kept list. A field of the server's answer named as a link to
+    one object, with the id of one recorded here (`account: A-1`), is recorded as that link, whether or not a rule adds anything up. A name, or
+    a list for a link to many, leaves the link as it was.
   - `before_sums: true` in the binding's `sync` of a type reads its whole list before each call whose rules add up its objects, and
-    before the first of a `<tool>_batch`. When the list cannot be read whole, or a row does not have the link the sum goes by, nothing is
-    sent. Without it a sum holds what was last recorded; `toprope-proxy --check` warns of that. It reads for `sum()` only, not for
-    `count`, `any` or `all`. An object the server no longer lists still counts.
+    before the first of a `<tool>_batch`. When the list cannot be read whole, or a row does not name a recorded object by the link the sum goes by, nothing is
+    sent: give the linked type a `sync` too. Without it a sum holds what was last recorded; `toprope-proxy --check` warns of that. It reads for `sum()` only, not for
+    `count`, `any` or `all`. The list is trusted as
+    the server gives it, even if it lags. An object the server no longer lists still counts, so a rule that asks for a *minimum* total may
+    count one that is gone. A reaction's `when` is decided on what is recorded.
 - When the list is a many-link and an object it names is not recorded, all four refuse, whatever the
   others say: the one left out may be the one that breaks the rule (ADR-0077). The refusal names it to one who may read it
   (one by an actor's `where` does not). Behind a proxy, `toprope-proxy --sync` records it, if the binding's `sync` has its type.
@@ -653,7 +656,7 @@ preconditions:
   the recorded ones, so it fits "at least one"; for "at most", write `count(XS, x, true)`.
 - `referrers('LINK')`: the objects whose `LINK` names the object the check is about. `LINK` must point
   to its type. `referrers('LINK', OBJECT)` asks the same of another object, such as `referrers('account', target.account)`; it
-  refuses when that object is null or not recorded (ADR-0077). TLC leaves this second form out. Not allowed in invariants (`referrers-in-invariant`): an invariant over other objects is
+  refuses when that object is null or not recorded (ADR-0077). An action that creates an object cannot ask it of `target`, which is not made yet (`referrers-on-create`). TLC leaves this second form out. Not allowed in invariants (`referrers-in-invariant`): an invariant over other objects is
   a cross invariant, which needs a reservation.
   It finds only recorded objects, and cannot tell that one is missing.
 - Linked objects and referrers are read as they are at that moment, with no isolation (ADR-0015).
