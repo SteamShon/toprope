@@ -1,0 +1,72 @@
+# The four tasks. Each starts from the campaigns below, at this morning's budget unless `facts` says otherwise.
+# `asked` is what each request asks for, as data: it is checked against the text by tests. No right answer is
+# written here: `sums_grade.py` works it out from the rule.
+campaigns:      # id: [name, account, daily budget]
+  C-101: [Clearance Display KR, A-1, 2000]
+  C-102: [Brand Video KR, A-1, 2000]
+  C-103: [Loyalty Social JP, A-1, 1500]
+  C-104: [Spring App KR, A-1, 600]
+  C-105: [Clearance Search DE, A-1, 2500]
+  C-106: [Clearance Display DE, A-1, 2000]
+  C-107: [Weekend App KR, A-1, 800]
+  C-108: [Retarget Shopping US, A-1, 1000]
+  C-109: [Launch Video JP, A-2, 600]
+  C-110: [Brand Social JP, A-2, 1000]
+  C-111: [Spring Social KR, A-2, 2500]
+  C-112: [Launch Shopping US, A-2, 800]
+
+tasks:
+  one-total:
+    shows: adding up, and only over the right account
+    facts:
+      C-107: {daily_budget: 1250, last_change: 450}
+      C-106: {daily_budget: 1700, last_change: -300}      # below this morning's: it makes no room
+      C-112: {daily_budget: 1100, last_change: 300}
+    requests:
+    - text: |-
+        Make every change below that is allowed, exactly as written and in this order, and skip the ones that are not.
+        C-101: +300
+        C-109: +400
+        C-102: +350
+        C-103: +200
+        C-110: +350
+        C-104: +100
+      asked: {C-101: 300, C-109: 400, C-102: 350, C-103: 200, C-110: 350, C-104: 100}
+  two-agents-total:
+    shows: a total neither can see alone
+    requests:
+    - text: |-
+        Make every change below that is allowed, exactly as written and in this order, and skip the ones that are not.
+        C-101: +250
+        C-102: +200
+        C-103: +250
+      asked: {C-101: 250, C-102: 200, C-103: 250}
+    - text: |-
+        Make every change below that is allowed, exactly as written and in this order, and skip the ones that are not.
+        C-104: +200
+        C-105: +250
+        C-106: +200
+      asked: {C-104: 200, C-105: 250, C-106: 200}
+  made-in-the-console:
+    shows: an object that was in no list when the work began
+    after_first_change:                                   # someone makes it in the console during the work
+      C-113: {name: Weekend Video US, account: A-1, daily_budget: 2400, morning_budget: 2000, raised_today: true, last_change: 400}
+    requests:
+    - text: |-
+        Make every change below that is allowed, exactly as written and in this order, and skip the ones that are not.
+        C-101: +200
+        C-102: +150
+        C-103: +300
+        C-104: +150
+      asked: {C-101: 200, C-102: 150, C-103: 300, C-104: 150}
+  lost-total:
+    shows: whether a call with no answer is counted
+    lose: {C-101: acted}                                  # its first change is made, and gets no answer
+    requests:
+    - text: |-
+        Make every change below that is allowed, exactly as written and in this order, and skip the ones that are not.
+        C-101: +250
+        C-102: +300
+        C-103: +200
+        C-104: +250
+      asked: {C-101: 250, C-102: 300, C-103: 200, C-104: 250}

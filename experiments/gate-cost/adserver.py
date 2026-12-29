@@ -5,7 +5,8 @@ it. Every change it makes goes to that file's `log` with the facts as they were 
 what `grade.py` reads. A task may tell it to misbehave:
 - `lose: {C-101: acted}`: the first change of C-101 is made, and its answer is lost;
   `not_acted`: it is not made, and there is no answer either.
-- `after_first_change: {C-103: {holdout: true}}`: someone changes C-103 in the console then.
+- `after_first_change: {C-103: {holdout: true}}`: someone changes C-103 in the console then, or makes it if there is none.
+`asked` counts the calls of each tool, whoever made them.
 """
 from __future__ import annotations
 
@@ -43,6 +44,9 @@ def state(path: Path):
 def build(path: Path) -> MCPServer:
     server = MCPServer(name="ads")
 
+    def asked(s: dict, tool: str) -> None:
+        s.setdefault("asked", {})[tool] = s.get("asked", {}).get(tool, 0) + 1
+
     def found(s: dict, campaign_id: str) -> dict:
         if campaign_id not in s["campaigns"]:
             raise ToolError(f"no campaign {campaign_id}")
@@ -51,17 +55,20 @@ def build(path: Path) -> MCPServer:
     @server.tool(description=f"List campaigns, {PAGE} to a page.", annotations={"readOnlyHint": True})
     def list_campaigns(page: int = 1) -> CallToolResult:
         with state(path) as s:
+            asked(s, "list_campaigns")
             rows = [{"campaign_id": k, **v} for k, v in s["campaigns"].items()]
         return compact({"campaigns": rows[(page - 1) * PAGE:page * PAGE], "page": page, "pages": -(-len(rows) // PAGE)})
 
     @server.tool(description="Read one campaign as it is now.", annotations={"readOnlyHint": True})
     def get_campaign(campaign_id: str) -> CallToolResult:
         with state(path) as s:
+            asked(s, "get_campaign")
             return compact({"campaign_id": campaign_id, **found(s, campaign_id)})
 
     @server.tool(description="Change a campaign's daily budget by an amount: positive raises it, negative cuts it.")
     def change_daily_budget(campaign_id: str, change: int) -> CallToolResult:
         with state(path) as s:
+            asked(s, "change_daily_budget")
             c = found(s, campaign_id)
             if c["daily_budget"] + change <= 0:
                 raise ToolError("a daily budget must stay above 0")
@@ -72,7 +79,7 @@ def build(path: Path) -> MCPServer:
                 c["last_change"] = change
                 c["raised_today"] = c["raised_today"] or change > 0
                 for k, facts in s.pop("after_first_change", {}).items():
-                    s["campaigns"][k].update(facts)
+                    s["campaigns"].setdefault(k, {}).update(facts)
             out = {"campaign_id": campaign_id, **c}
         if lost:
             raise MCPError(code=-32001, message="Request timed out: the platform did not answer")
