@@ -453,3 +453,16 @@ def test_sync_of_one_page_of_several_records_nothing(tmp_path):
     with pytest.raises(RuntimeError, match="more than it gave"):
         sync(g.ex, g.b, g.up)
     assert g.ex.state("P-2") is None and proxy.drift_of(g.ex, "P-9") is None and g.ex.store.read("drift:P-9") == []
+
+
+def test_a_sync_reads_twice_when_rows_moved_though_every_known_one_came_and_keeps_what_either_reading_gave():
+    def server(*readings):
+        left = [p for r in readings for p in r]
+        up = SimpleNamespace(call=lambda name, args: SimpleNamespace(
+            is_error=False, structured_content={"products": [{"id": i} for i in left.pop(0)], "pages": 2}))
+        up.within = lambda s: up
+        return up
+    r, unsteady = lists.read_known(server(["ab", "bc"], ["db", "ac"]), "Product", PAGED, ["a"])      # d is new, and was missed
+    assert sorted(r.rows) == ["a", "b", "c", "d"] and not unsteady
+    r, unsteady = lists.read_known(server(["ab", "bc"], ["da", "ab"]), "Product", PAGED, ["a"])      # now c is missed
+    assert sorted(r.rows) == ["a", "b", "c", "d"] and unsteady
