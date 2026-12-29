@@ -73,7 +73,7 @@ def loosened(new: Domain, old: Domain) -> list[tuple[str, str, str]]:
                 continue
 
             def env(prm: dict[str, Any], data: dict[str, Any] = data) -> Any:
-                return m.interp._env(ObjectView(new, obj, data, m.lookup), actor, prm)
+                return m.interp._env(ObjectView(new, obj, data, m.lookup, partial=True), actor, prm)
             tries = [base, *fitted_params(a, env, base), *fitted_params(b, env, base)]
             for p, spec in a.params.items():
                 if spec.type not in ("integer", "number") or spec.many or p not in base:

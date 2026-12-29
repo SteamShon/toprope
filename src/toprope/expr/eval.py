@@ -16,19 +16,20 @@ class EvalError(ValueError):
 
 class NotRecorded(EvalError):
     """A quantifier ranges over linked objects of which some are not recorded here, so what it says
-    of all of them cannot be told (ADR-0077). `ids` are those objects', of the type `obj`."""
+    of all of them cannot be told (ADR-0077). `ids` are those objects', of the type `obj`,
+    named by a list of an `owner`."""
 
-    def __init__(self, name: str, obj: str, ids: tuple[str, ...]):
+    def __init__(self, name: str, obj: str, ids: tuple[str, ...], owner: str):
         super().__init__(f"{name}() ranges over {obj} objects that are not recorded here")
-        self.obj, self.ids = obj, ids
+        self.obj, self.ids, self.owner = obj, ids, owner
 
 
 class Linked(list):
     """The objects a many-link names, without those that are not recorded (`missing`, by id)."""
 
-    def __init__(self, items: Any, obj: str, missing: tuple[str, ...]):
+    def __init__(self, items: Any, obj: str, missing: tuple[str, ...], owner: str):
         super().__init__(items)
-        self.obj, self.missing = obj, missing
+        self.obj, self.missing, self.owner = obj, missing, owner
 
 
 @dataclass
@@ -98,7 +99,7 @@ def _quantify(node: Call, env: Env) -> Any:
     if not isinstance(items, (list, tuple)):
         raise EvalError(f"{node.name}() expects a list, got {type(items).__name__}")
     if isinstance(items, Linked) and items.missing:      # whatever the others say: a part is not the whole
-        raise NotRecorded(node.name, items.obj, items.missing)
+        raise NotRecorded(node.name, items.obj, items.missing, items.owner)
     hits = 0
     for item in items:
         v = evaluate(node.args[2], Env({**env.roots, name: item}, env.clock, env.functions))

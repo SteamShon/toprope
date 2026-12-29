@@ -387,6 +387,8 @@ class Execution:
                 views = {n: ObjectView(self.d, r.on, st, lookup) if st is not None else None
                          for n, st in (("old", old), ("new", new))}
 
+                # What could not be told before counts as not true: a second reaction, which the gate
+                # decides again, is better than one that is lost (ADR-0077).
                 if not self._when(r, old, new, new, note=(rid, e)) or self._when(r, old, new, old):
                     continue
                 for oid in self._reached(r, views["new"]):
@@ -400,10 +402,10 @@ class Execution:
                         self._note_held("ReactionHeld", rid, e.stream, oid, key, code=o.code, at=e.version,
                                         depth=self._reaction_depth + 1)
 
-    def _when(self, r: Any, old: Any, new: Any, state: Any, note: tuple[str, Event] | None = None) -> bool:
-        """Whether a reaction's `when` holds with `state` as its target. False if it cannot be read;
-        with `note` (the reaction and the event), one that ranges over an object not recorded here
-        is noted as undecided (ADR-0077)."""
+    def _when(self, r: Any, old: Any, new: Any, state: Any, note: tuple[str, Event] | None = None) -> bool | None:
+        """Whether a reaction's `when` holds with `state` as its target. False if it cannot be read.
+        None if it ranges over an object not recorded here (ADR-0077); with `note` (the reaction and
+        the event), that is noted on the changed object, by type: who reads the note may not read them."""
         from ..expr import Env, EvalError, NotRecorded, evaluate, parse
         from ..semantics.interpreter import ObjectView
         if state is None:
@@ -420,8 +422,8 @@ class Execution:
             if note is not None:
                 rid, ev = note
                 self._note_held("ReactionUndecided", rid, ev.stream, ev.stream, f"reaction:{rid}:{ev.stream}@{ev.version}",
-                                code="not-recorded", missing=list(e.ids))
-            return False
+                                code="not-recorded", missing=e.obj)
+            return None
         except EvalError:
             return False                       # fail closed: no reaction
 
@@ -468,8 +470,12 @@ class Execution:
                         continue
                     try:
                         old = project([e for e in self.store.read(source) if e.kind == "domain" and e.version < a.payload["at"]])
+                        holds = self._when(r, old, now, now) if only is None else True
+                        if holds is None:          # not "no longer true": kept until it can be told
+                            report.append({**line, "status": "held", "code": "not-recorded"})
+                            continue
                         if only is None and not (
-                                self._when(r, old, now, now)
+                                holds
                                 and oid in self._reached(r, ObjectView(self.d, r.on, now, self._model.lookup))):
                             self._note_held("ReactionDropped", rid, source, oid, key)
                             report.append({**line, "status": "dropped", "code": "no-longer-true"})

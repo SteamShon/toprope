@@ -38,7 +38,7 @@ def run(edit=None, known=(1, 2, 3, 4), raised=(1, 2, 3), listed=(1, 2, 3, 4)):
         edit(raw)
     ex = Execution(Domain.model_validate(raw), open_store("memory"),
                    StaticIdentity({"b": Caller(Actor("b", "person", ("buyer",)))}), clock=lambda: NOW)
-    ex.seed("Account", {"id": "A", "name": "Main", "campaigns": [f"C-{i}" for i in listed]})
+    ex.seed("Account", {"id": "A", "name": "Main", "campaigns": [f"C-{i}" if i < 7 else i for i in listed]})
     for i in known:
         ex.seed("Campaign", {"id": f"C-{i}", "account": "A", "raised": i in raised, "seen": False})
     return ex
@@ -87,8 +87,9 @@ def test_a_rule_and_an_invariant_say_so_too():
 
 def test_the_objects_are_not_named_to_one_who_may_not_read_them():
     ex = run(known=(1, 3, 4))
-    ex.may_read = lambda obj, prop, c: obj != "Campaign"
-    assert "C-2" not in (r := ex.submit("b", "raise_it", "C-4", {}, "k").reason) and "not recorded" in r
+    for hidden in ("Campaign", "Account"):                   # the ones missing, or the one whose list names them
+        ex.may_read = lambda obj, prop, c, h=hidden: obj != h
+        assert "C-2" not in (r := ex.submit("b", "raise_it", "C-4", {}, hidden).reason) and "not recorded" in r
 
 
 def test_what_may_be_done_now_says_why():
@@ -106,7 +107,49 @@ def test_a_reaction_that_cannot_be_decided_does_not_run_and_is_noted():
     ex = run(react, known=(1, 2, 3), raised=())
     assert ex.submit("b", "rename", "A", {"name": "x"}, "k").ok and ex.state("C-1")["seen"] is False
     note, = [a for a in ex.store.read_attempts("A") if a.type == "ReactionUndecided"]
-    assert note.payload["reaction"] == "tell" and note.payload["missing"] == ["C-4"]
+    assert note.payload["reaction"] == "tell" and note.payload["missing"] == "Campaign"
+    assert "C-4" not in str(note.payload)                    # who may read the note may not read the campaigns
+
+
+def test_a_held_reaction_waits_until_it_can_be_told():
+    def react(raw):
+        raw["reactions"] = {"tell": {"on": "Account", "do": "see", "to": "campaigns",
+                                     "when": "all(new.campaigns, c, c.raised == false)"}}
+    ex = run(react, known=(1, 2, 3), raised=())
+    ex.services = {}                                         # a process that can make the calls
+    ex._note_held("ReactionHeld", "tell", "A", "C-1", "k-held", code="unknown", at=99)
+    ex._noted = []
+    assert [(r["status"], r["code"]) for r in ex.retry_held()] == [("held", "not-recorded")]
+    ex.seed("Campaign", {"id": "C-4", "account": "A", "raised": False, "seen": False})
+    assert [r["status"] for r in ex.retry_held()] == ["ok"] and ex.state("C-1")["seen"] is True
+
+
+def test_an_id_that_is_no_string_and_one_listed_twice():
+    out = run(known=(4,), listed=(7, 3, 3, 4)).submit("b", "raise_it", "C-4", {}, "k")
+    assert out.code == "few" and "(7, C-3)" in out.reason
+
+
+def test_a_changed_rule_is_compared_on_the_objects_the_examples_have():
+    from toprope.check.loosened import loosened
+
+    def limit(n):
+        raw = copy.deepcopy(RAW)
+        raw["actions"]["raise_it"]["params"] = {"amount": {"type": "integer"}}
+        raw["actions"]["raise_it"]["preconditions"][0]["check"] = \
+            f"params.amount <= {n} and count(target.account.campaigns, c, c.raised == true) < 3"
+        raw["world"] = {"fixtures": [{"Account": {"id": "A", "name": "n", "campaigns": ["C-1", "C-9"]}},
+                                     {"Campaign": {"id": "C-1", "account": "A", "raised": False, "seen": False}}]}
+        return Domain.model_validate(raw)
+    (kind, _, says), = loosened(limit(1500), limit(150))
+    assert kind == "warning" and "now lets through" in says
+
+
+def test_an_effect_that_cannot_be_told_names_what_is_missing():
+    def counted(raw):
+        raw["objects"]["Account"]["properties"]["n"] = {"type": "integer"}
+        raw["actions"]["rename"]["effects"].append({"set": {"target.n": "count(target.campaigns, c, true)"}})
+    out = run(counted, known=(1, 2, 3)).submit("b", "rename", "A", {"name": "x"}, "k")
+    assert out.code == "effect-error" and "(C-4)" in out.reason
 
 
 def test_the_joint_model_refuses_as_the_gate_does():
@@ -116,4 +159,9 @@ def test_the_joint_model_refuses_as_the_gate_does():
                           "check": "count(target.campaigns, c, c.raised == true) < 3 and count(target.campaigns) > 0"}]
     raw["world"] = {"fixtures": [{"Account": {"id": "A", "campaigns": ["C-1"]}}, {"Campaign": {"id": "C-1", "account": "A"}}]}
     m = export(Domain.model_validate(raw)).module
-    assert 'OpCountP(LinkWhole(obj, Get(o, "campaigns"))' in m and 'OpCount(LinkMany(obj, Get(o, "campaigns")))' in m
+    assert "LinkWhole(obj, Get(o, \"campaigns\"), Ids_Campaign)" in m
+    raw["links"]["partners"] = {"from": "Account", "to": "Account", "cardinality": "many-to-many"}
+    raw["invariants"][0]["check"] = "all(target.partners, a, all(a.campaigns, c, c.raised == true))"
+    left = export(Domain.model_validate(raw)).left_out                # a link of a bound item is not modeled: named, not guessed
+    assert any("a.campaigns" in str(v) for v in left.values())
+    assert 'OpCountP(LinkWhole(obj, Get(o, "campaigns"), Ids_Campaign)' in m and 'OpCount(LinkMany(obj, Get(o, "campaigns")))' in m
