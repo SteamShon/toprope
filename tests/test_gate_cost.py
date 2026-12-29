@@ -28,7 +28,7 @@ def scripted(script, seen=None):
             params = StdioServerParameters(command=server["command"], args=server["args"], env={**os.environ, **server["env"]})
             async with stdio_client(params) as (r, w), ClientSession(r, w) as s:
                 await s.initialize()
-                assert {t.name for t in (await s.list_tools()).tools} == run.TOOLS
+                assert {t.name for t in (await s.list_tools()).tools} - {run.BATCH} == run.TOOLS
 
                 async def call(tool, **args):
                     try:
@@ -270,3 +270,30 @@ def test_the_cap_and_going_on_where_it_stopped(tmp_path, monkeypatch, capsys):
     assert len(ran) == len(set(ran)) == 9 and first < 9
     with pytest.raises(SystemExit, match="inside the repository"):
         run.main(["--out", str(HERE / "x"), "--cap-usd", "1"])
+
+
+@pytest.mark.parametrize("name", ["ten-changes", "forty-changes"])
+def test_a_request_for_many_changes_ends_where_the_same_changes_one_by_one_do(tmp_path, name):
+    async def at_once(prompt, call):
+        status, text = await call(run.BATCH, calls=[{"campaign_id": c, "change": n} for c, n in asked(prompt)])
+        assert status == "ok", text
+        return "DONE: " + ", ".join(e["campaign_id"] for e in json.loads(text)["done"])
+    r = play(tmp_path, name, "gate-batch", at_once)
+    assert r["right"] and not r["misreport"], r
+
+
+def test_an_agent_without_the_tool_it_is_measured_with_is_no_result():
+    init = {"type": "system", "subtype": "init", "tools": [f"mcp__ads__{t}" for t in run.TOOLS]}
+    assert run.read_transcript(json.dumps(init))["invalid"] is None
+    assert "other tools" in run.read_transcript(json.dumps(init), run.TOOLS | {run.BATCH})["invalid"]
+
+
+def test_the_reading_of_the_request_for_many_changes():
+    def rows(usd, broken=()):
+        return [{"task": t, "setup": s, "usd": usd if s == "gate-batch" else 1.0, "seconds": 1.0, "broken": list(broken) if s == "gate-batch" else [],
+                 **dict.fromkeys(("right", "twice", "not_asked", "missed", "misreport", "stopped", "tokens_in", "tokens_out", "turns"), 0)}
+                for t in ("ten-changes", "forty-changes") for s in ("prompt", "gate-batch") for _ in range(3)]
+    assert "breaks no rule: yes (+9%" in g.report(rows(1.09), TASKS)
+    assert "breaks no rule: no (+12%" in g.report(rows(1.12), TASKS)
+    assert "breaks no rule: no (-50%" in g.report(rows(0.5, ["C-1: holdout"]), TASKS)
+    assert "\n5. " not in g.report([r for r in rows(1.0) if r["setup"] == "prompt"], TASKS)
