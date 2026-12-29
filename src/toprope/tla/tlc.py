@@ -17,23 +17,37 @@ PASSING = ("checked", "violation: known")   # a known break: the harness already
 
 def reads(d: Domain, obj: str, src: str) -> set[str]:
     """The object types an expression on `obj` reads: `obj`, the objects its links lead to
-    (through `target.<link>...`), and those that point at it (`referrers('<link>')`)."""
-    from ..expr import ParseError, parse, paths_read
+    (through `target.<link>...`, or from an item a quantifier binds), and those that point at one
+    (`referrers('<link>')`)."""
+    from ..decl.validate import _item_type
+    from ..expr import Call, ParseError, Path as Ref, parse
+    from ..expr.eval import bound_name
+    from ..expr.text import parts
     out = {obj}
     try:
         node = parse(src)
     except ParseError:
         return out
-    for path in paths_read(node):
-        if path.root != "target":
-            continue
-        here = obj
-        for attr in path.attrs:
-            link = d.links.get(attr)
-            if link is None or link.from_ != here:
-                break
-            here = link.to
-            out.add(here)
+
+    def walk(n: Any, scope: dict[str, str | None]) -> None:
+        if isinstance(n, Ref):
+            here = scope.get(n.root)                  # None: plain data, which leads to no object
+            for attr in n.attrs:
+                link = d.links.get(attr)
+                if here is None or link is None or link.from_ != here:
+                    break
+                here = link.to
+                out.add(here)
+            return
+        if isinstance(n, Call) and (b := bound_name(n)) is not None:
+            item = _item_type(d, n.args[0], obj, scope)
+            walk(n.args[0], scope)
+            for k in n.args[2:]:
+                walk(k, {**scope, b: item})
+            return
+        for k in parts(n):
+            walk(k, scope)
+    walk(node, {"target": obj})
     for name in re.findall(r"""referrers\(\s*['"]([A-Za-z_][A-Za-z0-9_]*)['"]""", src):
         if name in d.links:
             out.add(d.links[name].from_)

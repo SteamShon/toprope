@@ -44,11 +44,16 @@ jobs:
             tests/joint/late-view.within-1.domain.yaml \
             tests/joint/budget-sum.domain.yaml \
             "tests/joint/budget-sum.over.domain.yaml=breaks:Inv_total" \
+            tests/joint/budget-account.domain.yaml \
+            "tests/joint/budget-account.kept-list.domain.yaml=breaks:Inv_total" \
+            "tests/joint/budget-account.made.domain.yaml=breaks:Inv_total" \
             "tests/joint/late-view.domain.yaml=breaks:Inv_view_is_current" \
             "tests/joint/late-view.two-views.domain.yaml=breaks:Inv_view_is_current" \
             "tests/joint/late-view.timer.domain.yaml=breaks:Inv_view_is_current" \
             examples/library/library.domain.yaml \
             "tests/tla/library.no-reservation.domain.yaml=breaks:Inv_no_loan_on_a_withdrawn_book"
+      - name: TLC and the interpreter compute the same values
+        run: TOPROPE_TLC_JAR="$RUNNER_TEMP/tla2tools.jar" uv run pytest -q tests/test_tla_values.py
       - if: always()
         uses: actions/upload-artifact@v4
         with:

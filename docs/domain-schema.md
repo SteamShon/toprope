@@ -656,13 +656,15 @@ preconditions:
   the recorded ones, so it fits "at least one"; for "at most", write `count(XS, x, true)`.
 - `referrers('LINK')`: the objects whose `LINK` names the object the check is about. `LINK` must point
   to its type. `referrers('LINK', OBJECT)` asks the same of another object, such as `referrers('account', target.account)`; it
-  refuses when that object is null or not recorded (ADR-0077). An action that creates an object cannot ask it of `target`, which is not made yet (`referrers-on-create`). TLC leaves this second form out. Not allowed in invariants (`referrers-in-invariant`): an invariant over other objects is
+  refuses when that object is null or not recorded (ADR-0077). An action that creates an object cannot ask it of `target`, which is not made yet (`referrers-on-create`). Not allowed in invariants (`referrers-in-invariant`): an invariant over other objects is
   a cross invariant, which needs a reservation.
   It finds only recorded objects, and cannot tell that one is missing.
 - Linked objects and referrers are read as they are at that moment, with no isolation (ADR-0015).
 - `subset(A, B)` and `same(A, B)` compare lists of strings or numbers.
 - `hours_since(T)` and `minutes_since(T)` are fractional, like `days_since(T)`.
-- TLC leaves these out, and the export names them (ADR-0043). In the joint model (ADR-0060 §3) it models `referrers()` and the quantifiers.
+- TLC leaves these out, and the export names them (ADR-0043). In the joint model (ADR-0060 §3) it models `referrers()`, of the target or of
+  another object, and the quantifiers, over paths of several links too. A limit over a total that is only a precondition gives TLC nothing to
+  check: also write the total as a cross invariant, as `tests/joint/budget-account.domain.yaml` does.
 
 ## Operations (ADR-0060)
 

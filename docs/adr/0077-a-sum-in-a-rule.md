@@ -94,6 +94,8 @@ sync:
   invariant was written, but TLC itself was not run: it runs only in CI.
 - An action whose rule goes over two links (`target.account.campaigns`) is left out of the model today, for `count` too, and the report names
   it. So for the rule in §1, TLC would check nothing at first (point 3 at the end).
+- **Since then (2026-12-29)** the joint model follows paths of several links and models `referrers('LINK', OBJECT)`, so the action is no longer
+  left out. TLC checks it where the total is also a cross invariant; a declaration with only the precondition gives it nothing to check.
 - Decimals are left out. So are numbers over 2,147,483,647, which TLC cannot hold: a budget in won can reach that. The report names both.
 
 ## Consequences

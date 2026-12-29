@@ -26,6 +26,12 @@ Legend: ✅ done · 🟡 in part · ⬜ not started
 No link has a verdict yet: every row of the README
 [claim-status table](../README.md#claim-status) is `untested`.
 
+## Since `v0.6.0`
+
+- **TLC on limits over a total** (ADR-0077 §5): rules over two links and `referrers('LINK', OBJECT)` are modeled, and a test compares what
+  TLC and the interpreter compute on random expressions. Two older faults of the model are fixed: a value set on a new object was
+  ignored, and a param that only another object's rule reads was tried with one value.
+
 ## Shipped in `v0.6.0`
 
 - **A rule can limit a total** (ADR-0077, #404–#408): `sum()`, over a list or over `referrers('LINK', OBJECT)`. With `before_sums: true` the proxy
@@ -200,8 +206,8 @@ Not started. Plans: [`roadmap.md`](roadmap.md).
 9. ADR-0074, systems without an API: stages 1 and 2 are shipped, tried only against a simulated console.
    Stages 3 and 4 (an example executor, a person as the executor) wait for a domain that has such a
    system.
-10. TLC on limits over a total: a rule that goes over two links (`target.account.campaigns`) and `referrers('LINK', OBJECT)` are left out of
-    its model today, and the report says so (ADR-0077 §5). The harness and tests cover them.
+10. The harness does not see two breaks TLC finds in limits over a total (`tests/joint/budget-account.kept-list` and `.made`, reported
+    as `harness gap`): its joint search takes no creating action, and tries fewer param values.
 
 ## Left from reviews
 
