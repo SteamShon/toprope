@@ -165,7 +165,7 @@ world:                      # the expert's examples; the compiler grows a small 
 - `check` uses a small expression language: paths, comparison, `in` / `not in`, `and` / `or` /
   `not`, list literals, `+` / `-` / `*` on numbers (`*` binds tighter; ADR-0058), `count`, `exists`, `now`,
   `days_since`, `hours_since`, `minutes_since`, quantifiers over a list (`all(XS, x, P)`,
-  `any(XS, x, P)`, `count(XS, x, P)`), `referrers('LINK')`, `subset(A, B)` and `same(A, B)` (ADR-0059:
+  `any(XS, x, P)`, `count(XS, x, P)`), `sum(XS, x, E)` (ADR-0077), `referrers('LINK')`, `subset(A, B)` and `same(A, B)` (ADR-0059:
   see *Quantifiers and reverse references* below). `+` also joins a
   string with a string or an integer (ADR-0024); floats, booleans, null and lists
   are refused. The set operators and boolean combinators were added by ADR-0010. Any further
@@ -632,7 +632,16 @@ preconditions:
 - `all(XS, x, P)`, `any(XS, x, P)`, `count(XS, x, P)`: `x` is bound in `P` only. It is a bare name, not
   a root and not bound outside. An empty list gives `true`, `false`, `0`. A null list, or a `P` that is
   not a boolean, fails closed.
-- When the list is a many-link and an object it names is not recorded, all three refuse, whatever the
+- `sum(XS, x, E)` adds the number `E` of every item, and `sum(XS, x, E, P)` of the items where `P` holds, so a total can be
+  limited (ADR-0077): `sum(target.account.campaigns, c, c.budget - c.morning) + params.change <= 5000`. An empty list gives `0`, an
+  object the list names twice is added once, and decimals count as they are written, in a sum and in `+`, `-` and `*` (`0.1 + 0.2` is `0.3`). A null list or an `E`
+  that is not a number fails closed.
+  - The declaration check (`toprope-run check`) warns when no action changes a property the sum reads (`sum-never-moves`): the sum
+    would never move.
+  - It has no calendar day: "today" is a property the domain holds. It is not for a binding's `done`.
+  - Behind a proxy, reading an object from the server records its properties, not its links. An object made in the console
+    is therefore in no list, and in no sum, until the domain's own actions or its `world` name it there.
+- When the list is a many-link and an object it names is not recorded, all four refuse, whatever the
   others say: the one left out may be the one that breaks the rule (ADR-0077). The refusal names it to one who may read it
   (one by an actor's `where` does not). Behind a proxy, `toprope-proxy --sync` records it, if the binding's `sync` has its type.
   So an invariant over the objects of a list also refuses to create one the list already names: create it first, then list it. `count(XS)`, without a predicate, still counts only

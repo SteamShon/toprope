@@ -63,6 +63,15 @@ sync:
 - Before a call whose rules sum over campaigns, the proxy reads the whole list (ADR-0076) and records what changed, as `--sync` does. If it
   cannot be read whole, the call is refused and nothing is sent. A `<tool>_batch` reads it once, before its first call.
 - Without `before_sums`, `check` prints a warning that such a rule trusts the last `--sync`.
+- **Changed on 2026-12-29, decided by the researcher.** Building §1 showed that this was not enough: what the gate reads from a server was
+  recorded without its links, so a campaign made in the console was in no account's list, and in no sum, however often the list was read.
+  - **Links are recorded too.** Where the server's answer has a field named as a link of the object (`account: A-1`, or a list of ids for a
+    link to many), it is recorded as the properties are. An answer without the field leaves the link as it was.
+  - **`referrers('LINK', OBJECT)`** gives the objects whose `LINK` names `OBJECT`: `sum(referrers('account', target.account), c, …)` is every
+    campaign of the target's account. Without `OBJECT` it is the object the check is about, as before. An `OBJECT` that is not recorded fails closed.
+  - With `before_sums`, a row without the link that the sum follows is refused: it may belong to the sum, and nobody could tell.
+  - A sum over a kept list (`target.account.campaigns`) still adds what the list names. `check` warns that a new object is in it only
+    when something records it there, and names the `referrers()` form.
 - This costs one read of the list per request, in time and server calls, not in tokens.
 - A change in the console between that read and the call is still missed, as it is for the call's own object today.
 

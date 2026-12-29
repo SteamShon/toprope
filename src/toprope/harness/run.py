@@ -29,14 +29,14 @@ from .world import Instance, SmallWorld, grow_world
 DEFAULT_LEVELS = ("model", "execution", "mcp")
 # Kept apart from findings (ADR-0035): an invariant that is not inductive, a cell no generated
 # object could test.
-WARNING_KINDS = {"inductive", "no-sample", "stuck", "untested", "waits-on"}
+WARNING_KINDS = {"inductive", "limit", "no-sample", "stuck", "untested", "waits-on"}
 NOW = datetime(2026, 1, 1, tzinfo=timezone.utc)
 RANK = {"verified": 0, "uncovered": 1, "failed": 2}
 
 
 @dataclass
 class Finding:
-    kind: str        # expectation | invariant | parity | replay | race | exploration | flow | contradiction; warnings: inductive, no-sample, stuck, untested, waits-on
+    kind: str        # expectation | invariant | parity | replay | race | exploration | flow | contradiction; warnings: inductive, limit, no-sample, stuck, untested, waits-on
     level: str
     case: str
     detail: dict[str, Any] = field(default_factory=dict)
@@ -411,6 +411,11 @@ class Harness:
         untested = self._untested(coverage, cases)
         self.warnings += [Finding("untested", "model", f"untested:{st}", u) for st, u in untested.items()]
         coverage["untested"] = sorted(untested)
+        from ..errors import fixed
+        self.warnings += [Finding("limit", "model", f"limit:{at}", {"precondition": at, "reason": fixed(
+            f"{at} limits a sum, and the examples have {side}, so its limit was never tried",
+            "add examples whose sum comes close to it, with one more call allowed and the next refused")})
+            for at, side in self.planner.limits_not_reached.items()]
         coverage["mechanical"] = mech.coverage() if mech else None
         from .story import case_stories, contradiction_stories, flow_story, inductive_story
         stories = [flow_story(self.d, minimal)] if minimal else []

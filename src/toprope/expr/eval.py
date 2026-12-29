@@ -5,6 +5,8 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
+from fractions import Fraction
+from math import isfinite
 from typing import Any
 
 from .ast import Arith, Call, Compare, ListLit, Literal, Logical, Neg, Node, Not, Path
@@ -76,14 +78,15 @@ def _days_since(env: Env, t: Any, unit: float = 86400, name: str = "days_since")
     return (_as_utc(env.clock()) - _as_utc(t)).total_seconds() / unit
 
 
-QUANTIFIERS = ("all", "any", "count")   # all(XS, x, P), any(XS, x, P), count(XS, x, P) (ADR-0059)
+# all(XS, x, P), any(XS, x, P), count(XS, x, P) (ADR-0059); sum(XS, x, E) and sum(XS, x, E, P) (ADR-0077)
+QUANTIFIERS = ("all", "any", "count", "sum")
 ROOT_NAMES = ("target", "actor", "params", "new", "old")
 
 
 def bound_name(node: Call) -> str | None:
     """The name a quantifier binds: its second argument, a bare name (ADR-0059). None when the
     call is not a quantifier."""
-    if node.name not in QUANTIFIERS or len(node.args) != 3:
+    if node.name not in QUANTIFIERS or len(node.args) not in ((3, 4) if node.name == "sum" else (3,)):
         return None
     b = node.args[1]
     return b.root if isinstance(b, Path) and not b.attrs else None
@@ -92,7 +95,7 @@ def bound_name(node: Call) -> str | None:
 def _quantify(node: Call, env: Env) -> Any:
     name = bound_name(node)
     if name is None:
-        raise EvalError(f"{node.name}(XS, x, P) binds a bare name as its second argument")
+        raise EvalError(f"{node.name}(XS, x, {'E' if node.name == 'sum' else 'P'}) binds a bare name as its second argument")
     if name in env.roots or name in ROOT_NAMES:
         raise EvalError(f"{node.name}(): {name!r} is already a name here; bind another")
     items = evaluate(node.args[0], env)
@@ -100,6 +103,8 @@ def _quantify(node: Call, env: Env) -> Any:
         raise EvalError(f"{node.name}() expects a list, got {type(items).__name__}")
     if isinstance(items, Linked) and items.missing:      # whatever the others say: a part is not the whole
         raise NotRecorded(node.name, items.obj, items.missing, items.owner)
+    if node.name == "sum":
+        return _sum(node, name, items, env)
     hits = 0
     for item in items:
         v = evaluate(node.args[2], Env({**env.roots, name: item}, env.clock, env.functions))
@@ -113,6 +118,41 @@ def _quantify(node: Call, env: Env) -> Any:
     return {"all": True, "any": False}.get(node.name, hits)
 
 
+def _exact(v: int | float) -> Fraction:
+    """A number as it is written: `0.1` is a tenth, not the nearest binary fraction."""
+    return Fraction(repr(v)) if isinstance(v, float) else Fraction(v)
+
+
+def _float(v: Fraction) -> float:
+    try:
+        return float(v)
+    except OverflowError:
+        raise EvalError("the number is too large") from None
+
+
+def _sum(node: Call, name: str, items: Any, env: Env) -> Any:
+    """`sum(XS, x, E)`, or of the items where P holds: `sum(XS, x, E, P)`. An object the list names twice is
+    added once. Decimals are added as they are written (ADR-0077 §1)."""
+    total, seen = Fraction(0), set()
+    for item in items:
+        if isinstance(items, Linked):
+            if item["id"] in seen:
+                continue
+            seen.add(item["id"])
+        inner = Env({**env.roots, name: item}, env.clock, env.functions)
+        if len(node.args) == 4:
+            p = evaluate(node.args[3], inner)
+            if not isinstance(p, bool):
+                raise EvalError(f"sum(): the predicate gave {type(p).__name__}, not a boolean")
+            if not p:
+                continue
+        v = evaluate(node.args[2], inner)
+        if not isinstance(v, (int, float)) or isinstance(v, bool) or (isinstance(v, float) and not isfinite(v)):
+            raise EvalError(f"sum(): an item gave {v if isinstance(v, float) else type(v).__name__}, not a number")
+        total += _exact(v)
+    return int(total) if total.denominator == 1 else _float(total)
+
+
 def _scalars(name: str, v: Any) -> list[Any]:
     if not isinstance(v, (list, tuple)) or any(isinstance(x, (list, tuple, dict, bool)) or x is None for x in v):
         raise EvalError(f"{name}() expects lists of strings or numbers, got {v!r}")
@@ -120,7 +160,7 @@ def _scalars(name: str, v: Any) -> list[Any]:
 
 
 def _call(node: Call, env: Env) -> Any:
-    if bound_name(node) is not None or (node.name in ("all", "any") and len(node.args) == 3):
+    if bound_name(node) is not None or (node.name in ("all", "any", "sum") and len(node.args) == 3):
         return _quantify(node, env)
     args = [evaluate(a, env) for a in node.args]
     match node.name, len(args):
@@ -193,7 +233,12 @@ def evaluate(node: Node, env: Env) -> Any:
                 raise EvalError(f"cannot join {type(a).__name__} and {type(b).__name__}")
             if any(isinstance(x, bool) or not isinstance(x, (int, float)) for x in (a, b)):
                 raise EvalError(f"cannot apply {op} to {type(a).__name__} and {type(b).__name__}")
-            return a + b if op == "+" else a - b if op == "-" else a * b
+            if isinstance(a, float) or isinstance(b, float):        # decimals as they are written (ADR-0077 §1)
+                if not all(isfinite(x) for x in (a, b) if isinstance(x, float)):
+                    raise EvalError(f"cannot apply {op} to a number that is not finite")
+                a, b = _exact(a), _exact(b)
+            v = a + b if op == "+" else a - b if op == "-" else a * b
+            return _float(v) if isinstance(v, Fraction) else v
         case Compare(op, left, right):
             a, b = _times(evaluate(left, env), evaluate(right, env))
             if op == "==":

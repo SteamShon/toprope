@@ -604,7 +604,13 @@ def check(d: Any, binding: Binding, *, confirmation: bool = True) -> list[str]:
                                       f"bind {rb} as a read-only tool"))
             try:
                 from ..expr import parse
-                reads = paths_read(parse(tb.read_back["done"]))
+                from ..expr.ast import Call
+                from ..expr.text import nodes
+                tree = parse(tb.read_back["done"])
+                if any(isinstance(n, Call) and n.name == "sum" for n in nodes(tree)):
+                    problems.append(fixed(f"tool {name}: read_back `done` uses sum(), which is for a domain's rules",
+                                          "compare the fields the read tool returns with `params`"))
+                reads = paths_read(tree)
                 roots = {"answer", "params", *(["before"] if binding.screen else [])}
                 if (other := sorted({p.root for p in reads} - roots)):
                     problems.append(fixed(f"tool {name}: read_back `done` reads {', '.join(other)}",
@@ -1581,6 +1587,8 @@ def decide_done(node: Any, roots: dict[str, Any], text_numbers: bool = False) ->
         if (bound := bound_name(n)) is not None:
             if bound in env.roots:
                 raise EvalError(f"{n.name}(): {bound!r} is already a name here; bind another")
+            if n.name == "sum":
+                raise _CannotTell("sum() is not for `done`")
             items = value(n.args[0], env)
             if not isinstance(items, (list, tuple)):
                 raise _CannotTell(f"{name(n.args[0])}: there is no list to look through")

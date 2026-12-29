@@ -31,7 +31,7 @@ FORMAT = 1
 PROSE = {"description", "reason", "deny", "quote", "ref", "announcement", "problem", "definition",
          "rationale", "name", "title", "summary"}
 KEEP_WORDS = {"target", "params", "actor", "old", "new", "answer", "and", "or", "not", "in", "true", "false",
-              "null", "none", "count", "all", "any", "referrers", "subset", "same", "hours_since",
+              "null", "none", "count", "sum", "all", "any", "referrers", "subset", "same", "hours_since",
               "minutes_since", "now", "len", "id", "roles", "principal", "kind", "system", "person", "agent",
               "mcp", "kernel"}
 KEEP_VALUES = {"n/a", "undecided", "proposed", "confirmed", "unknown", "aggregate", "cross", "human",

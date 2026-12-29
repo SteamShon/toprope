@@ -24,7 +24,8 @@ def paths_read(node: Node) -> set[Path]:
                     walk(i, bound)
             case Call(_, args) if (b := bound_name(n)) is not None:
                 walk(args[0], bound)
-                walk(args[2], bound | {b})
+                for a in args[2:]:
+                    walk(a, bound | {b})
             case Call(_, args):
                 for a in args:
                     walk(a, bound)

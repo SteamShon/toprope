@@ -35,6 +35,7 @@ ISSUE_FIXES: dict[str, str] = {
     "reply-target": "point the reply at an action on the object that made the call",
     "reserved-param": "rename the param; that name is one every action already carries",
     "rule-covers-nothing": "point the rule at a state or property an action reaches, or remove it",
+    "sum-never-moves": "let the action that records the change set the property the sum adds, or add another",
     "timer-never-fires": "fire the timer in a state where its action is allowed, or allow it there",
     "unassigned-actor": "name the roles that may take the action in its `actor`",
     "unknown-action": "use an action declared under `actions`, or declare it",

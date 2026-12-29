@@ -471,6 +471,7 @@ coordinate `error:<id>` (ADR-0063 §1); `toprope gaps` lists them.
 | Error | Fix |
 |---|---|
 | {…} can reach {…} through declared moves, but no example leads there, so its {…} cell(s) were not tested | add an example in {…} to world.fixtures, or one from which a role can take it there |
+| {…} limits a sum, and the examples have {…}, so its limit was never tried | add examples whose sum comes close to it, with one more call allowed and the next refused |
 
 ## `src/toprope/harness/surfaces.py`
 
