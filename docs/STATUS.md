@@ -196,7 +196,8 @@ Not started. Plans: [`roadmap.md`](roadmap.md).
     and measured: with the rules only in the gate, bulk changes cost 52% less than with a prompt alone (large
     model; small: 29%), and no rule was broken in 60 runs. One question over a
     list ([ADR-0076](adr/0076-one-question-over-a-list.md)) is built and measured too: it costs 62% less than
-    reading the list (small model: 57%), right in 20 of 20 runs. Next, `sum` in rules.
+    reading the list (small model: 57%), right in 20 of 20 runs. Next, a sum in
+    a rule ([ADR-0077](adr/0077-a-sum-in-a-rule.md), proposed).
 
 ## Left from reviews
 
