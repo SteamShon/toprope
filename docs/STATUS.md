@@ -6,7 +6,7 @@ this page); plans live in [`roadmap.md`](roadmap.md) and the milestone and exper
 Every PR into `develop` or an `umbrella/*` branch fixes any line here it makes untrue, or says
 why not; each release trims it ([`AGENTS.md`](../AGENTS.md), "Progress").
 
-Updated: 2026-12-29 · Cleaned for release: `v0.5.0`
+Updated: 2026-12-29 · Cleaned for release: `v0.6.0`
 
 Legend: ✅ done · 🟡 in part · ⬜ not started
 
@@ -25,6 +25,19 @@ Legend: ✅ done · 🟡 in part · ⬜ not started
 
 No link has a verdict yet: every row of the README
 [claim-status table](../README.md#claim-status) is `untested`.
+
+## Shipped in `v0.6.0`
+
+- **A rule can limit a total** (ADR-0077, #404–#408): `sum()`, over a list or over `referrers('LINK', OBJECT)`. With `before_sums: true` the proxy
+  reads the other objects before the call, and it records links the server's answers name. `count`, `any` and `all` refuse over an object that is not
+  recorded. Measured with agents under one limit ([results](experiments/gate-sum-results.md)): the gate held it in 80 of 80 runs, a prompt that says to read
+  the list before each raise in 73, and one with the rule only in 39.
+- **Many calls in one request** (ADR-0075, #398): `batch: true`. With the rules only in the gate, bulk changes cost 52% less than with a prompt alone (large
+  model; small: 29%).
+- **One question over a server's whole list** (ADR-0076, #401): `query: true`. It costs 62% less than reading the list (small model: 57%). `--sync` reads every page.
+- **A call that got no answer is read back by the proxy itself** (#395).
+- **What the gate costs and saves is measured** (#394, #396, #399, #402; [results](experiments/gate-cost-results.md)): with the rules in the prompt too, about
+  2% more dollars, and no broken rule.
 
 ## Shipped in `v0.5.0`
 
@@ -187,29 +200,15 @@ Not started. Plans: [`roadmap.md`](roadmap.md).
 9. ADR-0074, systems without an API: stages 1 and 2 are shipped, tried only against a simulated console.
    Stages 3 and 4 (an example executor, a person as the executor) wait for a domain that has such a
    system.
-10. What the gate costs and saves is measured ([design](experiments/gate-cost-design.md),
-    [results](experiments/gate-cost-results.md)): with the rules in the prompt too, about 2% more dollars and no
-    broken rule. The one task where the gate did worse, a call that got no answer, is fixed: the proxy reads it
-    back by itself, and with `settle_after` it also settles that it did not happen (5 of 40 runs right before,
-    40 of 40 after). All eight tasks were then measured again: right in 160 of 160 runs
-    behind the gate. One request for many calls ([ADR-0075](adr/0075-several-calls-in-one-request.md)) is built
-    and measured: with the rules only in the gate, bulk changes cost 52% less than with a prompt alone (large
-    model; small: 29%), and no rule was broken in 60 runs. One question over a
-    list ([ADR-0076](adr/0076-one-question-over-a-list.md)) is built and measured too: it costs 62% less than
-    reading the list (small model: 57%), right in 20 of 20 runs. Next, a sum in
-    a rule ([ADR-0077](adr/0077-a-sum-in-a-rule.md), accepted): the rule,
-    its checks and its TLC model are built, and `count`, `all` and `any` refuse over an object the gate does not know. So is
-    reading the other objects before the call (§3): `before_sums: true` in the binding, links read from the server too, and
-    `referrers('LINK', OBJECT)` in a rule. A batch reads the list before each such call too. Measured with agents under one
-    limit on a total ([design](experiments/gate-sum-design.md), [results](experiments/gate-sum-results.md)): the gate held it in 80 of 80 runs, a prompt that
-    says to read the list before each raise in 73, and one with the rule only in 39. Next: TLC for a rule over two links and for `referrers`.
+10. TLC on limits over a total: a rule that goes over two links (`target.account.campaigns`) and `referrers('LINK', OBJECT)` are left out of
+    its model today, and the report says so (ADR-0077 §5). The harness and tests cover them.
 
 ## Left from reviews
 
 Each item names the PR it came from and the review date. The PR that resolves an item deletes
-it; each release's cleanup PR handles items older than one release. At `v0.5.0` every item below
-is still true and kept: #389, #390 and #391 changed only the proxy and what it runs on, they resolved the
-store lock's item (#235), and each other item waits on M0b, an ADR or later work.
+it; each release's cleanup PR handles items older than one release. At `v0.6.0` every item below
+is still true and kept: the proxy's changes since `v0.5.0` touched none of what the older items name, and each waits on M0b, an ADR
+or later work.
 
 - **The harness stops on a `check` rule over a param** (found 2026-12-29 by ADR-0077's review): with the default levels, `toprope-harness`
   raises "an agent caller needs a principal and a grant" for a declaration that has one. `model,execution` alone run. Older than `sum`.

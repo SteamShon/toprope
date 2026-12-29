@@ -144,6 +144,11 @@ It answers one question over the whole list, as the server has it now:
 `show` gives rows. If a page cannot be read it answers with an error, never with a part. To offer only the question,
 leave `list_orders` out of `tools`.
 
+A rule may limit a total over several orders with `sum()`. The console may have changed the others, so `before_sums: true`
+there reads the whole list before each call whose rules add up its objects
+([ADR-0077](../../docs/adr/0077-a-sum-in-a-rule.md)). It costs the agent no tokens and the server one more reading of the list for each
+such call. A change between that read and the call is still missed. How to write the rule: [`domain-schema.md`](../../docs/domain-schema.md).
+
 `toprope-proxy --sync` reads every listed order, from every page:
 - A new order is recorded as the server's.
 - A changed fact is recorded as read from the server.
