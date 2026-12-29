@@ -41,8 +41,9 @@ No link has a verdict yet: every row of the README
 - **The harness on correct declarations**: it no longer stops, or reports a fault, where a rule or an actor's `where` reads a param, a rule or a
   reservation refuses a creation, approvals meet a reservation, an effect sets the stage or the key, a check leads back to objects of its own
   type, or a sum counts an object the harness made. Such a declaration, and one whose reservation has a capacity, runs each case in a world of its
-  own; with a capacity, the MCP level takes about three times as long. Each capacity is tried with one place left and with none.
+  own; with a capacity, the MCP level takes three to six times as long. Each capacity is tried with one place left and with none.
 - **A claim of an example listed before the object its key goes through** was not made, so a gate started from such examples let one more in.
+  A store written before this is not repaired.
 
 ## Shipped in `v0.6.0`
 

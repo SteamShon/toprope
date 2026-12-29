@@ -317,10 +317,10 @@ class Planner:
             if why is not None:
                 ok, c.expect = c.expect, {"status": "denied", "code": "reservation"}
                 # Blocked: the same instance with nothing holding it, where its checks still pass, tests the cell.
-                a, inst = self.d.actions[c.action], c.instance
+                inst = c.instance
                 if why != "blocks":
                     continue
-                check = lambda c=c, a=a, inst=inst: self.first_failing(a, inst.data, c.role, c.params, c.agent)
+                check = lambda c=c: self._refused(c)
                 free = replace(c, id=f"unheld:{c.id}", expect=ok, alone=True)
                 if self.interp.own_first:           # a world of its own, without the objects that hold it
                     oid = inst.data["id"]
@@ -356,13 +356,20 @@ class Planner:
                 self.capacity_not_reached[rid] = r.capacity
         return out
 
+    def _refused(self, c: Case) -> str | None:
+        """What refuses the case, but for its cell, approvals and reservations, in the world planned in now."""
+        a = self.d.actions[c.action]
+        if not self.actor_ok(c.action, a, c.role, c.instance, rules=False, params=c.params):
+            return "actor"
+        return self.rule_refusing(c.action, a, c.role, c.instance, agent=c.agent, params=c.params) \
+            or self.first_failing(a, c.instance.data if c.instance else {}, c.role, c.params, c.agent)
+
     def _stands(self, c: Case, r: Any, key: Any) -> str | None:
         """"free" or "taken" where only the reservation decides the case in its own world: the copies hold the key,
         and the case's other checks and its invariants pass. Else None."""
         with self.world(c.without, c.extra):
             if (len(self._holders(r, key, but=c.instance.data["id"] if c.instance else None)) != len(c.extra)
-                    or self.first_failing(self.d.actions[c.action], c.instance.data if c.instance else {}, c.role,
-                                          c.params, c.agent) is not None
+                    or self._refused(c) is not None
                     or self.breaks(c.obj, {"id": f"{c.obj}~new", **self._after(c)})):
                 return None
             return "free" if self._reservation_refuses(c) is None else "taken"
@@ -619,8 +626,7 @@ class Planner:
             for role in self.w.actors:
                 if self.w.actors[role].kind != "person":
                     continue
-                insts = [i for i in self.w.in_state(obj, state) if self.first_failing(a, i.data, role) is None
-                         and self.first_failing(a, i.data, role, agent=True) is None]
+                insts = [i for i in self.w.in_state(obj, state) if self.first_failing(a, i.data, role) is None]
                 if not insts or not self.actor_ok(name, a, role, insts[0]):
                     continue
                 expect = self._cell(obj, state, name, role)
@@ -628,8 +634,9 @@ class Planner:
                     continue
                 if a.requires == "human":
                     expect = {"status": "denied", "code": "actor"}
-                elif rule := self.rule_refusing(name, a, role, insts[0], agent=True):
-                    expect = {"status": "denied", "code": rule}
+                elif why := self.rule_refusing(name, a, role, insts[0], agent=True) \
+                        or self.first_failing(a, insts[0].data, role, agent=True):
+                    expect = {"status": "denied", "code": why}
                 out.append(Case(f"rule-agent:{obj}.{state}.{name}.{role}", "rule-agent", obj, state, name, role,
                                 insts[0], self.params(a), expect, agent=True))
         return out

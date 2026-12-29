@@ -234,7 +234,7 @@ def grow_world(d: Domain, clock: Callable[[], datetime] | None = None) -> SmallW
                         break   # one role taking it with these params is enough
 
     explored = 0
-    while frontier and explored < MAX_GROWTH_STEPS and n < MAX_GROWTH_ATTEMPTS:
+    while frontier and explored < MAX_GROWTH_STEPS and bench.n < MAX_GROWTH_ATTEMPTS:
         explored += 1
         inst = frontier.pop(0)
         key = (inst.obj, inst.state_of(d))
@@ -245,7 +245,7 @@ def grow_world(d: Domain, clock: Callable[[], datetime] | None = None) -> SmallW
             nkey = (inst.obj, nxt.state_of(d))
             if nkey not in seen:
                 add(nxt)
-            elif n < MAX_GROWTH_ATTEMPTS:
+            elif bench.n < MAX_GROWTH_ATTEMPTS:
                 more = {a for a, *_ in attempts(nxt)} - opened.get(nkey, set())
                 if more:
                     opened.setdefault(nkey, set()).update(more)

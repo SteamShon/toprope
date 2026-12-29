@@ -115,7 +115,28 @@ def by_param() -> dict:
     return raw
 
 
+HELD = "count(referrers('room', target.room), b, b.state == 'held') <= 1"
+
+
+def few_held(how: str):
+    """A rule, or who may act, counts what is held: the case that tries the capacity must pass it too."""
+    def change(raw):
+        if how == "rule":
+            raw["rules"] = {"few": {"on": "Booking.held", "requires": {"check": HELD}, "reason": "Few."}}
+        else:
+            raw["actions"]["hold"]["actor"] = [{"role": "keeper", "where": HELD}]
+    return change
+
+
+def closes_with_two(raw: dict) -> None:
+    raw["rules"] = {"two": {"on": "Room.closed", "requires": {"check": "count(referrers('room')) >= 2"}, "reason": "Two."}}
+
+
 CORRECT = {
+    "a rule counts what is held": rooms(few_held("rule"), capacity=3),
+    "who may act counts what is held": rooms(few_held("where"), capacity=3),
+    "a rule counts the bookings of a room to close": rooms(closes_with_two),
+    "the same, with no capacity": rooms(closes_with_two, capacity=None),
     "a booking is listed before its room": rooms(bookings_first),
     "a booking is listed before its room, two fit": rooms(bookings_first, capacity=2),
     "the room lists its bookings": rooms(room_lists_bookings),
@@ -203,3 +224,66 @@ def test_an_object_loaded_before_the_one_its_key_goes_through_holds_its_claim():
     raw["world"]["fixtures"][-1]["Room"]["owner"] = "O-1"
     raw["world"]["fixtures"].append({"Owner": {"id": "O-1", "name": "a"}})
     assert ReferenceModel(Domain.model_validate(raw)).reservation("one-per-room", "O-1")[1] == {"B-1"}
+
+
+def test_a_claim_waits_across_a_restart_and_for_an_object_an_action_makes(tmp_path):
+    from toprope.semantics.types import Actor, Command
+    from toprope.store.sqlite import SQLiteEventStore
+    raw = rooms(bookings_first)
+    raw["actions"]["open_room"] = {"description": "Open a room.", "actor": ["keeper"], "creates": "Room"}
+    raw["transitions"]["Room"]["initial"] = "open"
+    d, booking = Domain.model_validate(raw), {"id": "B-1", "state": "held", "room": "R-1"}
+
+    def opened():
+        return ReferenceModel(d, SQLiteEventStore(str(tmp_path / "e.db")), seed_world=False)
+    assert opened().seed("Booking", booking, only_if_new=True)
+    m = opened()
+    assert not m.seed("Booking", booking, only_if_new=True)          # the examples again, as at every start
+    assert m.execute(Command(Actor("k", "person", ("keeper",)), "open_room", "R-1", {})).ok
+    assert m.reservation("one-per-room", "R-1")[1] == {"B-1"}
+
+
+def test_a_late_claim_is_made_when_a_command_claims_the_key_meanwhile():
+    from toprope.semantics.model import SYSTEM
+    from toprope.store import MemoryEventStore
+
+    class Busy(MemoryEventStore):
+        def append(self, stream, version, events):
+            if stream == "reservation:one-per-room:R-1" and version == 0 and events[0].payload["holder"] == "B-1":
+                super().append(stream, 0, [m._res_event("Claimed", "one-per-room", "R-1", "B-9", SYSTEM.ref())])
+            return super().append(stream, version, events)
+    m = ReferenceModel(Domain.model_validate(rooms(bookings_first)), Busy(), seed_world=False)
+    m.seed("Booking", {"id": "B-1", "state": "held", "room": "R-1"})
+    m.seed("Room", {"id": "R-1", "state": "open"})
+    assert m.reservation("one-per-room", "R-1")[1] == {"B-1", "B-9"}
+
+
+def test_a_race_starts_both_actions_from_one_world(monkeypatch):
+    raw = rooms()
+    raw["actions"]["paint"] = {"description": "Paint it.", "actor": ["keeper"], "target": "Room"}
+    raw["transitions"]["Room"]["matrix"]["open"]["paint"] = raw["transitions"]["Room"]["matrix"]["closed"]["paint"] = "open"
+    h = Harness(Domain.model_validate(raw), levels=("model", "execution"))
+    met = []
+    monkeypatch.setattr(h, "_serial", lambda n, a, b: met.append((h._world_of(a), h._world_of(b))) or (None, None))
+    h.races(h.planner.cases())
+    assert met and all(a == b for a, b in met)
+
+
+def test_an_agent_a_precondition_refuses_is_tried():
+    raw = shop(**rule("Product.live", roles=["clerk"]))
+    raw["actions"]["publish"]["preconditions"] = [{"id": "person", "check": "actor.kind == 'person'", "reason": "A person."}]
+    assert expected(raw)["rule-agent:Product.draft.publish.clerk"]["code"] == "person"
+    assert Harness(Domain.model_validate(raw)).run(explore_examples=0, races=False).ok
+
+
+def test_growing_the_world_stops_at_its_bound(monkeypatch):
+    from toprope.harness import world
+    tried = []
+    run = world.Bench.run
+    monkeypatch.setattr(world.Bench, "run", lambda self, *a, **k: tried.append(1) or run(self, *a, **k))
+    monkeypatch.setattr(world, "MAX_GROWTH_ATTEMPTS", 5)
+    world.grow_world(Domain.model_validate(limit("params.stock <= 50")))
+    few = len(tried)
+    monkeypatch.setattr(world, "MAX_GROWTH_ATTEMPTS", 50_000)
+    world.grow_world(Domain.model_validate(limit("params.stock <= 50")))
+    assert few < len(tried) - few

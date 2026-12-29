@@ -65,7 +65,11 @@ class ReferenceModel:
         if only_if_new:
             try:
                 self.store.append(oid, 0, [ev])
-            except ConcurrencyError:
+            except ConcurrencyError:                 # it is there: a claim it still waits for is kept across a restart
+                if (now := self.lookup(oid)) is not None:
+                    for rid, r in self.d.reservations.items():
+                        if r.on == now[0]:
+                            self._seed_claim(rid, r, *now, wait=True)
                 return False
             self._seed_claims(obj, data)
             return True
@@ -118,15 +122,21 @@ class ReferenceModel:
 
     def _seed_claims(self, obj: str, data: dict[str, Any]) -> None:
         """An object loaded in a `while_in` state holds its claim, as if it had moved there. Where its key goes
-        through an object that is not loaded yet, it holds the claim once that object is."""
+        through an object that is not there yet, it holds the claim once that object is. That records what is so:
+        it does not ask whether the key is full or closed, as loading an object never did."""
         for rid, r in self.d.reservations.items():
             if r.on == obj:
                 self._seed_claim(rid, r, obj, data)
-        for rid, oid in sorted(self._waiting.pop(data["id"], ())):
+        self._claim_waiting(data["id"])
+
+    def _claim_waiting(self, there: str) -> None:
+        """The claims that waited for this object, which is there now."""
+        for rid, oid in sorted(self._waiting.pop(there, ())):
             if (now := self.lookup(oid)) is not None:
                 self._seed_claim(rid, self.d.reservations[rid], *now)
 
-    def _seed_claim(self, rid: str, r: Any, obj: str, data: dict[str, Any]) -> None:
+    def _seed_claim(self, rid: str, r: Any, obj: str, data: dict[str, Any], wait: bool = False) -> None:
+        """Make the claim, or note what it waits for (`wait`: only that)."""
         tr, missing = self.d.transitions.get(obj), set()
         if tr is None or data.get(tr.field) not in r.while_in:
             return
@@ -141,10 +151,16 @@ class ReferenceModel:
             for oid in missing:
                 self._waiting.setdefault(oid, set()).add((rid, data["id"]))
             return
-        v, holders, _ = self.reservation(rid, key)
-        if data["id"] not in holders:
-            self.store.append(f"{RESERVATION}{rid}:{key}", v,
-                              [self._res_event("Claimed", rid, key, data["id"], SYSTEM.ref())])
+        while not wait:
+            v, holders, _ = self.reservation(rid, key)
+            if data["id"] in holders:
+                return
+            try:
+                self.store.append(f"{RESERVATION}{rid}:{key}", v,
+                                  [self._res_event("Claimed", rid, key, data["id"], SYSTEM.ref())])
+                return
+            except ConcurrencyError:                 # a command claimed the key meanwhile
+                continue
 
     def _plan(self, cmd: Command, obj: str | None, before: dict[str, Any] | None,
               after: dict[str, Any] | None) -> list[tuple[str, str, str, str | None]]:
@@ -307,6 +323,8 @@ class ReferenceModel:
             except ConcurrencyError:
                 self._undo(applied, cmd.actor.ref())
                 continue
+            if stream in self._waiting and dec.outcome.ok:
+                self._claim_waiting(stream)
             # The state is the one the decision computed. Replay parity (the harness) checks
             # that folding the stored events rebuilds exactly this state.
             return Outcome(dec.outcome.status, dec.outcome.code, dec.outcome.reason,
