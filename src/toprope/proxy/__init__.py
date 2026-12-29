@@ -31,6 +31,8 @@ The binding (YAML):
     # `done` may compare with `before`, the object as it was before the call
     # `read_back: {…, settle_after: 5s}` says how long the server may still work on a call after its answer is
     # lost: an object as before the call, that long after, means that it did not happen
+    # `sync: {Order: {…, items: orders, page: page, pages: pages, query: true}}` names the list's field and its pages, and offers
+    # `list_orders_query`: one question over the whole list, answered at the gate (ADR-0076)
     # a tool with `batch: true` is offered as `<tool>_batch` too: one request with many calls, each decided and
     # sent by itself, in order (ADR-0075)
     # `upstream: {…, parallel: true}` says the server takes several calls at once: without it, one at a time
@@ -64,6 +66,7 @@ from ..expr.deps import paths_read
 from ..kernel import UPSTREAM, Service, register_upstream
 from ..kernel.services import KernelServices, NotSent
 from ..types import Outcome
+from .lists import QUERY, ListError, ask, check_shape, describe, read_known, tool_problems
 from .locks import Gate, StillRunning, StoreLock
 
 LONGEST = 120.0   # seconds the proxy waits for one answer of the server
@@ -109,7 +112,8 @@ class Binding:
     tools: dict[str, ToolBinding]
     digest: str = ""                   # of `upstream`, `tools` and `sync` as loaded
     confirmed: dict[str, Any] | None = None   # {by, at, sha256}: who confirmed which content
-    sync: dict[str, dict[str, str]] = field(default_factory=dict)   # object type -> {list, id} (ADR-0062 §1)
+    # object type -> {list, id} (ADR-0062 §1), and {items, page, pages, query} (ADR-0076)
+    sync: dict[str, dict[str, Any]] = field(default_factory=dict)
 
     @property
     def screen(self) -> bool:
@@ -172,9 +176,14 @@ class Binding:
                                    "keep only `upstream`, `tools`, `sync` and the `confirmed` record `toprope-proxy "
                                    "--confirm-binding` writes"))
         sync = data.get("sync") or {}
-        if not (isinstance(sync, dict) and all(isinstance(v, dict) and set(v) == {"list", "id"} for v in sync.values())):
+        if not isinstance(sync, dict):
             raise SystemExit(fixed(f"the binding {path}: `sync` maps an object type to `{{list: <read tool>, id: <field>}}`",
                                    "give each object type the read tool that lists them and the field that holds the id"))
+        for obj, spec in sync.items():
+            try:
+                check_shape(str(obj), spec)
+            except ValueError as e:
+                raise SystemExit(f"the binding {path}: {e}") from None
         conf = data.get("confirmed")
         if conf is not None and not (isinstance(conf, dict) and {"by", "at", "sha256"} <= set(conf)):
             raise SystemExit(fixed(f"the binding {path}: `confirmed` is not a confirmation record",
@@ -322,8 +331,11 @@ def typed(value: Any, kind: str | None) -> Any:
     if not isinstance(value, str):
         return value
     v = value.strip()
-    if kind == "integer" and v.lstrip("+-").isdigit():
-        return int(v)
+    if kind == "integer" and v.isascii() and v.lstrip("+-").isdigit():
+        try:
+            return int(v)
+        except ValueError:                 # `--5`
+            return value
     if kind == "number":
         try:
             n = float(v)
@@ -438,7 +450,7 @@ def register(binding: Binding, tools: dict[str, Any], d: Any) -> list[str]:
     what the agent is offered. Every argument the agent can send must be one the gate sees (the
     target, or an action param) and the call passes on (the effect's `with`); an optional one
     that is neither is not offered. Returns the problems, each with its fix."""
-    problems = _run_status_problems(d, binding, tools)
+    problems = _run_status_problems(d, binding, tools) + tool_problems(binding.sync, binding.tools, tools)
     for name, tb in binding.tools.items():
         if name not in tools:
             problems.append(fixed(f"the binding names {name}, which the upstream server does not offer",
@@ -618,6 +630,8 @@ def check(d: Any, binding: Binding, *, confirmation: bool = True) -> list[str]:
         if obj not in d.objects:
             problems.append(fixed(f"sync names {obj}, which the declaration does not have",
                                   f"use one of {', '.join(sorted(d.objects))}"))
+        if spec["list"] not in binding.tools and spec.get("query"):
+            continue                       # only the question is offered; `register` asks the server whether it reads
         if not (spec["list"] in binding.tools and binding.tools[spec["list"]].read):
             problems.append(fixed(f"sync lists {obj} with {spec['list']}, which the binding does not mark `read: true`",
                                   f"bind {spec['list']} as a read-only tool"))
@@ -780,30 +794,26 @@ def drift_of(ex: Any, oid: str) -> dict[str, Any] | None:
     return dict(evs[-1].payload)
 
 
+def _text_numbers(binding: Binding, name: str) -> bool:
+    """Whether what the list tool `name` answers has numbers written as text."""
+    return any(t.text_numbers for n, t in binding.tools.items() if n == name or t.load == name)
+
+
 def sync(ex: Any, binding: Binding, upstream: Upstream) -> dict[str, Any]:
     """Read every object the binding's list tools name (ADR-0062 §1): new ones are recorded as the
     server's, changed facts as read from it, a different stage as drift, and objects the server no
     longer lists as missing (recorded, not removed). `held` lists the objects with an open call,
-    whose stage was not compared (ADR-0074 §2)."""
+    whose stage was not compared (ADR-0074 §2). `unsteady`, when there, names the types whose list moved
+    during both readings: one may have been missed, so none is called missing (ADR-0076 §1)."""
     report: dict[str, Any] = {"loaded": [], "refreshed": [], "drift": [], "held": [], "missing": [], "unreadable": []}
     for obj_type, spec in sorted(binding.sync.items()):
-        res = upstream.call(spec["list"], {})
-        if getattr(res, "is_error", False):
-            raise RuntimeError(fixed(f"{spec['list']} could not list {obj_type}: {answer(res).get('result')}",
-                                     "check the list tool on the server, then sync again; nothing was recorded"))
-        data = answer(res)
-        items = data.get("items") if isinstance(data.get("items"), list) else data.get("result")
-        if not isinstance(items, list):
-            raise RuntimeError(fixed(f"{spec['list']} did not answer with a list of {obj_type}",
-                                     "make it return a list of objects, or `{items: [...]}`"))
-        listed = set()
-        text = any(t.text_numbers for t in binding.tools.values() if t.load == spec["list"])
-        for item in items:
-            oid = str(item.get(spec["id"])) if isinstance(item, dict) and item.get(spec["id"]) is not None else None
-            if oid is None:
-                report["unreadable"].append({"type": obj_type, "item": item, "why": f"no `{spec['id']}`"})
-                continue
-            listed.add(oid)
+        known = [oid for oid, _ in ex._model.scan(obj_type)]
+        listed, unsteady = read_known(upstream, obj_type, spec, known)       # before anything is recorded
+        if unsteady:
+            report["unsteady"] = [*report.get("unsteady", []), obj_type]
+        text = _text_numbers(binding, spec["list"])
+        report["unreadable"] += [{"type": obj_type, "item": item, "why": f"no `{spec['id']}`"} for item in listed.bare]
+        for oid, item in listed.rows.items():
             try:
                 r = record_from_server(ex, obj_type, oid, item, spec["list"], text)
             except ValueError as e:
@@ -815,12 +825,11 @@ def sync(ex: Any, binding: Binding, upstream: Upstream) -> dict[str, Any]:
                 report["drift"].append({"id": oid, **r["drift"]})
             if unknown_effects(ex, oid):
                 report["held"].append(oid)
-        for oid, _ in ex._model.scan(obj_type):
-            if oid not in listed:
-                report["missing"].append(oid)
-                evs = ex.store.read(DRIFT + oid)
-                if not evs or evs[-1].type != "MissingOnServer":
-                    _drift_event(ex, oid, obj_type, "MissingOnServer", {"source": spec["list"]})
+        for oid in [k for k in known if k not in listed.rows and not unsteady]:
+            report["missing"].append(oid)
+            evs = ex.store.read(DRIFT + oid)
+            if not evs or evs[-1].type != "MissingOnServer":
+                _drift_event(ex, oid, obj_type, "MissingOnServer", {"source": spec["list"]})
     return report
 
 
@@ -1113,6 +1122,7 @@ def build_proxy(ex: Any, binding: Binding, upstream: Upstream, credentials: Any,
     from mcp.server.mcpserver import MCPServer
     from mcp.server.mcpserver.exceptions import ToolError
     from mcp.server.mcpserver.tools import Tool
+    from mcp.types import ToolAnnotations
     from pydantic import Field, create_model
 
     from ..adapters.mcp import _RawArgs, _StrictArgs, describe_rules
@@ -1127,7 +1137,7 @@ def build_proxy(ex: Any, binding: Binding, upstream: Upstream, credentials: Any,
             super().__init__(text)
             self.kind, self.why, self.stop = kind, why or text, stop
 
-    many: list[Tool] = []                      # the `<tool>_batch` tools
+    many: list[Tool] = []                      # the `<tool>_batch` and `<list>_query` tools
     offered = upstream.tools()
     guard(ex, binding, upstream, audit)
     shared_ex, lock = ex, lock or threading.Lock()
@@ -1361,6 +1371,33 @@ def build_proxy(ex: Any, binding: Binding, upstream: Upstream, credentials: Any,
                                          output_schema=out.output_schema, output_model=out.output_model, wrap_output=out.wrap_output),
                     is_async=False)
 
+    def query(obj: str, spec: dict[str, Any]) -> Tool:
+        """`<list>_query` (ADR-0076): one question over the server's whole list, answered here."""
+        name = spec["list"]
+        about, schema = describe(ex.d, obj, spec)
+        text = _text_numbers(binding, name)
+
+        def run(**question: Any) -> dict[str, Any]:
+            caller = shared_ex.identity.resolve(credentials())
+            if caller is None:
+                raise ToolError(fixed("Unknown or missing credentials", "connect with a token the proxy's identity knows"))
+            log({"tool": f"{name}{QUERY}", "caller": caller.actor.id, "args": question, "gated": False})
+            if not shared_ex.may_read(obj, None, caller):
+                raise ToolError(fixed(f"{obj} is hidden from you", "ask someone who may read it"))
+            try:
+                return ask(ex.d, obj, spec, upstream, question, lambda p: shared_ex.may_read(obj, p, caller), text)
+            except (ValueError, ListError) as e:
+                raise ToolError(str(e)) from None
+
+        def proto() -> dict[str, Any]: ...
+        out = Tool.from_function(proto, name=name).fn_metadata
+        fields = {k: (Any, Field(None)) for k in schema["properties"]}
+        return Tool(fn=run, name=f"{name}{QUERY}", description=about, parameters=schema, annotations=ToolAnnotations(read_only_hint=True),
+                    fn_metadata=_RawArgs(arg_model=create_model(f"{name}QueryArgs", __base__=_StrictArgs, **fields),
+                                         output_schema=out.output_schema, output_model=out.output_model, wrap_output=out.wrap_output),
+                    is_async=False)
+
+    many += [query(obj, spec) for obj, spec in binding.sync.items() if spec.get("query") and spec["list"] in offered]
     tools = [make(n, tb) for n, tb in binding.tools.items() if n in offered and offered_to_agents(ex.d, tb)]
     return MCPServer(name=f"toprope-proxy:{ex.d.domain}",
                      instructions=(f"The tools of an existing server, under the Toprope declaration '{ex.d.domain}' "

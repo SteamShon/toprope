@@ -44,9 +44,14 @@ sync:
     pages: pages             # new: the answer's field with the number of pages
     query: true              # new: also offer list_campaigns_query
 ```
-- `--sync` reads every page too, which repairs the fault above.
+- `--sync` reads every page too, which repairs the fault above. When a known object did not come, or rows moved,
+  it reads the list again, three times at most, before it records anything. Only an object that two sure readings lack is missing.
+  If rows kept moving, or the server says it holds more rows than came, it calls nothing missing, and the report names the type under
+  `unsteady`. (For a list without pages only `total_count` counts there: a `total` that is money would silence it for good.)
+- A list that says there is another page (`next_cursor`, `has_more`, `total_pages` and the like) is an error.
 - `query` is off unless the binding says so, and a person confirms the binding as for any change.
-- A server that pages by cursor waits for one that needs it. `check` refuses `page` without `pages`.
+- A server that pages by cursor or offset waits for one that needs it: `check` refuses `query` for a list tool with such an
+  argument (known by its usual names: `cursor`, `offset`, `limit`, `max_results` and more), or one that needs another argument than the page. It also refuses `page` without `pages`.
 
 ### 2. The tool takes a question in the declaration's terms
 ```json
@@ -54,8 +59,9 @@ sync:
 {"where": {"status": "active"}, "total": ["daily_budget"]}
 ```
 - `where` takes the object type's declared properties: a value for equal, or one of `not`, `in`, `contains`, `at_least`,
-  `at_most`. All of them must hold.
-- `show` names the properties to return. The id always comes. Without it, all declared ones.
+  `at_most`. All of them must hold. `null` is a missing value, `contains` ignores upper and lower case, and the id is
+  asked about under the server's name for it.
+- `show` names the properties to return. The id always comes. Without it, all declared ones that the list gives.
 - `total` returns the count and the sum of number properties, and no rows unless `show` is given too.
 - Its schema and description come from the declaration: property names, types, enum values, descriptions. A name or type
   that does not fit is refused with its fix, and nothing is read.
@@ -66,7 +72,14 @@ sync:
 - **If a page fails, or there are more than 100 pages or 60 seconds of them, it answers with an error, not a partial
   total.** At most 100 rows are returned; more is said as `more: 37`, and the count and sums always cover all.
 - A row without a value for a property in `total` is counted in `without`, not taken as 0.
-- An id that comes twice, as when the list moved between two pages, is counted once, and the answer says `changed_while_read`.
+- **When the list moves under the read, it reads once more, and then gives an error.** (Changed while it was built: the first
+  rule counted an id that came on two pages once and said `changed_while_read`. But where one row comes twice, another was
+  missed, so the count was low.) The signs are an id on two pages, an empty page before the end, fewer pages than before, or the
+  server's `total` falling, or above the rows that came. (Where the list has pages, `total` is a number of rows only if so many
+  rows fill so many pages; it may be a sum of money.) An empty last page is accepted when a second reading is the same. `changed_while_read` now says only that the list grew while it was read.
+- **What it cannot see:** a row that is removed from a page already read, while the number of pages stays and the server gives no
+  `total`, or another row is added at the same time. The first row of the next page then moves back, and is missed without a sign.
+- A row whose value is not of its declared kind, or lacks one that is not optional, is an error if the question uses that property. A time that is only shown comes as the server wrote it.
 
 ### 4. It decides nothing and records nothing
 - It is a read, marked `readOnlyHint`, written to the audit log like one. It loads no object and records no drift: `--sync` does.

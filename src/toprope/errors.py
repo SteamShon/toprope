@@ -40,7 +40,7 @@ def covered(root: Path = ROOT) -> tuple[str, ...]:
 
 # Exceptions whose message is shown as it is.
 SHOWN = {"SystemExit", "ValueError", "RuntimeError", "KeyError", "AuthoringError", "CommitError",
-         "MergeConflict", "FetchError", "ToolError"}
+         "MergeConflict", "FetchError", "ToolError", "ListError"}
 # Exceptions whose message is not their first argument: the position of the one shown.
 SHOWN_AT = {"Told": 1, "DeployRefused": 1}
 # A reply's keys that hold a message shown to its caller (`{"error": "…"}`, `{"reason": "…"}`).

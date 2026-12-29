@@ -195,8 +195,8 @@ Not started. Plans: [`roadmap.md`](roadmap.md).
     behind the gate. One request for many calls ([ADR-0075](adr/0075-several-calls-in-one-request.md)) is built
     and measured: with the rules only in the gate, bulk changes cost 52% less than with a prompt alone (large
     model; small: 29%), and no rule was broken in 60 runs. Next, reads made for
-    a task ([ADR-0076](adr/0076-one-question-over-a-list.md), accepted, not built), and `sum`. Until then `--sync` reads only the first
-    page of a list that comes in pages.
+    a task ([ADR-0076](adr/0076-one-question-over-a-list.md), built, not
+    measured), and `sum`.
 
 ## Left from reviews
 
@@ -205,6 +205,8 @@ it; each release's cleanup PR handles items older than one release. At `v0.5.0` 
 is still true and kept: #389, #390 and #391 changed only the proxy and what it runs on, they resolved the
 store lock's item (#235), and each other item waits on M0b, an ADR or later work.
 
+- **ADR-0076's code** (review 2026-12-29): the question tool's description and example name every declared property, also one a
+  role may not read. It cannot happen until `read` can be declared (ADR-0073); fix it together with that.
 - Examples (`world.fixtures`) carry no provenance in schema v1, so an example an agent adds from an answer is never confirmed by a person; the answer log keeps it. A schema change (provenance on fixtures, and the review listing them) needs an ADR (#220, 2026-11-10)
 - `toprope-proxy` (#240, review 2026-11-10): a binding's confirmation is a record in the binding file
   (who, when, the hash of what it binds), so it fails on any change, but an agent that can write
