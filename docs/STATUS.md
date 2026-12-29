@@ -200,8 +200,9 @@ Not started. Plans: [`roadmap.md`](roadmap.md).
     a rule ([ADR-0077](adr/0077-a-sum-in-a-rule.md), accepted): the rule,
     its checks and its TLC model are built, and `count`, `all` and `any` refuse over an object the gate does not know. So is
     reading the other objects before the call (§3): `before_sums: true` in the binding, links read from the server too, and
-    `referrers('LINK', OBJECT)` in a rule. A batch reads the list before each such call too. Next, the measurement:
-    agents under one limit on a total ([design](experiments/gate-sum-design.md), agreed and built, not run yet).
+    `referrers('LINK', OBJECT)` in a rule. A batch reads the list before each such call too. Measured with agents under one
+    limit on a total ([design](experiments/gate-sum-design.md), [results](experiments/gate-sum-results.md)): the gate held it in 80 of 80 runs, a prompt that
+    says to read the list before each raise in 73, and one with the rule only in 39. Next: TLC for a rule over two links and for `referrers`.
 
 ## Left from reviews
 
