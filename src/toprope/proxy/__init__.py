@@ -927,7 +927,7 @@ def guard(ex: Any, binding: Binding, upstream: Upstream, audit: str | Path | Non
         return one
 
     def before(action: str, target: str, actor: Any) -> Outcome | None:
-        ex.readings = {}
+        ex.readings, ex.unread = {}, None
         a = ex.d.actions[action]
         tools = [e.call[len(UPSTREAM):] for e in a.effects if (e.call or "").startswith(UPSTREAM)]
         read = set()
@@ -938,16 +938,17 @@ def guard(ex: Any, binding: Binding, upstream: Upstream, audit: str | Path | Non
             read.add(tb.load)
             why = load(name, tb, a.object_type, target, actor.id)
             if why is not None:
-                return Outcome("rejected", "unreadable", why, held=True)
+                ex.unread = why[0]
+                return Outcome("rejected", "unreadable", why[1], held=True)
         if (dr := drift_of(ex, target)) is not None:               # the gate's stage may no longer be true
             return Outcome("denied", "drift", fixed(
                 f"Refused: {target} drifted, its stage is {dr['gate']!r} here and {dr['server']!r} on the server",
                 f"a person decides with `toprope-proxy --resolve-drift {target} --keep gate|server`"), held=True)
         return None
 
-    def load(name: str, tb: ToolBinding, obj_type: str, target: str, who: str) -> str | None:
-        """Read the object, so the gate decides on what the server says now
-        (`record_from_server`). Returns why it could not."""
+    def load(name: str, tb: ToolBinding, obj_type: str, target: str, who: str) -> tuple[str, str] | None:
+        """Read the object, so the gate decides on what the server says now (`record_from_server`). Returns
+        why it could not: `unreachable` (no answer), `changing`, or `unreadable` (asking again does not help)."""
         try:
             for _ in range(3):
                 seen = ex.store.version(target)
@@ -955,21 +956,21 @@ def guard(ex: Any, binding: Binding, upstream: Upstream, audit: str | Path | Non
                 if ex.store.version(target) == seen:
                     break                     # else a timer or a reaction moved it meanwhile: this may be older than that
             else:
-                return fixed(f"{name}: {target} kept changing here while {tb.load} read it",
-                             "ask again in a moment; nothing was sent")
+                return "changing", fixed(f"{name}: {target} kept changing here while {tb.load} read it",
+                                         "ask again in a moment; nothing was sent")
         except Exception as e:                                    # noqa: BLE001 - no answer: refuse, fail closed
-            return fixed(f"{name}: could not read {target} with {tb.load} ({type(e).__name__}: {e})",
-                         "ask again when the server answers; nothing was sent")
+            return "unreachable", fixed(f"{name}: could not read {target} with {tb.load} ({type(e).__name__}: {e})",
+                                        "ask again when the server answers; nothing was sent")
         if getattr(res, "is_error", False):
-            return fixed(f"{name}: {tb.load} could not read {target}: {answer(res).get('result')}",
-                         f"check that {target} exists on the server; nothing was sent")
+            return "unreadable", fixed(f"{name}: {tb.load} could not read {target}: {answer(res).get('result')}",
+                                       f"check that {target} exists on the server; nothing was sent")
         ex.readings[(target, tb.load)] = res
         try:
             if binding.screen and not tb.target_value:
                 _is_page_of(binding, obj_type, target, answer(res), tb.load)
             r = record_from_server(ex, obj_type, target, answer(res), tb.load, tb.text_numbers)
         except ValueError as e:
-            return str(e)
+            return "unreadable", str(e)
         if r["result"] == "loaded":
             audit_line(audit, {"tool": tb.load, "caller": who, "loaded": target, "for": name})
         elif r["result"] == "refreshed":
@@ -1119,11 +1120,12 @@ def build_proxy(ex: Any, binding: Binding, upstream: Upstream, credentials: Any,
 
     class Told(ToolError):
         """What an agent is told of a gated call that is not done. `kind` is the list a request for many
-        calls puts it in (ADR-0075 §3), with `why` in place of the whole text where that is enough."""
+        calls puts it in (ADR-0075 §3), with `why` in place of the whole text where that is enough. `stop`: the
+        next call would wait for the same server in vain, so such a request starts none (§4)."""
 
-        def __init__(self, kind: str, text: str, why: str | None = None):
+        def __init__(self, kind: str, text: str, why: str | None = None, stop: bool = False):
             super().__init__(text)
-            self.kind, self.why = kind, why or text
+            self.kind, self.why, self.stop = kind, why or text, stop
 
     many: list[Tool] = []                      # the `<tool>_batch` tools
     offered = upstream.tools()
@@ -1179,7 +1181,9 @@ def build_proxy(ex: Any, binding: Binding, upstream: Upstream, credentials: Any,
                 if out.code == "in-progress":
                     raise Told("unknown", fixed(f"{name}: the same call is still running", "ask again in a moment"))
                 if out.held:                              # before any rule was asked
-                    raise Told("not_tried", str(out.reason))
+                    unread = getattr(ex, "unread", None) if out.code == "unreadable" else None
+                    raise Told("refused" if out.code == "drift" or unread == "unreadable" else "not_tried", str(out.reason),
+                               stop=unread == "unreachable")
                 if not out.ok:
                     raise Told("refused", fixed(f"Refused by the declaration ({out.code}): {out.reason}",
                                                 "if the declaration is wrong, a person changes it"),
@@ -1270,7 +1274,8 @@ def build_proxy(ex: Any, binding: Binding, upstream: Upstream, credentials: Any,
 
     def batch(name: str, tb: ToolBinding, one: dict[str, Any], call: Any, about: str) -> Tool:
         """`<tool>_batch` (ADR-0075): many calls of `name` in one request, each decided and sent by itself."""
-        item = {**one, "properties": {k: v for k, v in one["properties"].items() if k != "idempotency_key"}}
+        item = {**one, "properties": {**one["properties"], "idempotency_key": {
+            "type": "string", "description": "Optional, this call's own. Needed only to make the same call more than once."}}}
         takes, needs = item["properties"], set(item.get("required") or [])
         named = tb.new_id or tb.target
         kinds = ("refused", "failed", "unknown", "not_tried")
@@ -1285,42 +1290,46 @@ def build_proxy(ex: Any, binding: Binding, upstream: Upstream, credentials: Any,
                 raise ToolError(fixed(f"{name}{BATCH}: call {', '.join(wrong)} does not have the arguments of {name}; nothing was sent",
                                       f"give each call {', '.join(sorted(needs))}"
                                       + (f", and only {', '.join(sorted(takes))}" if set(takes) != needs else ", and nothing else")))
+            calls = [{k: v for k, v in c.items() if v is not None and (v or k != "idempotency_key")} for c in calls]
+            same: dict[str, list[int]] = {}
+            for i, c in enumerate(calls, 1):
+                same.setdefault(json.dumps(c, sort_keys=True, default=str), []).append(i)
+            if twice := [" and ".join(map(str, at)) for at in same.values() if len(at) > 1]:
+                raise ToolError(fixed(f"{name}{BATCH}: calls {'; '.join(twice)} are the same call; nothing was sent",
+                                      "leave one of them, or, to make it more than once, give each its own `idempotency_key`"))
             until, stopped = time.monotonic() + AT_ONCE, None
             of = [c.get(named) if named else None for c in calls]
             done: list[dict[str, Any]] = []
             rest: dict[str, dict[str, list[int]]] = {k: {} for k in kinds}
-            seen: dict[str, int] = {}
             for i, c in enumerate(calls):
                 if stopped is None and time.monotonic() >= until:
                     stopped = f"{AT_ONCE:.0f} seconds had passed; ask for these again"
                 if stopped is not None:
                     rest["not_tried"].setdefault(stopped, []).append(i)
                     continue
-                c = {k: v for k, v in c.items() if v is not None}
-                same = json.dumps(c, sort_keys=True, default=str)
-                n = seen[same] = seen.get(same, 0) + 1            # the same call twice in one request is two calls
+                caller = shared_ex.identity.resolve(credentials())
+                if caller is None:                                # the caller, not the call
+                    stopped = fixed("Unknown or missing credentials", "connect with a token the proxy's identity knows")
+                    if i == 0:
+                        raise ToolError(stopped)
+                    rest["not_tried"].setdefault(stopped, []).append(i)
+                    continue
+                if idempotency_key and "idempotency_key" not in c:
+                    c = {**c, "idempotency_key": "batch:" + default_key(str(idempotency_key), name, c)}
+                ikey = c.get("idempotency_key") or default_key(caller.actor.id, name, c)
+                asked_before = shared_ex.store.claimed((caller.actor.id, tb.action, str(tb.target_value or of[i]), f"proxy:{ikey}"))
                 try:
-                    got = call(**c, idempotency_key=batch_key(name, c, idempotency_key, n))
-                    done.append({**_which(of, i, named), **{k: v for k, v in got.items() if k != named}})
+                    got, which = call(**c), _which(of, i, named)
+                    done.append({**which, **got, **which})        # a field of the server's may have the same name
                     continue
                 except Told as e:
-                    kind, why = e.kind, e.why
-                except ToolError:                                 # the caller, not the call: said once, for all
-                    raise
+                    kind, why, stop = e.kind, e.why, e.stop
                 except Exception as e:                            # noqa: BLE001 - what was done before it must still be said
-                    kind, why = "unknown", fixed(f"{type(e).__name__}: {e}", f"read {of[i]} before you ask again")
+                    kind, why, stop = "unknown", fixed(f"{type(e).__name__}: {e}", f"read {of[i]} before you ask again"), True
                 rest[kind].setdefault(why, []).append(i)
-                if kind == "unknown":
-                    stopped = "not sent, since an earlier call here is not settled; ask for these again"
+                if stop or (kind == "unknown" and not asked_before):   # one asked again is only told again
+                    stopped = "not sent, since the server did not answer an earlier call here; ask for these again"
             return {"done": done, **{k: [{"why": why, **_which(of, at, named)} for why, at in rest[k].items()] for k in kinds}}
-
-        def batch_key(name: str, c: dict[str, Any], given: Any, n: int) -> str:
-            """The key of the call's own: without one `given`, what `name` itself gives these arguments."""
-            caller = shared_ex.identity.resolve(credentials())
-            if caller is None:
-                raise ToolError(fixed("Unknown or missing credentials", "connect with a token the proxy's identity knows"))
-            own = default_key(caller.actor.id, name, c) if given is None else "batch:" + default_key(str(given), name, c)
-            return own if n == 1 else f"{own}#{n}"
 
         fields = {"calls": (Any, Field(None)), "idempotency_key": (Any, Field(None))}
 
@@ -1332,12 +1341,12 @@ def build_proxy(ex: Any, binding: Binding, upstream: Upstream, credentials: Any,
                         "Each is decided by itself, in the order given, on what the ones before it changed; those refused "
                         "do not stop the rest, and what is done stays done.", *rules,
                         "The answer puts every call in one list: done, refused, failed, unknown (it may have happened: do not "
-                        "send it another way), or not_tried (nothing was sent: ask again)."]),
+                        "send it another way), or not_tried (nothing was sent: ask for these again)."]),
                     parameters={"type": "object", "required": ["calls"], "properties": {
                         "calls": {"type": "array", "minItems": 1, "maxItems": MOST, "items": item},
                         "idempotency_key": {"type": "string", "description": (
                             "Optional. With the same key, a call already made is not made again, wherever it is in the list. Give a "
-                            "new one to try a refused or failed call again.")}}},
+                            "new one to try a failed call again.")}}},
                     fn_metadata=_RawArgs(arg_model=create_model(f"{name}BatchArgs", __base__=_StrictArgs, **fields),
                                          output_schema=out.output_schema, output_model=out.output_model, wrap_output=out.wrap_output),
                     is_async=False)

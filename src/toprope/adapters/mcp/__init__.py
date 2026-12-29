@@ -46,8 +46,6 @@ def describe_action(d: Domain, name: str, a: Action) -> str:
     who = [r.role + (f" (where {r.where})" if r.where else "") if isinstance(r, ActorRule) else r
            for r in a.actor]
     parts = [a.description.rstrip(".") + ".", f"Who: {', '.join(who)}.", *describe_rules(d, name, a)]
-    if a.requires == "human":
-        parts.append("Only a person can do this; agents are refused.")
     parts.append("Pass a unique idempotency_key and reuse it when retrying. A denial returns "
                  "status 'denied' with a code and a reason.")
     return " ".join(parts)
@@ -77,6 +75,8 @@ def describe_rules(d: Domain, name: str, a: Action) -> list[str]:
             parts.append("Otherwise: " + " ".join(sorted(denied)))
     if a.preconditions:
         parts.append("Also requires: " + " ".join(p.reason for p in a.preconditions))
+    if a.requires == "human":
+        parts.append("Only a person can do this; agents are refused.")
     return parts
 
 

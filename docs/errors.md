@@ -656,7 +656,6 @@ coordinate `error:<id>` (ADR-0063 §1); `toprope gaps` lists them.
 | Refused by the declaration ({…}): {…} | if the declaration is wrong, a person changes it |
 | Refused: {…} drifted, its stage is {…} here and {…} on the server | a person decides with `toprope-proxy --resolve-drift {…} --keep gate\|server` |
 | Unknown or missing credentials | connect with a token the proxy's identity knows |
-| Unknown or missing credentials | connect with a token the proxy's identity knows |
 | cannot read the binding {…}: {…} | give the binding's YAML file |
 | it did not happen | send the call again with a new key |
 | no kernel services in this proxy for {…} | call only `mcp:` tools from a declaration served by toprope-proxy |
@@ -701,6 +700,7 @@ coordinate `error:<id>` (ADR-0063 §1); `toprope gaps` lists them.
 | {…}: {…} was recorded, but calls nothing upstream | check the declaration's effect for this action |
 | {…}_batch: `calls` is a list of 1 to {…} calls of {…}; nothing was sent | send such a list, in parts if there are more |
 | {…}_batch: call {…} does not have the arguments of {…}; nothing was sent | give each call {…}{…} |
+| {…}_batch: calls {…} are the same call; nothing was sent | leave one of them, or, to make it more than once, give each its own `idempotency_key` |
 
 ## `src/toprope/proxy/cli.py`
 

@@ -80,7 +80,7 @@ def test_calls_refused_for_one_reason_are_told_it_once(tmp_path):
 
 def test_the_same_list_again_sends_nothing_twice(tmp_path):
     g = gate(tmp_path)
-    calls = [("P-1", 1), ("P-2", 2), ("P-1", 3), ("P-1", 1)]             # P-1 to 1, away, and to 1 again: two calls
+    calls = [("P-1", 1), ("P-2", 2), ("P-1", 3), ("P-3", 1)]
     for key in (None, "monday"):
         g.shop.acts.clear()
         assert len(many(g, *calls, key=key)["done"]) == 4
@@ -89,6 +89,77 @@ def test_the_same_list_again_sends_nothing_twice(tmp_path):
         assert len(many(g, *reversed(calls), key=key)["done"]) == 4       # wherever a call is in the list
         assert len(g.shop.acts) == 4
     assert g.call("set_stock", product="P-2", stock=2)[0] == "ok" and len(g.shop.acts) == 4        # nor alone
+    assert len(many(g, *calls, key="")["done"]) == 4 and len(g.shop.acts) == 4          # an empty key is none
+
+
+def test_the_same_call_twice_needs_a_key_for_each_and_keeps_it_when_asked_again(tmp_path):
+    """Counted by its place among equals, a call not tried yet would be taken for the one done before it."""
+    g = gate(tmp_path)
+    status, text = g.call("set_stock_batch", calls=[{"product": p, "stock": n} for p, n in [("P-1", 1), ("P-1", 3), ("P-1", 1)]])
+    assert status == "error" and "calls 1 and 3 are the same call; nothing was sent" in text and g.shop.acts == []
+    g.lose("set_stock")
+    first, lose = g.up.call, True
+    g.up.call = lambda n, a: first(n, a) if lose and a.get("product") == "P-2" else g.real(n, a)
+    a, away, lost_, again = ({"product": "P-1", "stock": 1, "idempotency_key": "a"}, {"product": "P-1", "stock": 3},
+                             {"product": "P-2", "stock": 2}, {"product": "P-1", "stock": 1, "idempotency_key": "b"})
+    got = g.call("set_stock_batch", key="k", calls=[a, away, lost_, again])[1]
+    assert got["not_tried"][0]["place"] == [4]
+    lose = False
+    assert names(g.call("set_stock_batch", key="k", calls=[again])[1], "done") == ["P-1"]
+    assert g.shop.products["P-1"]["stock"] == 1
+    assert names(g.call("set_stock_batch", key="k", calls=[a, away, lost_, again])[1], "done") == ["P-1", "P-1", "P-2", "P-1"]
+    assert len(g.shop.acts) == 4
+    assert g.call("set_stock", key="b", product="P-1", stock=1)[0] == "ok" and len(g.shop.acts) == 4     # its own key, alone too
+    empty = {"product": "P-3", "stock": 1, "idempotency_key": ""}                     # an empty key is none
+    assert "are the same call" in g.call("set_stock_batch", calls=[empty, {"product": "P-3", "stock": 1}])[1]
+
+
+def test_a_caller_whose_token_ends_in_the_middle_is_still_told_what_was_done(tmp_path):
+    g = gate(tmp_path)
+    g.server = build_proxy(g.ex, g.b, g.up, lambda: "t-nobody" if g.shop.acts else "t-dana")
+    got = many(g, ("P-1", 1), ("P-2", 2), ("P-3", 3))
+    assert (names(got, "done"), names(got, "not_tried")) == (["P-1"], ["P-2", "P-3"])
+    assert "Unknown or missing credentials" in got["not_tried"][0]["why"]
+
+
+def test_what_asking_again_cannot_help_is_refused(tmp_path):
+    g = gate(tmp_path)
+    many(g, ("P-3", 1))
+    g.shop.products["P-3"]["stage"] = "retired"                      # changed on the server, not through the gate
+    got = many(g, ("P-404", 1), ("P-3", 2), ("P-1", 1))
+    assert (names(got, "refused"), names(got, "done"), got["not_tried"]) == (["P-404", "P-3"], ["P-1"], [])
+
+
+def test_it_stops_at_once_when_the_server_cannot_be_reached(tmp_path):
+    g, asked = gate(tmp_path), []
+
+    def call(name, args):
+        asked.append(name)
+        raise ConnectionError("the server cannot be reached")
+    g.up.call = call
+    got = many(g, *[(p, 1) for p in P[:4]])
+    assert names(got, "not_tried") == P[:4] and len(got["not_tried"]) == 2 and len(asked) == 1
+
+
+def test_a_call_that_stays_unknown_does_not_stop_the_list_each_time(tmp_path):
+    g = gate(tmp_path)
+    g.b.tools["set_stock"].read_back = None                          # only a person can settle it
+    g.lose("set_stock")
+    calls = [("P-1", 1), ("P-2", 2), ("P-3", 3)]
+    assert names(many(g, *calls), "not_tried") == ["P-2", "P-3"]
+    g.back()
+    got = many(g, *calls)
+    assert (names(got, "unknown"), names(got, "done")) == (["P-1"], ["P-2", "P-3"]) and len(g.shop.acts) == 3
+
+
+def test_a_field_of_the_server_named_place_does_not_hide_which_call_it_was(tmp_path):
+    g = gate(tmp_path)
+    say = proxy.answer
+    proxy.answer = lambda r: {**say(r), "place": 9} if "receipt" in say(r) else say(r)
+    try:
+        assert [e["place"] for e in many(g, ("P-1", 1), ("P-1", 2))["done"]] == [1, 2]
+    finally:
+        proxy.answer = say
 
 
 def test_it_stops_at_a_call_with_no_answer_and_the_rest_can_be_asked_again(tmp_path):
@@ -186,7 +257,7 @@ def test_two_requests_at_once_keep_a_limit_over_objects(tmp_path):
 
 
 @pytest.mark.parametrize("calls", [
-    None, [], "P-1", [{"product": "P-1", "stock": 1}] * 101, [{"product": "P-1", "stock": 1}, "P-2"],
+    None, [], "P-1", [{"product": "P-1", "stock": i} for i in range(101)], [{"product": "P-1", "stock": 1}, "P-2"],
     [{"product": "P-1", "stock": 1}, {"product": "P-2"}], [{"product": "P-1", "stock": 1}, {"product": "P-2", "stock": None}],
     [{"product": "P-1", "stock": 1}, {"product": "P-2", "stock": 1, "force": True}]])
 def test_a_list_that_cannot_be_read_sends_nothing(tmp_path, calls):
@@ -225,7 +296,14 @@ def test_the_tool_is_offered_only_where_the_binding_says_so_and_tells_the_rules(
         assert reason in t.description and reason not in (one.description or "")
     assert t.input_schema["required"] == ["calls"]
     item = t.input_schema["properties"]["calls"]["items"]
-    assert set(item["properties"]) == {"product", "stock"} == set(item["required"])
+    assert set(item["properties"]) == {"product", "stock", "idempotency_key"} and set(item["required"]) == {"product", "stock"}
+
+
+def test_it_says_when_only_a_person_can(tmp_path):
+    def human(raw):
+        rules(raw)
+        raw["actions"]["set_stock"]["requires"] = "human"
+    assert "Only a person can do this" in offered(gate(tmp_path, edit=human))["set_stock_batch"].description
 
 
 @pytest.mark.parametrize("edit, says", [
