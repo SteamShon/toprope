@@ -112,7 +112,8 @@ class _Identities(StaticIdentity):
         super().__init__({})
 
     def add(self, actor: Actor) -> str:
-        self._callers.setdefault(token(actor), Caller(actor))
+        if token(actor) not in self._callers:                    # an agent is there already, with its principal and grant
+            self._callers[token(actor)] = Caller(actor)
         return token(actor)
 
     def add_caller(self, caller: Caller) -> str:

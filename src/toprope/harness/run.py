@@ -100,16 +100,28 @@ class Report:
         return "\n".join(lines)
 
 
-def _asks_of_another(d: Domain) -> bool:
-    """Whether a check asks for the referrers of an object other than its own (ADR-0077 §3)."""
-    from ..expr import Call, parse
+def _needs_own_world(d: Domain) -> bool:
+    """Whether each case needs a world of its own, with its object in the place of the example it comes from. In a
+    shared one the example is still there, and so are the objects of other cases:
+    - a check asks for the referrers of an object other than its own (ADR-0077 §3);
+    - a check goes out over a link and back to objects of its own type (`target.store.products`), which finds the
+      example in the place of the case's object;
+    - a reservation has a capacity: one case's claim would use up another's."""
+    from ..expr import Call, Path, parse
     from ..expr.text import nodes
-    checks = [p.check for a in d.actions.values() for p in a.preconditions]
-    checks += [w for a in d.actions.values() for r in a.actor if (w := getattr(r, "where", None))]
-    checks += [w for r in d.rules.values() if (w := getattr(r.requires, "check", None))]
-    checks += [i.check for i in d.invariants]
-    return any(isinstance(n, Call) and n.name == "referrers" and len(n.args) == 2
-               for src in checks if "referrers" in src for n in nodes(parse(src)))
+    checks = [(a.object_type, p.check) for a in d.actions.values() for p in a.preconditions]
+    checks += [(a.object_type, w) for a in d.actions.values() for r in a.actor if (w := getattr(r, "where", None))]
+    checks += [(r.on.split(".")[0], w) for r in d.rules.values() if (w := getattr(r.requires, "check", None))]
+    checks += [(i.on, i.check) for i in d.invariants]
+
+    def leaves_its_own(obj: str, src: str) -> bool:
+        tree = list(nodes(parse(src)))
+        if any(isinstance(n, Call) and n.name == "referrers" and len(n.args) == 2 for n in tree):
+            return True
+        links = [d.links[k] for n in tree if isinstance(n, Path) for k in n.attrs if k in d.links]
+        back = [l for l in links if l.to == obj]
+        return any(l.from_ != obj for l in back) or len(back) > 1
+    return any(r.capacity is not None for r in d.reservations.values()) or any(leaves_its_own(o, src) for o, src in checks)
 
 
 class Harness:
@@ -135,11 +147,10 @@ class Harness:
         self.interp = Interpreter(d, self.clock)
         self.world: SmallWorld = grow_world(d, self.clock)
         self.planner = Planner(self.world, self.clock)
-        self.planner.interp.own_first = _asks_of_another(d)
         self.findings: list[Finding] = []
         self.warnings: list[Finding] = []
         self._exercised: set[str] = set()
-        self._around = _asks_of_another(d)
+        self._around = self.planner.interp.own_first = _needs_own_world(d)
 
     # -- surfaces --------------------------------------------------------------------------
     def surface(self, level: str, world: list[tuple[str, dict[str, Any]]] | None = None) -> Surface:

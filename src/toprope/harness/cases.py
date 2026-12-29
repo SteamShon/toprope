@@ -104,16 +104,22 @@ class Planner:
         self.limits_not_reached: dict[str, str] = {}      # "<action>.<precondition>" -> the side not found (ADR-0077 §4)
         self._fixtures = {data["id"]: (obj, data) for obj, data in world.fixtures}
         # `referrers()` in a precondition reads the world's objects, as the model it runs on does.
-        self.interp.scan = lambda obj: [(data["id"], data) for o, data in world.fixtures if o == obj]
+        # An object the harness grew is not among them, but is in its own case's world.
+        self._case: tuple[str, dict[str, Any]] | None = None
+        self.interp.scan = lambda obj: [(data["id"], data) for o, data in [*world.fixtures, *self._grown()] if o == obj]
 
     def lookup(self, oid: str):
         return self._fixtures.get(oid)
+
+    def _grown(self) -> list[tuple[str, dict[str, Any]]]:
+        return [self._case] if self._case and self._case[1].get("id") not in self._fixtures else []
 
     def _view(self, obj: str, data: dict[str, Any]) -> Any:
         """A case's object as the checks read it; where each case has a world of its own, it is in the place of
         its example there, also when another object leads to it."""
         from ..semantics.interpreter import ObjectView
         own = data.get("id") if self.interp.own_first else None
+        self._case = (obj, data) if own is not None else None
         return ObjectView(self.d, obj, data, self.lookup if own is None else
                           lambda oid: (obj, data) if oid == own else self.lookup(oid))
 
@@ -185,6 +191,15 @@ class Planner:
                 return pre.id
         return None
 
+    def refusing(self, name: str, a: Action, role: str, inst: Instance | None, params: dict[str, Any]) -> str | None:
+        """What refuses these params once the cell admits the action: the outcome rule, else the first precondition."""
+        return self.rule_refusing(name, a, role, inst, params=params) \
+            or self.first_failing(a, inst.data if inst else {}, role, params)
+
+    def passes(self, name: str, a: Action, role: str, inst: Instance, params: dict[str, Any]) -> bool:
+        return self.actor_ok(name, a, role, inst, rules=False, params=params) \
+            and self.refusing(name, a, role, inst, params) is None
+
     # -- case generation -----------------------------------------------------------------
     def cases(self) -> list[Case]:
         out: list[Case] = []
@@ -200,7 +215,7 @@ class Planner:
                 out += self._boundary_cases(name, a)
                 out += self._limit_cases(name, a)
                 out += self._stale_cases(name, a)
-        return self._with_approvals(self._with_reservations(out))
+        return self._with_approvals(self._with_reservations(self._with_stages(out)))
 
     def _stale_cases(self, name: str, a: Action) -> list[Case]:
         """For each observed property the action's checks read (ADR-0069 §3), the first instance
@@ -251,10 +266,8 @@ class Planner:
                 if cell["status"] != "ok":
                     continue
                 for inst in self.w.in_state(obj, st):
-                    if not self.actor_ok(name, a, role, inst) or self.rule_refusing(name, a, role, inst):
-                        continue
                     for params in [self.params(a), *self.fitted(a, inst, role, self.params(a))]:
-                        if self.first_failing(a, inst.data, role, params) is None:
+                        if self.passes(name, a, role, inst, params):
                             return out + [Case(f"stale:{name}.{prop}:just-before", "stale", obj, st, name, role,
                                                aged(inst, holds - 60), params, cell)]
         return out
@@ -264,12 +277,13 @@ class Planner:
         """A case expected to succeed is refused (`reservation`) where the world's objects hold a
         reservation against it: its action is a `blocks` action and something holds its target, or
         it would claim a key that is already at `capacity`. The world's objects that link to an
-        instance are copied with each case, so the holders read here are the ones the case meets."""
+        instance are copied with each case, or the case has a world of its own, so the holders read
+        here are the ones the case meets."""
         if not self.d.reservations:
             return cases
         extra = []
         for c in cases:
-            why = self._reservation_refuses(c) if c.expect.get("status") == "ok" and c.instance is not None else None
+            why = self._reservation_refuses(c) if c.expect.get("status") == "ok" else None
             if why is not None:
                 ok, c.expect = c.expect, {"status": "denied", "code": "reservation"}
                 # Blocked: the same instance with nothing holding it, where its checks still pass, tests the cell.
@@ -309,19 +323,49 @@ class Planner:
 
     def _reservation_refuses(self, c: Case) -> str | None:
         """"blocks" or "capacity" when a reservation refuses the case, else None."""
-        oid = c.instance.data["id"]
+        oid = c.instance.data["id"] if c.instance else None
+        before, after = (c.instance.data if c.instance else None), self._after(c)
+
+        def held(r: Any, data: dict[str, Any] | None) -> Any:
+            tr = self.d.transitions[r.on]
+            return self._key(r, c.obj, data) if data is not None and data.get(tr.field) in r.while_in else None
         for r in self.d.reservations.values():
-            if c.action in r.blocks and self._holders(r, oid):
+            if oid is not None and c.action in r.blocks and self._holders(r, oid):
                 return "blocks"
-            tr = self.d.transitions.get(r.on)
-            if r.on != c.obj or tr is None or r.capacity is None:
+            if r.on != c.obj or r.on not in self.d.transitions or r.capacity is None:
                 continue
-            before, after = c.instance.data.get(tr.field), c.expect.get("to") or c.instance.data.get(tr.field)
-            if before not in r.while_in and after in r.while_in:
-                key = self._key(r, c.obj, c.instance.data)
-                if key is not None and len(self._holders(r, key, but=oid)) >= r.capacity:
-                    return "capacity"
+            key = held(r, after)
+            if key is not None and key != held(r, before) and len(self._holders(r, key, but=oid)) >= r.capacity:
+                return "capacity"
         return None
+
+    def _after(self, c: Case) -> dict[str, Any]:
+        """The object as the case's action leaves it: what it is made with, its new stage, then its effects."""
+        from ..expr import EvalError, evaluate
+        a, tr = self.d.actions[c.action], self.d.transitions.get(c.obj)
+        was = c.instance.data if c.instance else {}
+        own = set(self.d.objects[c.obj].properties) | {n for n, l in self.d.links.items() if l.from_ == c.obj}
+        out = {**was, **({k: v for k, v in c.params.items() if k in own} if a.creates else {})}
+        if tr is not None and c.expect.get("to"):
+            out[tr.field] = c.expect["to"]
+        view = self._view(c.obj, was)
+        for key, v in ((k, v) for e in a.effects for k, v in (e.set or {}).items()):
+            if isinstance(v, str):
+                try:
+                    v = evaluate(parse(v), self.interp._env(view, c.actor or self.w.actors[c.role], c.params))
+                except EvalError:                           # the gate refuses the action
+                    continue
+            out[key.split(".", 1)[-1]] = v
+        return out
+
+    def _with_stages(self, cases: list[Case]) -> list[Case]:
+        """Where an effect sets the stage, the case expects that stage, not the matrix's."""
+        for c in cases:
+            tr = self.d.transitions.get(c.obj)
+            if tr is not None and c.expect.get("status") == "ok" and any(
+                    k.split(".", 1)[-1] == tr.field for e in self.d.actions[c.action].effects for k in (e.set or {})):
+                c.expect = {**c.expect, "to": self._after(c).get(tr.field)}
+        return cases
 
     # -- approvals (ADR-0066 §2) -------------------------------------------------------------------
     def _with_approvals(self, cases: list[Case]) -> list[Case]:
@@ -446,11 +490,10 @@ class Planner:
                 if cell["status"] != "ok":
                     continue
                 for inst in self.w.in_state(obj, state):
-                    if done or not self.actor_ok(name, a, role, inst) or self.rule_refusing(name, a, role, inst) \
-                            or self.first_failing(a, inst.data, role) is None:
+                    if done or not self.actor_ok(name, a, role, inst, rules=False) or self.passes(name, a, role, inst, base):
                         continue
                     for fit in self.fitted(a, inst, role, base):    # params read off the target
-                        if self.first_failing(a, inst.data, role, fit) is None:
+                        if self.passes(name, a, role, inst, fit):
                             tag = ",".join(f"{k}={v}" for k, v in fit.items() if base.get(k) != v)
                             out.append(Case(f"admit:{obj}.{state}.{name}.{role}@{inst.data['id']}:{tag}", "param",
                                             obj, state, name, role, inst, fit, cell))
@@ -458,7 +501,7 @@ class Planner:
                             break
                     for p, spec in ([] if done else strings):
                         hit = next((v for v in self._candidates(spec) if v != base.get(p)
-                                    and self.first_failing(a, inst.data, role, {**base, p: v}) is None), None)
+                                    and self.passes(name, a, role, inst, {**base, p: v})), None)
                         if hit is not None:
                             out.append(Case(f"admit:{obj}.{state}.{name}.{role}@{inst.data['id']}:{p}={hit}", "param",
                                             obj, state, name, role, inst, {**base, p: hit}, cell))
@@ -467,7 +510,7 @@ class Planner:
                     for k, spec in ([] if done else props):    # or one property of the object, keeping every invariant
                         for v in self._candidates(spec):
                             data = {**inst.data, k: v}
-                            if v == inst.data.get(k) or self.first_failing(a, data, role) is not None \
+                            if v == inst.data.get(k) or not self.passes(name, a, role, Instance(inst.obj, inst.id, data, inst.path), base) \
                                     or self.interp.violated_invariants(obj, data, self.lookup):
                                 continue
                             out.append(Case(f"admit:{obj}.{state}.{name}.{role}@{inst.data['id']}:{k}={v}", "param", obj,
@@ -528,16 +571,19 @@ class Planner:
                 if cell["status"] != "ok":
                     continue
                 for k, inst in enumerate(self.w.in_state(obj, state)):
-                    if not self.actor_ok(name, a, role, inst):
+                    if not self.actor_ok(name, a, role, inst, rules=False):
                         continue
+                    ruled_out = self.rule_refusing(name, a, role, inst, params=base)
                     for p, spec in finite:
                         for v in self._candidates(spec):
                             v = [v] if spec.many else v
                             if v == base[p]:
                                 continue
                             params = {**base, p: v}
-                            pre = self.first_failing(a, inst.data, role, params)
-                            expect = {"status": "denied", "code": pre} if pre else cell
+                            if ruled_out and self.rule_refusing(name, a, role, inst, params=params):
+                                continue                       # the cell's own case shows this refusal
+                            why = self.refusing(name, a, role, inst, params)
+                            expect = {"status": "denied", "code": why} if why else cell
                             out.append(Case(f"param:{obj}.{state}.{name}.{role}@{inst.data['id']}:{p}={v}", "param",
                                             obj, state, name, role, inst, params, expect))
         return out
@@ -569,7 +615,7 @@ class Planner:
                 for inst in self.w.in_state(obj, state):
                     for data, params in self._variants(a, pre, inst.data):
                         cand = inst if data is inst.data else Instance(inst.obj, inst.id, data, inst.path)
-                        if (self.actor_ok(name, a, role, cand) and self.first_failing(a, data, role, params) == pre.id
+                        if (self.actor_ok(name, a, role, cand, params=params) and self.first_failing(a, data, role, params) == pre.id
                                 and not self.interp.violated_invariants(obj, data, self.lookup)):
                             return state, role, cand, params
         return None
@@ -728,7 +774,7 @@ class Planner:
                     else:
                         params = {**params, attr: v}
                     cand = Instance(inst.obj, inst.id, data, inst.path)
-                    if not self.actor_ok(name, a, role, cand) or self.interp.violated_invariants(obj, data, self.lookup):
+                    if not self.actor_ok(name, a, role, cand, params=params) or self.interp.violated_invariants(obj, data, self.lookup):
                         continue
                     failing = self.first_failing(a, data, role, params)
                     if failing is not None and failing != pre.id:
@@ -745,10 +791,10 @@ class Planner:
         tr = self.d.transitions.get(obj)
         for role in self.w.actors:
             cid = f"create:{name}.{role}"
-            if not self.actor_ok(name, a, role, None):
+            if not self.actor_ok(name, a, role, None, rules=False):
                 expect: dict[str, Any] = {"status": "denied", "code": "actor"}
-            elif pre := self.first_failing(a, {}, role):
-                expect = {"status": "denied", "code": pre}
+            elif why := self.refusing(name, a, role, None, self.params(a)):
+                expect = {"status": "denied", "code": why}
             else:
                 expect = {"status": "ok", "to": tr.initial if tr else None}
             out.append(Case(cid, "create", obj, None, name, role, None, self.params(a), expect))

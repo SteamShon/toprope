@@ -37,7 +37,11 @@ No link has a verdict yet: every row of the README
 - **TLC on optional params**: each is tried left out and given, in actions, creation and operations, so a break that needs one is found. A link
   that names an object of another type leads nowhere, as in the interpreter. TLC no longer tells states apart by the last move, which cuts
   the self domains' states (Authoring 3,185 → 176). A run stops after 10 minutes (`not checked`), which an action with four or more optional
-  params that something reads can reach; checking one invariant at a time (*Next*, d) is what would shorten it.
+  params that something reads can reach; checking one invariant at a time (*Next*, c) is what would shorten it (#412).
+- **The harness on correct declarations**: it no longer stops, or reports a fault, where an outcome rule reads a param, a rule or a reservation
+  refuses a creation, an effect sets the stage, a check leads back to objects of its own type, or a sum counts an object the harness made.
+  A declaration with a reservation that has a capacity, or such a check, now runs each case in a world of its own. About 3,000 random
+  declarations give no such finding.
 
 ## Shipped in `v0.6.0`
 
@@ -175,9 +179,9 @@ Not started. Plans: [`roadmap.md`](roadmap.md).
 ## Next
 
 **The order of the tool's own work** (2026-12-29): first what says "no problem" over a problem, then what reports a problem that is not there,
-then what checks more. (a) The harness's stop and false findings on `check` rules over params; (b) a fan-out that skips an object not recorded,
-which needs a decision; (c) the breaks TLC finds and the harness does not, with the replays that say `model mismatch` (10); (d) approvals in TLC
-and one invariant at a time (3); (e) `v0.7.0`; (f) the proxy's items under *Left from reviews*. The rest waits on the researcher (1, 2, 4, 5)
+then what checks more. (a) A fan-out that skips an object not recorded,
+which needs a decision; (b) the breaks TLC finds and the harness does not, with the replays that say `model mismatch` (10); (c) approvals in TLC
+and one invariant at a time (3); (d) `v0.7.0`; (e) the proxy's items under *Left from reviews*. The rest waits on the researcher (1, 2, 4, 5)
 or on a domain that needs it (6 to 9).
 
 1. Make `tla` and `cla` required checks (`v0.2.0` is released and tagged).
@@ -233,10 +237,6 @@ or later work.
   model such keys (`not checked`).
 - **Replaying TLC's traces** (same review): an aggregate invariant broken by an operation's step, a reaction or a timer, and a fan-out over a
   kept list that is not in the world's order, are reported as `model mismatch`, where TLC's break is real. It does not pass either way.
-- **The harness stops on a `check` rule over a param** (found 2026-12-29 by ADR-0077's review): with the default levels, `toprope-harness`
-  raises "an agent caller needs a principal and a grant" for a declaration that has one. `model,execution` alone run. Older than `sum`.
-- **False harness findings, older than `sum`** (found by the same review): a policy `check` over a param gives `param:` findings on a correct
-  declaration, and so does a kept list (`target.store.products`) together with a reservation.
 - **An operation's fan-out** (found 2026-12-29 with ADR-0077's first point): `for_each` over a many-link leaves out an object that is
   not recorded, takes the step for the others, and says nothing. A quantifier now refuses there; the fan-out needs its own decision.
 - **ADR-0076's code** (review 2026-12-29): the question tool's description and example name every declared property, also one a

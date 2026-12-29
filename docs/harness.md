@@ -47,6 +47,9 @@ uv run toprope-harness --composition self.composition.yaml --regen-check
 Each case runs on its own clone of a world instance (`<id>~h<n>`), so cases never
 interfere. Setup loads clones as fixtures and is not under test. Every action and read under
 test goes through the level's own surface, which for MCP means the generated tools.
+A declaration runs each case in a world of its own instead, with the case's object in the place of its example, where a clone would count
+twice or use up another case's claim: a check asks for another object's `referrers()` or leads back to its own type
+(`target.store.products`), or a reservation has a `capacity`.
 
 A finding (a failing cell test, an invariant violation, a parity, replay or race failure, a
 failing flow, or an exploration counterexample) fails the run. Coverage gaps are reported
