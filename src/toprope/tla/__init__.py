@@ -120,6 +120,12 @@ OpAny(l, P(_)) == IF Tag(l) # "l" THEN E ELSE LET s == Preds(l, P) IN
 OpCountP(l, P(_)) == IF Tag(l) # "l" THEN E ELSE LET s == Preds(l, P) IN
                      IF \E k \in 1..Len(s) : NotBool(s[k]) THEN E
                      ELSE I(Cardinality({k \in 1..Len(s) : s[k] = B(TRUE)}))
+RECURSIVE SumFrom(_, _)
+SumFrom(s, k) == IF k > Len(s) THEN I(0) ELSE IF IsInt(s[k]) THEN OpAdd(s[k], SumFrom(s, k + 1)) ELSE E
+Again(l, k) == Tag(l[2][k]) = "r" /\ \E j \in 1..(k - 1) : Tag(l[2][j]) = "r" /\ Get(l[2][j][2], "id") = Get(l[2][k][2], "id")
+OpSum(l, Val(_), P(_)) == IF Tag(l) # "l" THEN E ELSE LET s == Preds(l, P) IN
+                          SumFrom([k \in 1..Len(l[2]) |-> IF NotBool(s[k]) THEN E
+                                   ELSE IF s[k] = B(FALSE) \/ Again(l, k) THEN I(0) ELSE Val(l[2][k])], 1)
 Names(r, l, sid) == LET v == Get(r, l) IN v = sid \/ (Tag(v) = "l" /\ \E k \in 1..Len(v[2]) : v[2][k] = sid)
 Ids(v) == [k \in 1..Len(v[2]) |-> IF Tag(v[2][k]) = "r" THEN Get(v[2][k][2], "id")[2] ELSE v[2][k][2]]
 Refs(F, ids, l, sid) == LET sel == SelectSeq(ids, LAMBDA x : x \in DOMAIN F /\ Names(F[x], l, sid))
@@ -170,12 +176,17 @@ def tla_str(s: str) -> str:
     return '"u:' + s.encode().hex() + '"'
 
 
+MOST = 2 ** 31 - 1        # TLC's whole numbers are 32 bits
+
+
 def value(v: Any) -> str:
     """A Python value as a tagged TLA+ value."""
     if v is None:
         return "N"
     if isinstance(v, bool):
         return f"B({'TRUE' if v else 'FALSE'})"
+    if isinstance(v, (int, float)) and abs(v) > MOST and v == v // 1:
+        raise Unsupported(f"the number {v:.0f}, which TLC cannot hold (over {MOST})", gap="large-number")
     if isinstance(v, int):
         return f"I({v})"
     if isinstance(v, float):
@@ -247,21 +258,24 @@ class Expr:
                 return "T(0)"                                # the harness's clock, frozen
             case Call("days_since", [x]):
                 return f"DaysSince({self.node(x)})"
-            case Call(name, args) if self.joint and (name in ("all", "any") or (name == "count" and len(args) == 3)):
+            case Call(name, args) if self.joint and (name in ("all", "any", "sum") or (name == "count" and len(args) == 3)):
                 from ..expr.eval import bound_name
                 b = bound_name(n)
-                if b is None or len(args) != 3:
+                if b is None:
                     raise Unsupported(f"the quantifier {name}() without a bare name", gap="quantifier-not-bare")
                 var = f"q_{ident(b)}_{len(self.bound)}"
                 sub = Expr(self.d, self.obj, self.actor, self.params, self.joint, {**self.bound, b: var},
                            self.objvar, self.old)
-                op = {"all": "OpAll", "any": "OpAny", "count": "OpCountP"}[name]
+                op = {"all": "OpAll", "any": "OpAny", "count": "OpCountP", "sum": "OpSum"}[name]
                 xs = self.node(args[0])                    # over a many-link: an error when an object is not there
                 src = args[0]
                 if isinstance(src, Path) and xs.startswith("LinkMany("):
                     xs = f"LinkWhole({xs[len('LinkMany('):-1]}, Ids_{ident(self.d.links[src.attrs[0]].to)})"
                 elif isinstance(src, Path) and src.root in self.bound and src.attrs and src.attrs[-1] in self.d.links:
                     raise Unsupported(f"the path {src.dotted()} (a link of a bound item)", gap="bound-item-link-path")
+                if name == "sum":
+                    p = sub.node(args[3]) if len(args) == 4 else "B(TRUE)"
+                    return f"OpSum({xs}, LAMBDA {var} : {sub.node(args[2])}, LAMBDA {var} : {p})"
                 return f"{op}({xs}, LAMBDA {var} : {sub.node(args[2])})"
             case Call("referrers", [Literal(link)]) if self.joint and isinstance(link, str) and link in self.d.links:
                 src = self.d.links[link].from_

@@ -16,7 +16,9 @@ from datetime import datetime, timezone
 from typing import Any
 
 from ..decl.models import Action, ActorRule, Deny, Domain, Invariant
-from ..expr import Env, EvalError, Linked, NotRecorded, evaluate, parse, paths_read
+from ..expr import Call, Env, EvalError, Linked, NotRecorded, Path, evaluate, parse, paths_read
+from ..expr.eval import bound_name
+from ..expr.text import nodes, unparse
 from ..errors import fixed
 from ..kernel import service as kernel_service
 from . import refusals
@@ -159,11 +161,40 @@ class Interpreter:
                 value = evaluate(p, env)
             except EvalError:
                 continue
+            if isinstance(value, (Linked, ObjectView)) and len(value):     # linked objects, not a value to show
+                continue
             owner = self._owner(obj, p.attrs) if obj is not None else None
             if (owner is not None and actor is not None and self.may_read is not None
                     and not self.may_read(owner[0], owner[1], actor, principal)):
                 value = refusals.Hidden(self._readers(*owner))
             out.append((p.dotted(), value))
+        return out + self._sums(check, env, obj, actor, principal)
+
+    def _sums(self, check: str, env: Env, obj: str | None, actor: Actor | None,
+              principal: Actor | None) -> list[tuple[str, Any]]:
+        """What each `sum()` of the check comes to, for one who may read all it adds (ADR-0077 §4)."""
+        from ..decl.validate import _item_type
+        out: list[tuple[str, Any]] = []
+        for n in dict.fromkeys(nodes(self._expr(check))):
+            if not (isinstance(n, Call) and n.name == "sum" and (b := bound_name(n)) is not None):
+                continue
+            item = _item_type(self.d, n.args[0], obj, {})
+            if item is None:
+                continue                                         # inside another quantifier: no one number
+            if actor is not None and self.may_read is not None:
+                read = [(item, None), *(self._owner(item, p.attrs) for a in n.args[2:] for p in nodes(a)
+                                        if isinstance(p, Path) and p.root == b and p.attrs)]
+                if isinstance(n.args[0], Path) and obj is not None:      # each object on the way to the list
+                    cur = obj
+                    for a in n.args[0].attrs:
+                        read.append((cur, None))
+                        cur = self.d.links[a].to
+                if not all(self.may_read(t, p, actor, principal) for t, p in read):              # type: ignore[arg-type]
+                    continue
+            try:
+                out.append((unparse(n), evaluate(n, env)))
+            except EvalError:
+                continue
         return out
 
     def _not_recorded(self, reason: str, check: str, env: Env, actor: Actor | None,

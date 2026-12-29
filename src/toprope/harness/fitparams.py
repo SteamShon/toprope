@@ -16,6 +16,7 @@ from ..expr import EvalError, evaluate, parse, paths_read
 from ..expr.ast import Compare, Logical, Not, Path
 
 MAX_VARIANTS = 12
+HIGH = 2 ** 40           # as far as a limit is looked for
 
 
 def _compares(node: Any):

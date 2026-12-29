@@ -55,6 +55,9 @@ def mutants(d: Domain) -> Iterator[Mutant]:
         for k, p in enumerate(a.preconditions):
             out.append(make(f"skip-precondition:{name}.{p.id}", f"{name} does not check {p.id}",
                             lambda r, n=name, k=k: r["actions"][n]["preconditions"].pop(k)))
+            for of, text in _short_sums(d, a.object_type, p.check):
+                out.append(make(f"short-sum:{name}.{p.id}", f"{name}: the sum of {p.id} leaves out {of}",
+                                lambda r, n=name, k=k, text=text: r["actions"][n]["preconditions"][k].update(check=text)))
         roles = [r.role if isinstance(r, ActorRule) else r for r in a.actor]
         if len(roles) > 1:
             for k, role in enumerate(roles):
@@ -95,11 +98,42 @@ def mutants(d: Domain) -> Iterator[Mutant]:
     yield from (m for m in out if m is not None)
 
 
+def _short_sums(d: Domain, obj: str | None, check: str) -> list[tuple[str, str]]:
+    """The check with one object left out of its sums (ADR-0077 §4), and that object: the last example of
+    the type each adds. One that no case notices has too few objects in its examples."""
+    from ..decl.validate import _item_type
+    from ..expr import parse
+    from ..expr.ast import Call, Compare, Literal, Logical, Path
+    from ..expr.eval import bound_name
+    from ..expr.text import rewrite, unparse
+    left: list[str] = []
+
+    def short(n: Any) -> Any:
+        if not (isinstance(n, Call) and n.name == "sum" and (b := bound_name(n)) is not None):
+            return n
+        item = _item_type(d, n.args[0], obj, {})
+        ids = [fx[item]["id"] for fx in d.world.fixtures if item in fx]
+        if not ids:
+            return n
+        left.append(ids[-1])
+        other = Compare("!=", Path(b, ("id",)), Literal(ids[-1]))
+        return Call("sum", (*n.args[:3], other if len(n.args) == 3 else Logical("and", n.args[3], other)))
+    text = unparse(rewrite(parse(check), short))
+    return [(", ".join(dict.fromkeys(left)), text)] if left else []
+
+
 def _set(raw: dict[str, Any], path: list[str], value: Any) -> None:
     node = raw
     for key in path[:-1]:
         node = node[key]
     node[path[-1]] = value
+
+
+def _words_only(f: Any) -> bool:
+    """A parity finding whose levels decided the same and say it in other words: a refusal quotes its
+    check, so a changed check always shows there, whether or not a case tells the two apart."""
+    said = [x for x in (f.detail or {}).values() if isinstance(x, dict) and "status" in x] if f.kind == "parity" else []
+    return len(said) > 1 and all({**x, "reason": None} == {**said[0], "reason": None} for x in said)
 
 
 def run_mutants(d: Domain, *, limit: int | None = None, **harness_kw: Any) -> dict[str, Any]:
@@ -113,10 +147,11 @@ def run_mutants(d: Domain, *, limit: int | None = None, **harness_kw: Any) -> di
         r = Harness(d, levels=("model", "execution"), implementation=m.implementation, **harness_kw).run(
             explore_examples=0, races=False)
         row = {"mutant": m.id, "break": m.description}
-        if r.ok:
+        found = [f for f in r.findings if not (m.id.startswith("short-sum:") and _words_only(f))]
+        if not found:
             survived.append(row)
         else:
-            row["caught_by"] = sorted({f.kind for f in r.findings})
+            row["caught_by"] = sorted({f.kind for f in found})
             killed.append(row)
     total = len(killed) + len(survived)
     return {"total": total, "killed": killed, "survived": survived,

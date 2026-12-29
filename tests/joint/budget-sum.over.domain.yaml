@@ -1,0 +1,39 @@
+domain: budget-sum
+version: 1
+purpose:
+  problem: "A cross invariant over a sum (ADR-0077): two campaigns, each raised to at most 2, so TLC must find that the sum reaches 4 , past the 3 this one allows."
+roles: [buyer]
+objects:
+  Account:
+    description: An account that pays for its campaigns.
+    properties:
+      name: {type: string}
+  Campaign:
+    description: A campaign with a budget.
+    properties:
+      budget: {type: integer}
+      base: {type: integer}
+links:
+  campaigns: {from: Account, to: Campaign, cardinality: one-to-many}
+actions:
+  raise_budget:
+    description: Raise a campaign's budget by one.
+    actor: [buyer]
+    target: Campaign
+    preconditions:
+      - id: at-most-two
+        check: target.budget < 2
+        reason: A campaign's budget is at most 2.
+    effects:
+      - set: {target.budget: target.budget + 1}
+invariants:
+  - id: total
+    on: Account
+    scope: cross
+    check: "sum(target.campaigns, c, c.budget - c.base, c.budget > 0) <= 3"
+    reason: The budgets add up to at most 3.
+world:
+  fixtures:
+    - Account: {id: A-1, name: Main, campaigns: [C-1, C-2]}
+    - Campaign: {id: C-1, budget: 0, base: 0}
+    - Campaign: {id: C-2, budget: 1, base: 0}

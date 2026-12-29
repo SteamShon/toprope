@@ -14,7 +14,7 @@ from datetime import datetime
 from typing import Any
 
 from ..decl.models import Action, ActorRule, ByRole, Deny, Domain, Target
-from ..expr import parse, paths_read
+from ..expr import Call, Compare, parse, paths_read
 from ..semantics import refusals
 from ..semantics.interpreter import Interpreter
 from ..semantics.types import Actor, Command, Grant
@@ -100,6 +100,7 @@ class Planner:
     def __init__(self, world: SmallWorld, clock: Callable[[], datetime]):
         self.w, self.d = world, world.domain
         self.interp = Interpreter(self.d, clock)
+        self.limits_not_reached: dict[str, str] = {}      # "<action>.<precondition>" -> the side not found (ADR-0077 §4)
         self._fixtures = {data["id"]: (obj, data) for obj, data in world.fixtures}
         # `referrers()` in a precondition reads the world's objects, as the model it runs on does.
         self.interp.scan = lambda obj: [(data["id"], data) for o, data in world.fixtures if o == obj]
@@ -184,6 +185,7 @@ class Planner:
                 out += self._admit_cases(name, a)
                 out += self._precondition_cases(name, a)
                 out += self._boundary_cases(name, a)
+                out += self._limit_cases(name, a)
                 out += self._stale_cases(name, a)
         return self._with_approvals(self._with_reservations(out))
 
@@ -622,6 +624,58 @@ class Planner:
                     state, role, inst, params, expect = case
                     out.append(Case(f"boundary:{name}.{pre.id}@{v}", "boundary", obj, state, name, role, inst,
                                     params, expect))
+        return out
+
+    def _limit_cases(self, name: str, a: Action) -> list[Case]:
+        """Where a precondition compares a sum (ADR-0077 §4): a number param at the last value the comparison
+        admits and at the next one, on the first instance where the rest of the action holds. The model
+        judges them on the declaration, so a level that adds up otherwise is caught at the limit. A limit
+        with no example of both sides is kept in `limits_not_reached`: a pass says nothing about it."""
+        from ..expr import EvalError, evaluate
+        from ..expr.text import nodes
+        from ..semantics.interpreter import ObjectView
+        from .fitparams import HIGH, _flip, _typed
+        out = []
+        obj = a.object_type
+        numbers = [(p, s) for p, s in a.params.items() if s.type in ("integer", "number") and not s.many and not s.ref]
+        for pre in a.preconditions:
+            limits = [n for n in nodes(parse(pre.check)) if isinstance(n, Compare)
+                      and any(isinstance(x, Call) and x.name == "sum" for x in nodes(n))]
+            sides: dict[bool, Case] = {}
+            for state, role in ((s, r) for s in self._states(obj) for r in self.w.actors) if limits else ():
+                cell = self._cell(obj, state, name, role)
+                if cell["status"] != "ok":
+                    continue
+                for inst in self.w.in_state(obj, state):
+                    if not self.actor_ok(name, a, role, inst) or self.rule_refusing(name, a, role, inst):
+                        continue
+                    view, base = ObjectView(self.d, obj, inst.data, self.lookup), self.params(a)
+
+                    def at(limit: Any, prm: dict[str, Any], view: Any = view, role: str = role) -> Any:
+                        return evaluate(limit, self.interp._env(view, self.w.actors[role], prm))
+                    tries = [base]
+                    for limit in limits:
+                        for p, spec in numbers:
+                            t = _flip(lambda v, p=p, limit=limit: at(limit, {**base, p: v}), 0, HIGH)
+                            tries += [] if t is None else [{**base, p: _typed(spec, v)} for v in (t - 1, t)]
+                    for params in tries:
+                        failing = self.first_failing(a, inst.data, role, params)
+                        if failing not in (None, pre.id) or (failing is None) in sides:
+                            continue
+                        try:                              # it must be the limit that decides, not another part of the check
+                            holds = {at(limit, params) for limit in limits}
+                        except EvalError:
+                            continue
+                        if (failing is None) != (holds == {True}):
+                            continue
+                        tag = ",".join(f"{k}={v}" for k, v in params.items() if base.get(k) != v)
+                        sides[failing is None] = Case(
+                            f"limit:{name}.{pre.id}@{inst.data['id']}:{tag}", "boundary", obj, state, name, role, inst, params,
+                            cell if failing is None else {"status": "denied", "code": pre.id})
+            out += sides.values()
+            if limits and len(sides) < 2:
+                self.limits_not_reached[f"{name}.{pre.id}"] = (
+                    "neither side" if not sides else "nothing it refuses" if True in sides else "nothing it allows")
         return out
 
     def _at(self, name: str, a: Action, pre: Any, root: str, attr: str, v: Any):

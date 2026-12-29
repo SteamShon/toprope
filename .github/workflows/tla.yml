@@ -42,6 +42,8 @@ jobs:
             "examples/two-stores/two-stores.domain.yaml=breaks:Inv_held_seat_is_booked" \
             "tests/tla/two-stores.within-1.domain.yaml=breaks:Inv_held_seat_is_booked" \
             tests/joint/late-view.within-1.domain.yaml \
+            tests/joint/budget-sum.domain.yaml \
+            "tests/joint/budget-sum.over.domain.yaml=breaks:Inv_total" \
             "tests/joint/late-view.domain.yaml=breaks:Inv_view_is_current" \
             "tests/joint/late-view.two-views.domain.yaml=breaks:Inv_view_is_current" \
             "tests/joint/late-view.timer.domain.yaml=breaks:Inv_view_is_current" \

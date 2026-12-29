@@ -63,6 +63,8 @@ sync:
 - Before a call whose rules sum over campaigns, the proxy reads the whole list (ADR-0076) and records what changed, as `--sync` does. If it
   cannot be read whole, the call is refused and nothing is sent. A `<tool>_batch` reads it once, before its first call.
 - Without `before_sums`, `check` prints a warning that such a rule trusts the last `--sync`.
+- **Found while building §1 (2026-12-29), and not decided:** what the gate reads from a server is recorded without its links. A campaign made
+  in the console is then in no account's list, and in no sum, however often the list is read. This section is not built until that is decided.
 - This costs one read of the list per request, in time and server calls, not in tokens.
 - A change in the console between that read and the call is still missed, as it is for the call's own object today.
 

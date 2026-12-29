@@ -84,6 +84,11 @@ command exits 1. Either a case is missing, or the mutant behaves like the declar
 state the harness can build (for example, a precondition that always holds).
 `toprope.harness.mutants.run_mutants(domain)` returns the same report.
 
+Where a precondition limits a `sum()` (ADR-0077), the harness tries a number param at the last value the limit allows and at the
+next one. If the examples have no such pair, a `limit` warning says that the limit was never tried. The mutant `short-sum` leaves the
+last example out of the sum; one that survives means that the examples hold too few objects, or that the one left out adds nothing.
+Both look at preconditions, not at a policy's `check` rules.
+
 ## Cross-check with TLC (ADR-0043)
 ```bash
 uv run toprope-harness --domain my.domain.yaml --tla DIR    # the model level as TLA+, for TLC
