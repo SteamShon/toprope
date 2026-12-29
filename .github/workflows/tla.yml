@@ -52,7 +52,12 @@ jobs:
             "tests/tla/review/njrule.domain.yaml=breaks:Inv_ok_live" \
             "tests/tla/review/resnull1.domain.yaml=breaks:Inv_one" \
             "tests/tla/review/aggjoint.domain.yaml=breaks:Inv_small" \
+            "tests/tla/review/keyset-unsound.domain.yaml=breaks:Inv_one" \
+            "tests/tla/review/statefield2.domain.yaml=breaks:Inv_ok" \
+            "tests/tla/review/dangle.domain.yaml=breaks:Inv_one" \
+            "tests/tla/review/dupsum.domain.yaml=breaks:Inv_tot" \
             tests/tla/review/rescreate.domain.yaml \
+            tests/tla/review/keyset-false.domain.yaml \
             "tests/joint/late-view.domain.yaml=breaks:Inv_view_is_current" \
             "tests/joint/late-view.two-views.domain.yaml=breaks:Inv_view_is_current" \
             "tests/joint/late-view.timer.domain.yaml=breaks:Inv_view_is_current" \

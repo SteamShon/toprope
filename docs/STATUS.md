@@ -32,7 +32,8 @@ No link has a verdict yet: every row of the README
   TLC and the interpreter compute on random expressions. Older faults where TLC said "checked" over a break are fixed: a value set on a
   new object was ignored; a param that only another object's rule, a `check` rule or an operation reads was tried with one value; a `ref`
   never named an object the model made; a left-out move that a modeled guard depends on did not make the check partial; null
-  reservation keys counted as one key.
+  reservation keys, and those of objects not recorded, counted as keys; a reservation was asked with the key from before the step; a param
+  that sets the stage was tried with one value.
 
 ## Shipped in `v0.6.0`
 
@@ -221,6 +222,9 @@ or later work.
 - **Claims of a world whose reservation key goes over two links** (found 2026-12-29 by the review of TLC's limits over a total): the joint
   search loads objects in the order of their ids, so a claim is lost when the object its key goes through comes later. TLC does not
   model such keys (`not checked`).
+- **Replaying TLC's traces** (same review): an aggregate invariant broken by an operation's step, a reaction or a timer, and a fan-out over a
+  kept list that is not in the world's order, are reported as `model mismatch`, where TLC's break is real. It does not pass either way.
+- **TLC never gives an optional param a value** (same review, from the code), so a break that needs one is not found, and the report does not say so.
 - **TLC does not check that a link names an object of the right type** (same review, from the code): the interpreter does.
 - **The harness stops on a `check` rule over a param** (found 2026-12-29 by ADR-0077's review): with the default levels, `toprope-harness`
   raises "an agent caller needs a principal and a grant" for a declaration that has one. `model,execution` alone run. Older than `sum`.

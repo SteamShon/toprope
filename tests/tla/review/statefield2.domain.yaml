@@ -1,0 +1,17 @@
+domain: statefield2
+version: 1
+purpose: {problem: x}
+roles: [clerk]
+objects:
+  Loan: {description: l, properties: {status: {enum: [idle, held, out]}, bad: {type: boolean}, safe: {type: boolean}}}
+actions:
+  force: {description: s, actor: [clerk], target: Loan, params: {to: {enum: [idle, held, out]}}, effects: [{set: {target.status: params.to}}]}
+  spoil: {description: s, actor: [clerk], target: Loan, effects: [{set: {target.bad: true}}]}
+transitions:
+  Loan: {field: status, matrix: {idle: {force: idle, spoil: {deny: no}}, held: {force: held, spoil: held}, out: {force: out, spoil: {deny: no}}}}
+invariants:
+  - {id: ok, on: Loan, check: "target.bad != true or target.safe == true", reason: r}
+world:
+  fixtures:
+    - Loan: {id: L-1, status: idle, bad: false}
+    - Loan: {id: L-2, status: held, bad: false, safe: true}

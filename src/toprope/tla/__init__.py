@@ -124,9 +124,11 @@ OpCountP(l, P(_)) == IF Tag(l) # "l" THEN E ELSE LET s == Preds(l, P) IN
 RECURSIVE SumFrom(_, _)
 SumFrom(s, k) == IF k > Len(s) THEN I(0) ELSE IF IsInt(s[k]) THEN OpAdd(s[k], SumFrom(s, k + 1)) ELSE E
 Again(l, k) == Tag(l[2][k]) = "r" /\ \E j \in 1..(k - 1) : Tag(l[2][j]) = "r" /\ Get(l[2][j][2], "id") = Get(l[2][k][2], "id")
-OpSum(l, Val(_), P(_)) == IF Tag(l) # "l" THEN E ELSE LET s == Preds(l, P) IN
-                          SumFrom([k \in 1..Len(l[2]) |-> IF NotBool(s[k]) THEN E
-                                   ELSE IF s[k] = B(FALSE) \/ Again(l, k) THEN I(0) ELSE Val(l[2][k])], 1)
+SumOf(l, Val(_), P(_), once) == IF Tag(l) # "l" THEN E ELSE LET s == Preds(l, P) IN
+                          SumFrom([k \in 1..Len(l[2]) |-> IF once /\ Again(l, k) THEN I(0) ELSE IF NotBool(s[k]) THEN E
+                                   ELSE IF s[k] = B(FALSE) THEN I(0) ELSE Val(l[2][k])], 1)
+OpSum(l, Val(_), P(_)) == SumOf(l, Val, P, TRUE)
+OpSumEach(l, Val(_), P(_)) == SumOf(l, Val, P, FALSE)
 Names(r, l, sid) == LET v == Get(r, l) IN v = sid \/ (Tag(v) = "l" /\ \E k \in 1..Len(v[2]) : v[2][k] = sid)
 Ids(v) == [k \in 1..Len(v[2]) |-> IF Tag(v[2][k]) = "r" THEN Get(v[2][k][2], "id")[2] ELSE v[2][k][2]]
 Refs(F, ids, l, sid) == IF Tag(sid) # "s" THEN L(<<>>)
@@ -278,7 +280,8 @@ class Expr:
                     xs = f"LinkWhole({xs[len('LinkMany('):-1]}, Ids_{ident(kind)})"
                 if name == "sum":
                     p = sub.node(args[3]) if len(args) == 4 else "B(TRUE)"
-                    return f"OpSum({xs}, LAMBDA {var} : {sub.node(args[2])}, LAMBDA {var} : {p})"
+                    each = "Each" if isinstance(args[0], ListLit) else ""        # of a list written out, each item is added (`_sum`)
+                    return f"OpSum{each}({xs}, LAMBDA {var} : {sub.node(args[2])}, LAMBDA {var} : {p})"
                 return f"{op}({xs}, LAMBDA {var} : {sub.node(args[2])})"
             case Call("referrers", [Literal(link), *of]) if self.joint and isinstance(link, str) and link in self.d.links and len(of) < 2:
                 src = self.d.links[link].from_
@@ -384,6 +387,12 @@ def _made_first(d: Domain, required: dict[str, Any], pvars: dict[str, str], cand
     return out
 
 
+def _ids(d: Domain, obj: str) -> list[str]:
+    """The ids of a type's objects in the model: its fixtures, and the one a creating action makes."""
+    return [data["id"] for fx in d.world.fixtures for o, data in fx.items() if o == obj] + \
+        ([f"new-{obj}"] if any(a.creates == obj for a in d.actions.values()) else [])
+
+
 def _key(d: Domain, rid: str, r: Any) -> str:
     """A reservation's key, of an object `o`. A key that ends on an object is its id (ADR-0062 §2). A claim
     stays on the key it was made with, and the model works the key out again in each state, so a key read
@@ -400,7 +409,11 @@ def _key(d: Domain, rid: str, r: Any) -> str:
                                   "that changes)", gap="reservation-key-path")
             kind = lk.to if link else None
     if isinstance(n, Path) and n.root == "target" and len(n.attrs) == 1:
-        return f"Get(o, {tla_str(n.attrs[0])})"
+        own = f"Get(o, {tla_str(n.attrs[0])})"
+        if kind is None:
+            return own
+        there = " \\cup ".join(f"{{{tla_str(i)}}}" for i in _ids(d, kind)) or "{}"     # an object not there is no key
+        return f"(IF Tag({own}) = \"s\" /\\ {own}[2] \\in ({there}) \\cap DOMAIN obj THEN {own} ELSE N)"
     return Expr(d, r.on, "N", {}, True)(r.key)
 
 
@@ -672,13 +685,12 @@ def _action(d: Domain, name: str, a: Any, tr: Any, actors: dict[str, Any], ids: 
                 if held:
                     pre.append(f"(mv[1] \\notin {{{', '.join(tla_str(st) for st in held)}}} \\/ "
                                f"Pass({ex(rule.requires.check)}))")
+        claims = []
         if joint:                                       # reservations guard the move (ADR-0062 §2)
             for rid, r in sorted(d.reservations.items()):
                 q = ident(rid)
-                w = "{" + ", ".join(tla_str(x) for x in r.while_in) + "}"
                 if r.on == obj and r.capacity is not None and tr is not None:
-                    pre.append(f"(mv[2] \\notin {w} \\/ mv[1] \\in {w} \\/ "
-                               f"Cardinality(Holders_{q}(Key_{q}(o)) \\ {{i}}) < {r.capacity})")
+                    claims.append((q, r.while_in, r.capacity))
                 if name in r.blocks:
                     pre.append(f"Holders_{q}(Get(o, \"id\")) = {{}}")
         sets = {}
@@ -693,6 +705,11 @@ def _action(d: Domain, name: str, a: Any, tr: Any, actors: dict[str, Any], ids: 
         pre += _made_first(d, required, pvars, cands)
         params_rec = "<<" + ", ".join(f"<<{tla_str(p)}, {pvars[p]}>>" for p in required) + ">>"
         sf = tla_str(tr.field) if tr is not None else None
+        for q, while_in, cap in claims:            # a new claim, or one on another key: read off the object as the step leaves it
+            after = f"[obj EXCEPT ![i] = {_set_fields(sf, sets)}][i]"
+            held = f"{{{', '.join(f'S({tla_str(x)})' for x in while_in)}}}"
+            pre.append(f"(LET n == {after} IN Get(n, {sf}) \\notin {held} \\/ (Get(o, {sf}) \\in {held} /\\ Key_{q}(o) = Key_{q}(n))"
+                       f" \\/ Cardinality(Holders_{q}(Key_{q}(n)) \\ {{i}}) < {cap})")
         guard = ([f"Get(o, {sf}) = S(mv[1])"] if sf else []) + [who, *pre, *[f"Tag({v}) # \"e\"" for v in sets.values()]]
         sig = "(" + ", ".join(["i", *(pvars[p] for p in required)]) + ")"
         gate = (f"i \\in DOMAIN obj /\\ \\E mv \\in {{{', '.join(moves)}}} :\n    LET o == obj[i] IN\n    /\\ " +
@@ -1058,6 +1075,7 @@ def _texts(d: Domain, but: Any = None) -> list[str]:
     texts += [i.check for i in d.invariants]
     texts += [r.requires.check for r in d.rules.values() if isinstance(r.requires, RuleCheck)]
     texts += [r.key for r in d.reservations.values()]
+    texts += [tr.field for tr in d.transitions.values()]         # the matrix, timers and reservations read the stage
     for x in d.reactions.values():
         texts += [x.when, x.to]
     for h in d.handoffs.values():

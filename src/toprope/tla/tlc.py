@@ -54,6 +54,12 @@ def reads(d: Domain, obj: str, src: str) -> set[str]:
     return out
 
 
+def _param_type(op: Any, src: str | None) -> str | None:
+    """The object type of an operation's param, named as `params.p`."""
+    m = re.fullmatch(r"\s*params\.([A-Za-z_][A-Za-z0-9_]*)\s*", src or "")
+    return op.params[m.group(1)].ref if m and m.group(1) in op.params else None
+
+
 def _drives(d: Domain, left_out: Any) -> dict[str, set[str]]:
     """For each object type, the types whose state decides whether, and how, a modeled move writes it: what its
     actions' guards and effects read, the reservations they meet, and what sets a reaction, timer or operation off."""
@@ -79,6 +85,10 @@ def _drives(d: Domain, left_out: Any) -> dict[str, set[str]]:
             if any(s.do == name for s in op.steps):
                 got |= {p.ref for p in op.params.values() if p.ref is not None}
                 got |= {d.actions[s.do].object_type for s in op.steps if s.do in d.actions}
+                for s in op.steps:                  # a fan-out's list, along each link of its path
+                    of = _param_type(op, s.from_)
+                    if s.for_each is not None:
+                        got |= reads(d, of, s.for_each) if of is not None else set(d.objects)
         out.setdefault(obj, set()).update(got)
     return out
 

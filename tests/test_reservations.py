@@ -113,7 +113,7 @@ def test_the_joint_tla_export_guards_moves_with_the_reservation():
     from toprope.tla import export
     e = export(load_domain(LIB))
     assert "Holders_on_loan(k) ==" in e.module and 'Holders_on_loan(Get(o, "id")) = {}' in e.module
-    assert "Cardinality(Holders_on_loan(Key_on_loan(o)) \\ {i}) < 1" in e.module
+    assert "Cardinality(Holders_on_loan(Key_on_loan(n)) \\ {i}) < 1" in e.module
     assert e.left_out == {"reservation on-loan": "its claims and blocks are modeled; a key closed by a blocks "
                                                  "action is not"}
 

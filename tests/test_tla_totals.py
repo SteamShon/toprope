@@ -126,3 +126,29 @@ def test_params_that_an_operation_or_a_rule_reads_keep_their_values():
 def test_a_ref_can_name_an_object_the_model_made_once_it_is_made():
     _, e = found("fresh")
     assert 'S("new-Account")' in line(e, "Step_move") and '(p_to # S("new-Account") \\/ "new-Account" \\in DOMAIN obj)' in e.module
+
+
+def test_a_fan_outs_list_is_followed_along_its_links():
+    d, e = found("opdrive")                          # `for_each: target.lead.campaigns`; `relink`, left out, sets that list
+    assert partial(d, e) == {"vip-live": ["relink"]}
+
+
+def test_a_reservation_is_asked_with_the_key_the_step_leaves():
+    for name in ("keyset-unsound", "keyset-false"):  # `take` sets the key and claims it in one step
+        step = found(name)[1].module.split("\nDo_take_clerk")[1].split("\nStep_")[0]
+        assert "Key_one_per_book(n)" in step and "[obj EXCEPT ![i] = " in step
+
+
+def test_a_param_that_sets_the_stage_keeps_its_values():
+    _, e = found("statefield2")                      # no expression names the stage; the matrix reads it
+    assert 'S("held")' in line(e, "Step_force")
+
+
+def test_a_key_that_names_an_object_not_there_holds_nothing():
+    _, e = found("dangle")
+    assert "\\cap DOMAIN obj THEN Get(o, \"book\") ELSE N" in line(e, "Key_")
+
+
+def test_a_list_written_out_adds_each_of_its_items():
+    _, e = found("dupsum")                           # sum([target.a, target.b], …), and both name one object
+    assert "OpSumEach(" in line(e, "Holds_")

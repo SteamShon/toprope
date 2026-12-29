@@ -68,7 +68,8 @@ def items(r, scope):
     if r.random() < .1:                             # a list written out: what its items are is not told
         path, t = obj(r, scope)
         if path:
-            return f"[{path}]", t
+            other, _ = obj(r, scope, t)
+            return r.choice([f"[{path}]", f"[{path}, {other}]", f"[{path}, {path}]"]) if other else f"[{path}]", t
     if r.random() < .5:
         for _ in range(20):
             path, t = obj(r, scope)

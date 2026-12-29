@@ -1,0 +1,23 @@
+domain: dangle
+version: 1
+purpose: {problem: x}
+roles: [clerk]
+objects:
+  Book: {description: r, properties: {name: {type: string}}}
+  Loan: {description: l, properties: {status: {enum: [idle, out]}, mate: {type: string}}}
+links:
+  book: {from: Loan, to: Book, cardinality: many-to-one}
+  pair: {from: Book, to: Loan, cardinality: one-to-many}
+actions:
+  take: {description: s, actor: [clerk], target: Loan}
+transitions:
+  Loan: {field: status, matrix: {idle: {take: out}, out: {take: {deny: out}}}}
+reservations:
+  one-per-book: {on: Loan, key: target.book, while_in: [out], capacity: 1}
+invariants:
+  - {id: one, on: Book, scope: cross, check: "count(target.pair, l, l.status == 'out') <= 1", reason: r}
+world:
+  fixtures:
+    - Book: {id: B-1, pair: [L-1, L-2]}
+    - Loan: {id: L-1, book: B-9, status: idle}
+    - Loan: {id: L-2, book: B-9, status: idle}
