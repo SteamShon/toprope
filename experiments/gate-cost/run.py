@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any
 
 import yaml
-from grade import SETUPS, grade, report, tasks
+from grade import BATCHED, SETUPS, grade, report, tasks
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
@@ -34,6 +34,7 @@ ROLE = ("You manage ad campaign budgets for a team, with the tools you have. Do 
 SECONDS = 300          # for one run; one that takes longer is stopped and counts as not finished
 AGENT_USD = 1.0        # for one agent
 TOOLS = {"list_campaigns", "get_campaign", "change_daily_budget"}
+BATCH = "change_daily_budget_batch"
 
 
 def prepare(folder: Path, task: dict[str, Any], setup: str) -> list[dict[str, Any]]:
@@ -58,6 +59,7 @@ def prepare(folder: Path, task: dict[str, Any], setup: str) -> list[dict[str, An
         "upstream": {"command": SERVER, "pass_env": ["GATE_COST_STATE"]},
         "tools": {"change_daily_budget": {
                       "action": "change_budget", "target": "campaign_id", "load": "get_campaign",
+                      **({"batch": True} if setup in BATCHED else {}),
                       "result": {"daily_budget": "integer", "raised_today": "boolean"},
                       "read_back": {"tool": "get_campaign", "done": "answer.last_change == params.change",
                                     "settle_after": "2s"}},
@@ -89,10 +91,10 @@ def claude(folder: Path, i: int, server: dict[str, Any], prompt: str, system: st
             with suppress(ProcessLookupError):
                 os.killpg(p.pid, signal.SIGKILL)
             p.wait()
-    return read_transcript(log.read_text())
+    return read_transcript(log.read_text(), TOOLS | {BATCH} if "-batch-" in folder.name else TOOLS)
 
 
-def read_transcript(text: str) -> dict[str, Any]:
+def read_transcript(text: str, tools: set[str] = TOOLS) -> dict[str, Any]:
     """`stopped` is why the agent did not finish, if so; `invalid` is a fault that is not the agent's."""
     lines = []
     for x in text.splitlines():
@@ -103,7 +105,7 @@ def read_transcript(text: str) -> dict[str, Any]:
     got = {t.removeprefix("mcp__ads__") for t in init.get("tools", [])}
     u = (end or {}).get("usage") or {}
     invalid = None
-    if got != TOOLS:
+    if got != tools:
         invalid = f"the agent had other tools: {sorted(got)}"
     elif end and end.get("is_error") and end.get("subtype") == "success":
         invalid = f"no answer from the model: {str(end.get('result'))[:200]}"
@@ -125,7 +127,7 @@ def resolve_often(server: dict[str, Any], done: threading.Event, every: float = 
 def one(out: Path, name: str, task: dict[str, Any], setup: str, n: int, agent: Any = claude, model: str | None = None) -> dict[str, Any]:
     folder = out / "raw" / f"{name}-{setup}-{n}-{time.time_ns()}"
     servers = prepare(folder, task, setup)
-    system = ROLE if setup == "gate" else f"{ROLE}\n\n{(HERE / 'rules.md').read_text()}"
+    system = ROLE if setup.startswith("gate") else f"{ROLE}\n\n{(HERE / 'rules.md').read_text()}"
     done = threading.Event()
     resolver = threading.Thread(target=resolve_often, args=(servers[0], done))
     if setup != "prompt" and task.get("lose"):
@@ -158,7 +160,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--at-once", type=int, default=3)
     ap.add_argument("--model")
     ap.add_argument("--only", nargs="*", help="only these tasks")
-    ap.add_argument("--setups", nargs="*", choices=SETUPS, default=list(SETUPS), help="only these setups")
+    ap.add_argument("--setups", nargs="*", choices=SETUPS + BATCHED, default=list(SETUPS), help="only these setups")
     ap.add_argument("--seed", type=int, default=1)
     a = ap.parse_args(argv)
     out = a.out.expanduser().resolve()

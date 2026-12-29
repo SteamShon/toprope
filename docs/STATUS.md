@@ -192,9 +192,9 @@ Not started. Plans: [`roadmap.md`](roadmap.md).
     broken rule. The one task where the gate did worse, a call that got no answer, is fixed: the proxy reads it
     back by itself, and with `settle_after` it also settles that it did not happen (5 of 40 runs right before,
     40 of 40 after). All eight tasks were then measured again: right in 160 of 160 runs
-    behind the gate. One request for many calls ([ADR-0075](adr/0075-several-calls-in-one-request.md)) is built and
-    not measured yet; a prototype brought the gate's cost on bulk changes to about none. Next, measure it
-    (it needs a budget), then reads made for a task, and `sum`.
+    behind the gate. One request for many calls ([ADR-0075](adr/0075-several-calls-in-one-request.md)) is built
+    and measured: with the rules only in the gate, bulk changes cost 52% less than with a prompt alone (large
+    model; small: 29%), and no rule was broken in 60 runs. Next, reads made for a task, and `sum`.
 
 ## Left from reviews
 

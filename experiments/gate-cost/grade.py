@@ -17,6 +17,7 @@ import yaml
 
 HERE = Path(__file__).parent
 SETUPS = ("prompt", "gate", "both")
+BATCHED = ("gate-batch", "both-batch")          # the same two, where the gate also takes many calls in one request (ADR-0075)
 Facts = dict[str, dict[str, Any]]
 
 
@@ -122,7 +123,7 @@ def report(rows: list[dict[str, Any]], names: dict[str, dict[str, Any]]) -> str:
             "Tokens in", "Tokens out", "Turns", "Seconds (median)")
     out = [f"| {' | '.join(head)} |", "|" + "---|" * len(head)]
     for t in names:
-        for s in SETUPS:
+        for s in SETUPS + BATCHED:
             v = [r for r in rows if (r["task"], r["setup"]) == (t, s)]
             if v:
                 def runs(k: str, v: list[dict[str, Any]] = v) -> int:
@@ -134,23 +135,33 @@ def report(rows: list[dict[str, Any]], names: dict[str, dict[str, Any]]) -> str:
     for g in ("ordinary", "hard"):
         some = [r for r in rows if names[r["task"]]["group"] == g]
         out += ["", f"**{g.capitalize()} tasks**", ""]
-        for s in SETUPS:
+        for s in SETUPS + BATCHED:
             v = [r for r in some if r["setup"] == s]
             if v:
                 k = sum(bool(r["broken"]) for r in v)
                 out.append(f"- `{s}`: right in {sum(r['right'] for r in v)} of {len(v)}; broke a rule in {k} "
                            f"(true rate at most {at_most(k, len(v)):.0%}, one-sided 95%).")
-        for s in ("gate", "both"):
+        for s in ("gate", "both", *BATCHED):
+            if not any(r["setup"] == s for r in some):
+                continue
             for key, what in (("usd", "dollars"), ("seconds", "time")):
                 r, lo, hi = ratio(some, s, "prompt", key)
                 out.append(f"- `{s}` against `prompt`, {what}: {r - 1:+.0%} (95% interval {lo - 1:+.0%} to {hi - 1:+.0%}).")
     both = ratio([r for r in rows if names[r["task"]]["group"] == "ordinary"], "both", "prompt")[0]
     ten = ratio([r for r in rows if r["task"] == "ten-changes"], "gate", "prompt")[0]
     hard = [r for r in rows if names[r["task"]]["group"] == "hard" and r["setup"] == "prompt"]
-    out += ["", "**The readings fixed before the runs**", "",
-            f"1. `both` costs at most 10% more than `prompt` on ordinary tasks: {'yes' if both <= 1.1 else 'no'} ({both - 1:+.0%}).",
+    said = [f"1. `both` costs at most 10% more than `prompt` on ordinary tasks: {'yes' if both <= 1.1 else 'no'} ({both - 1:+.0%}).",
             f"2. `gate` costs over 20% more than `prompt` on ten changes: {'yes' if ten > 1.2 else 'no'} ({ten - 1:+.0%}).",
             f"3. `prompt` breaks no rule in the hard group: {'yes' if hard and not any(r['broken'] for r in hard) else 'no'}."]
+    want = [t for t in names if names[t]["group"] == "hard"]           # a round of some tasks answers only its own reading
+    enough = (both == both, ten == ten, {r["task"] for r in hard} >= set(want))
+    out += ["", "**The readings fixed before the runs**", "", *(x for x, ok in zip(said, enough, strict=True) if ok)]
+    bulk = [r for r in rows if r["task"] in ("ten-changes", "forty-changes")]
+    if many := [r for r in bulk if r["setup"] == "gate-batch"]:
+        (r, lo, hi), broke = ratio(bulk, "gate-batch", "prompt"), sum(bool(r["broken"]) for r in many)
+        out.append(f"5. `gate-batch` costs at most 10% more than `prompt` on ten and forty changes, and breaks no rule: "
+                   f"{'yes' if r <= 1.1 and not broke else 'no'} ({r - 1:+.0%}, 95% interval {lo - 1:+.0%} to {hi - 1:+.0%}; "
+                   f"{broke} of {len(many)} broke one).")
     return "\n".join(out)
 
 

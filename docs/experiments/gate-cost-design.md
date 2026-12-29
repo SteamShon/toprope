@@ -80,6 +80,12 @@ repeats, 240 runs, since the $40 leaves about $11. It is read by the same rules 
 whether the fix holds, and whether it changed any other task. With 5 repeats a difference on one task is only a
 hint, so the groups are read, not single tasks.
 
+**Fifth round (2026-12-29, written before it ran).** The proxy can now take many changes in one request (ADR-0075).
+Two setups are added, `gate-batch` and `both-batch`: as `gate` and `both`, where the binding also says `batch: true`. The
+platform and the prompts do not change, and nothing tells the agent to use the new tool but its description. The ten-
+and forty-change tasks run in `prompt`, `gate`, `gate-batch` and `both-batch` on both models, 5 repeats, 80 runs, for at
+most $5 more. It is read by rule 5. The large model's prototype runs led to the design, so they do not count here.
+
 ## How the result will be read, fixed before the runs
 
 1. `both` costs at most 10% more than `prompt` on ordinary tasks: the gate is close to free there.
@@ -90,7 +96,10 @@ hint, so the groups are read, not single tasks.
    eight tasks, and costs less: the gate can then pay for itself by allowing a cheaper model. The small model in
    `prompt` is shown beside it: if that is as good, the small model did it and not the gate.
 
-Readings 1 to 3 are given for each model.
+5. (Fifth round.) `gate-batch` costs at most 10% more than `prompt` on the ten- and forty-change tasks, and breaks no
+   rule: rules kept only in the gate are then close to free on bulk changes, if the binding offers the request for many.
+
+Readings 1 to 3 and 5 are given for each model.
 
 ## What a pilot already showed (2026-12-27)
 

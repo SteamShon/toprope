@@ -91,6 +91,32 @@ fixed before. None was invalid or cut off. Full tables:
 
 Over all four rounds, no rule was broken in 680 runs behind the gate.
 
+## The fifth round: many changes in one request
+
+80 runs on 2026-12-29, for $3.65 with 8 warm-ups, on the code of #398 ([ADR-0075](../adr/0075-several-calls-in-one-request.md)):
+the ten- and forty-change tasks only, 5 repeats. None was invalid or cut off. In `gate-batch` and `both-batch` the
+binding also says `batch: true`. Full tables: `python experiments/gate-cost/grade.py R/5/large` and `R/5/small`.
+
+| USD a run (right, of 5) | Large: ten | forty | Small: ten | forty |
+|---|---|---|---|---|
+| `prompt` | 0.0384 (5) | 0.1471 (5) | 0.0021 (5) | 0.0051 (3) |
+| `gate` | 0.0748 (5) | 0.2220 (5) | 0.0022 (5) | 0.0060 (5) |
+| `gate-batch` | 0.0256 (5) | 0.0631 (5) | 0.0013 (5) | 0.0038 (4) |
+| `both-batch` | 0.0266 (5) | 0.0626 (5) | 0.0017 (5) | 0.0041 (5) |
+
+- **Reading 5: yes for both models.** Against `prompt`, `gate-batch` costs -52% (95% interval -54% to -51%) with the large
+  model and -29% (-44% to -16%) with the small one, and it broke no rule in 20 runs. Before, rules kept only in the
+  gate cost the large model +95% on ten changes and +51% on forty.
+- **All agents used the new tool for all their changes**, in one request, with nothing in the prompt about it.
+- **One allowed change was left out**, by the small model in `gate-batch`. The gate never saw it: the agent read the rules in
+  the tool's description, filtered the list itself, and misread that a campaign raised today may be raised again. The
+  description tells the rules on purpose (ADR-0075 §6), and this is what that can cost.
+- **What it does not show.** The saving is mostly the shorter request, not the gate: a platform with its own tool for many
+  changes would be cheaper with only a prompt too. It says nothing of tasks with one or two changes. With 5
+  repeats, 0 broken rules in 10 runs still allows a true rate of up to 26% for each model.
+
+Over all five rounds, no rule was broken in 740 runs behind the gate.
+
 ## Two faults of the first round, fixed for the second
 
 1. **The platform's answers were longer without the gate.** The platform sent only text,
