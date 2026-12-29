@@ -296,4 +296,6 @@ def test_the_reading_of_the_request_for_many_changes():
     assert "breaks no rule: yes (+9%" in g.report(rows(1.09), TASKS)
     assert "breaks no rule: no (+12%" in g.report(rows(1.12), TASKS)
     assert "breaks no rule: no (-50%" in g.report(rows(0.5, ["C-1: holdout"]), TASKS)
+    said = g.report(rows(1.0), TASKS)                               # nothing is said of what was not run
+    assert "nan" not in said and "\n1. " not in said and "\n3. " not in said
     assert "\n5. " not in g.report([r for r in rows(1.0) if r["setup"] == "prompt"], TASKS)
