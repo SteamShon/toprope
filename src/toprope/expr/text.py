@@ -69,6 +69,20 @@ def rewrite(node: Node, f: Callable[[Node], Node]) -> Node:
     return f(node)
 
 
+def parts(node: Node) -> tuple[Node, ...]:
+    """The expressions a node is made of."""
+    match node:
+        case ListLit(items):
+            return items
+        case Call(_, args):
+            return args
+        case Not(x) | Neg(x):
+            return (x,)
+        case Logical(_, a, b) | Compare(_, a, b) | Arith(_, a, b):
+            return a, b
+    return ()
+
+
 def nodes(node: Node) -> list[Node]:
     """Every node of the expression, the inner ones first."""
     out: list[Node] = []

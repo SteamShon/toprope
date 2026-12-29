@@ -74,6 +74,18 @@ def test_it_fails_closed(src, xs, why):
         ev(src, xs=xs)
 
 
+def test_decimals_count_as_they_are_written_and_large_numbers_do_not_crash():
+    xs = [{"b": 0.3, "m": 0.1}]
+    assert ev("sum(target.xs, x, x.b - x.m) < 0.2", xs=xs) is False and ev("sum(target.xs, x, x.b - x.m) == 0.2", xs=xs) is True
+    assert ev("sum(target.xs, x, x.n) + 0.2 <= 0.3", xs=[{"n": 0.1}]) is True
+    assert ev("sum(target.xs, x, x.n) + 0.1 < 0.8", xs=[{"n": 0.7}]) is False
+    assert ev("sum(target.xs, x, x.n) <= 9007199254740992", xs=[{"n": 2 ** 53 + 1}, {"n": 0.0}]) is False
+    assert ev("sum(target.xs, x, x.n) > 1", xs=[{"n": 10 ** 5000}]) is True
+    for src in ("sum(target.xs, x, x.n) > 1", "target.xs == 1 or sum(target.xs, x, x.n + 0.5) > 1"):
+        with pytest.raises(EvalError):
+            ev(src, xs=[{"n": 10 ** 400}, {"n": 0.5}])
+
+
 def test_an_object_the_list_names_twice_is_added_once_and_one_not_recorded_refuses():
     def twice(raw):
         raw["world"]["fixtures"][0]["Account"]["campaigns"] = ["C-1", "C-2", "C-2"]
@@ -104,6 +116,30 @@ def test_the_refusal_shows_the_sum_to_one_who_may_read_all_of_it():
         assert "is 100" not in ex.submit("b", "raise_it", "C-1", {"change": 601}, str(hidden)).reason
 
 
+@pytest.mark.parametrize("total, hidden", [
+    ("sum(target.account.campaigns, c, target.secret, c.id == target.id)", ("Campaign", "secret")),
+    ("sum(target.account.campaigns, c, target.account.secret)", ("Account", "secret")),
+    ("sum(target.account.campaigns, c, sum(c.ads, a, a.cost))", ("Ad", "cost")),
+    ("sum(target.account.campaigns, c, sum(c.ads, a, a.cost))", ("Ad", None)),
+    ("sum(target.account.campaigns, c, c.budget, any(c.ads, a, a.cost > 4000))", ("Ad", "cost")),
+    ("sum(target.account.campaigns, c, c.account.secret)", ("Account", None))])
+def test_a_sum_is_not_shown_when_anything_in_it_is_hidden(total, hidden):
+    def more(raw):
+        raw["objects"]["Ad"] = {"description": "d", "properties": {"cost": {"type": "integer"}}}
+        raw["links"]["ads"] = {"from": "Campaign", "to": "Ad", "cardinality": "one-to-many"}
+        for obj in ("Campaign", "Account"):
+            raw["objects"][obj]["properties"]["secret"] = {"type": "integer"}
+        for fx in raw["world"]["fixtures"]:
+            next(iter(fx.values())).update({"secret": 4242, **({"ads": ["D-1"]} if "Campaign" in fx else {})})
+        raw["world"]["fixtures"].append({"Ad": {"id": "D-1", "cost": 4242}})
+        raw["actions"]["raise_it"]["preconditions"][0]["check"] = f"{total} + params.change <= 1"
+    ex = run(more)
+    assert "sum(" in ex.submit("b", "raise_it", "C-1", {"change": 5}, "k").reason.split("holds; now ")[1]
+    ex.may_read = lambda obj, prop, c: (obj, prop) != hidden
+    says = ex.submit("b", "raise_it", "C-1", {"change": 5}, "k2").reason.split("holds")[1]
+    assert "sum(" not in says and "4242" not in says
+
+
 def test_the_declaration_check_reads_it():
     def with_check(check):
         return domain(lambda raw: raw["actions"]["raise_it"]["preconditions"][0].update(check=check))
@@ -114,6 +150,7 @@ def test_the_declaration_check_reads_it():
     for bad in ("sum(target.account.campaigns)", "sum(target.account.campaigns, c.budget, 1) < 1"):
         assert ("bad-quantifier", "error") in issues(with_check(bad))
     assert issues(with_check("sum(target.account.campaigns, c, c.morning) < 1")) == {("sum-never-moves", "warning")}
+    assert issues(with_check("sum(target.account.campaigns, c, c.morning, c.budget > 0) < 1")) == set()    # which it adds may move
     assert {p.dotted() for p in paths_read(parse("sum(target.xs, x, x.n + target.a, x.b == params.c)"))} == \
         {"target.xs", "target.a", "params.c"}
 
@@ -142,6 +179,55 @@ def test_the_harness_tries_the_limit_and_says_when_it_cannot():
     assert [m.id for m in mutants(domain(step))].count("short-sum:raise_it.day") == 1
 
 
+def limit_cases(d):
+    from toprope.harness.run import Harness
+    return {c.id.split("@")[1]: c.expect.get("code") for c in Harness(d).planner.cases() if c.id.startswith("limit:")}
+
+
+def test_the_limit_is_tried_at_its_last_value_and_at_the_next():
+    assert limit_cases(domain()) == {"C-1:change=600": None, "C-1:change=601": "day"}
+
+    def less(raw):
+        raw["actions"]["raise_it"]["preconditions"][0]["check"] = f"params.change <= 0 or {TOTAL} + params.change < 700"
+    from toprope.harness.run import Harness
+    r = Harness(domain(), levels=("model", "execution"), implementation=domain(less)).run(explore_examples=0, races=False)
+    assert "limit:raise_it.day@C-1:change=600" in {f.case for f in r.findings if f.kind == "expectation"}
+
+
+@pytest.mark.parametrize("check, sides", [
+    (f"not ({TOTAL} + params.change > 700)", {"C-1:change=600": None, "C-1:change=601": "day"}),
+    (f"{TOTAL} + params.change >= 0", {"C-1:change=-100": None, "C-1:change=-101": "day"})])
+def test_a_limit_written_another_way_is_found_too(check, sides):
+    d = domain(lambda raw: raw["actions"]["raise_it"]["preconditions"][0].update(check=check))
+    assert limit_cases(d) == sides
+    r = run_harness(d)
+    assert r.ok and not [w for w in r.warnings if w.kind == "limit"]
+
+
+def test_a_policy_rule_that_stops_the_call_first_is_no_finding():
+    def one(raw):
+        raw["rules"] = {"one": {"on": "Campaign.budget", "requires": {"check": "params.change <= 15000"}, "reason": "One raise."}}
+        raw["actions"]["raise_it"]["preconditions"][0]["check"] = f"params.change <= 0 or {TOTAL} + params.change <= 20000"
+    r = run_harness(domain(one), levels=("model", "execution"))
+    assert r.ok, r.findings[:2]
+    assert "nothing it refuses" in next(w.detail["reason"] for w in r.warnings if w.kind == "limit")
+
+
+@pytest.mark.parametrize("total", [TOTAL, "sum(referrers('account'), c, c.budget - c.morning)"])
+def test_the_mutant_is_noticed_wherever_the_other_object_is(total):
+    """Two accounts; the last example is in the one whose limit is not tried. And `referrers()`, whose objects
+    the harness copies under other ids."""
+    def two(raw):
+        raw["world"]["fixtures"] += [{"Account": {"id": "B", "name": "m", "campaigns": ["C-3", "C-4"]}},
+                                     *({"Campaign": {"id": i, "account": "B", "budget": 50, "morning": 50}} for i in ("C-3", "C-4"))]
+        if "referrers" in total:
+            a = raw["actions"]["raise_it"]
+            a["target"] = "Account"
+            a["preconditions"][0]["check"] = f"{total} + params.change <= 700"
+            a["effects"] = [{"set": {"target.name": "'x'"}}]
+    assert "short-sum:raise_it.day" in {m["mutant"] for m in run_mutants(domain(two))["killed"]}
+
+
 def test_a_model_of_whole_numbers_adds_and_a_larger_one_is_left_out():
     def joint(raw):
         raw["actions"]["raise_it"]["preconditions"] = []
@@ -154,7 +240,7 @@ def test_a_model_of_whole_numbers_adds_and_a_larger_one_is_left_out():
     def won(raw):
         joint(raw)
         raw["invariants"][0]["check"] = raw["invariants"][0]["check"].replace("700", "3000000000")
-    assert "3000000000" in str(export(domain(won)).left_out["invariant day"])
+    assert "a number over 2147483647" in str(export(domain(won)).left_out["invariant day"])
 
 
 def test_a_read_back_does_not_take_it():

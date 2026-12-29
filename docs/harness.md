@@ -77,7 +77,8 @@ declaration. So each mutant stands for an implementation that drifted from the d
 - a skipped precondition;
 - a role that may no longer act;
 - a skipped `set` effect;
-- a cell refused, retargeted to another state, or allowed where it was denied.
+- a cell refused, retargeted to another state, or allowed where it was denied;
+- a `sum()` that leaves out one object.
 
 Each must be caught by some finding. A survivor is a break the harness cannot see, and the
 command exits 1. Either a case is missing, or the mutant behaves like the declaration in every
@@ -85,8 +86,9 @@ state the harness can build (for example, a precondition that always holds).
 `toprope.harness.mutants.run_mutants(domain)` returns the same report.
 
 Where a precondition limits a `sum()` (ADR-0077), the harness tries a number param at the last value the limit allows and at the
-next one. If the examples have no such pair, a `limit` warning says that the limit was never tried. The mutant `short-sum` leaves the
-last example out of the sum; one that survives means that the examples hold too few objects, or that the one left out adds nothing.
+next one. If the examples have no such pair, a `limit` warning says that the limit was never tried. The mutant `short-sum` leaves
+one example out of the sum, then another (8 at most), until a case notices; one that survives means that no example near the limit has
+another object that adds something.
 Both look at preconditions, not at a policy's `check` rules.
 
 ## Cross-check with TLC (ADR-0043)

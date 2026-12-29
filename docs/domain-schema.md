@@ -634,9 +634,10 @@ preconditions:
   not a boolean, fails closed.
 - `sum(XS, x, E)` adds the number `E` of every item, and `sum(XS, x, E, P)` of the items where `P` holds, so a total can be
   limited (ADR-0077): `sum(target.account.campaigns, c, c.budget - c.morning) + params.change <= 5000`. An empty list gives `0`, an
-  object the list names twice is added once, and decimals are added as written (`0.1 + 0.2` is `0.3`). A null list or an `E`
+  object the list names twice is added once, and decimals count as they are written, in a sum and in `+`, `-` and `*` (`0.1 + 0.2` is `0.3`). A null list or an `E`
   that is not a number fails closed.
-  - `toprope-domain` warns when no action sets a property the sum adds (`sum-never-moves`): the sum would never grow.
+  - The declaration check (`toprope-run check`) warns when no action changes a property the sum reads (`sum-never-moves`): the sum
+    would never move.
   - It has no calendar day: "today" is a property the domain holds. It is not for a binding's `done`.
   - Behind a proxy, reading an object from the server records its properties, not its links. An object made in the console
     is therefore in no list, and in no sum, until the domain's own actions or its `world` name it there.

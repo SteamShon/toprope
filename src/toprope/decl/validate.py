@@ -96,16 +96,14 @@ def _item_type(d: Domain, node, obj: str | None, scope: dict[str, str | None]) -
     return None
 
 
-def _moved(d: Domain, obj: str) -> set[str]:
-    """The properties of `obj` that some action sets."""
-    out: set[str] = set()
+def _moved(d: Domain) -> set[tuple[str, str]]:
+    """The (object type, property) pairs some action changes: what it sets or creates, and a stage it moves."""
+    out: set[tuple[str, str]] = set()
     for a in d.actions.values():
-        if a.object_type != obj:
-            continue
-        out |= {k.split(".", 1)[-1] for e in a.effects for k in e.set or {}}
-        if a.creates:
-            out |= set(a.params)
-    return out
+        if a.object_type is not None:
+            out |= {(a.object_type, k.split(".", 1)[-1]) for e in a.effects for k in e.set or {}}
+            out |= {(a.object_type, p) for p in a.params if a.creates}
+    return out | {(obj, tr.field) for obj, tr in d.transitions.items()}
 
 
 def _primitives(d: Domain, node, where: str, obj: str | None) -> list[Issue]:
@@ -113,7 +111,7 @@ def _primitives(d: Domain, node, where: str, obj: str | None) -> list[Issue]:
     `referrers()` naming a link that points to the object the check is about."""
     from ..expr.ast import Arith, Call, Compare, ListLit, Literal, Logical, Neg, Not
     from ..expr.eval import QUANTIFIERS, ROOT_NAMES, bound_name
-    from ..expr.text import nodes
+    from .reads import fields_read
     out: list[Issue] = []
 
     def walk(n, scope: dict[str, str | None]) -> None:
@@ -137,10 +135,11 @@ def _primitives(d: Domain, node, where: str, obj: str | None) -> list[Issue]:
                 for a in args[2:]:
                     walk(a, {**scope, b: item})
                 if name == "sum" and item in d.objects and not where.startswith("invariants."):
-                    props = {p.attrs[0] for p in nodes(args[2]) if isinstance(p, Path) and p.root == b and p.attrs}
-                    if props and not props & _moved(d, item):
-                        out.append(Issue("sum-never-moves", where, f"the sum adds {', '.join(sorted(props))} of each "
-                                         f"{item}, and no action sets any of them, so what is done under this rule "
+                    read = fields_read(d, n, {**scope, "target": obj})
+                    own = {(t, p) for t, p in read or () if p is not None}
+                    if own and not own & _moved(d):
+                        out.append(Issue("sum-never-moves", where, f"the sum reads {', '.join(sorted(f'{t}.{p}' for t, p in own))}, "
+                                         "and no action changes any of them, so what is done under this rule "
                                          "never shows in it", "warning"))
             case Call("referrers", args):
                 link = d.links.get(args[0].value) if len(args) == 1 and isinstance(args[0], Literal) else None

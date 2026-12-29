@@ -186,7 +186,7 @@ def value(v: Any) -> str:
     if isinstance(v, bool):
         return f"B({'TRUE' if v else 'FALSE'})"
     if isinstance(v, (int, float)) and abs(v) > MOST and v == v // 1:
-        raise Unsupported(f"the number {v:.0f}, which TLC cannot hold (over {MOST})", gap="large-number")
+        raise Unsupported(f"a number over {MOST}, which TLC cannot hold", gap="large-number")
     if isinstance(v, int):
         return f"I({v})"
     if isinstance(v, float):

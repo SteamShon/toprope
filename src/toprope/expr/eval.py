@@ -118,10 +118,22 @@ def _quantify(node: Call, env: Env) -> Any:
     return {"all": True, "any": False}.get(node.name, hits)
 
 
+def _exact(v: int | float) -> Fraction:
+    """A number as it is written: `0.1` is a tenth, not the nearest binary fraction."""
+    return Fraction(repr(v)) if isinstance(v, float) else Fraction(v)
+
+
+def _float(v: Fraction) -> float:
+    try:
+        return float(v)
+    except OverflowError:
+        raise EvalError("the number is too large") from None
+
+
 def _sum(node: Call, name: str, items: Any, env: Env) -> Any:
     """`sum(XS, x, E)`, or of the items where P holds: `sum(XS, x, E, P)`. An object the list names twice is
     added once. Decimals are added as they are written (ADR-0077 §1)."""
-    total, whole, seen = Fraction(0), True, set()
+    total, seen = Fraction(0), set()
     for item in items:
         if isinstance(items, Linked):
             if item["id"] in seen:
@@ -135,14 +147,10 @@ def _sum(node: Call, name: str, items: Any, env: Env) -> Any:
             if not p:
                 continue
         v = evaluate(node.args[2], inner)
-        if not isinstance(v, (int, float)) or isinstance(v, bool) or not isfinite(v):
+        if not isinstance(v, (int, float)) or isinstance(v, bool) or (isinstance(v, float) and not isfinite(v)):
             raise EvalError(f"sum(): an item gave {v if isinstance(v, float) else type(v).__name__}, not a number")
-        whole = whole and isinstance(v, int)
-        total += Fraction(str(v))
-    try:
-        return int(total) if whole else float(total)
-    except OverflowError:
-        raise EvalError("sum(): the total is too large") from None
+        total += _exact(v)
+    return int(total) if total.denominator == 1 else _float(total)
 
 
 def _scalars(name: str, v: Any) -> list[Any]:
@@ -225,7 +233,12 @@ def evaluate(node: Node, env: Env) -> Any:
                 raise EvalError(f"cannot join {type(a).__name__} and {type(b).__name__}")
             if any(isinstance(x, bool) or not isinstance(x, (int, float)) for x in (a, b)):
                 raise EvalError(f"cannot apply {op} to {type(a).__name__} and {type(b).__name__}")
-            return a + b if op == "+" else a - b if op == "-" else a * b
+            if isinstance(a, float) or isinstance(b, float):        # decimals as they are written (ADR-0077 §1)
+                if not all(isfinite(x) for x in (a, b) if isinstance(x, float)):
+                    raise EvalError(f"cannot apply {op} to a number that is not finite")
+                a, b = _exact(a), _exact(b)
+            v = a + b if op == "+" else a - b if op == "-" else a * b
+            return _float(v) if isinstance(v, Fraction) else v
         case Compare(op, left, right):
             a, b = _times(evaluate(left, env), evaluate(right, env))
             if op == "==":

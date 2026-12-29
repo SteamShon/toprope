@@ -16,8 +16,8 @@ from datetime import datetime, timezone
 from typing import Any
 
 from ..decl.models import Action, ActorRule, Deny, Domain, Invariant
-from ..expr import Call, Env, EvalError, Linked, NotRecorded, Path, evaluate, parse, paths_read
-from ..expr.eval import bound_name
+from ..decl.reads import fields_read
+from ..expr import Call, Env, EvalError, Linked, NotRecorded, evaluate, parse, paths_read
 from ..expr.text import nodes, unparse
 from ..errors import fixed
 from ..kernel import service as kernel_service
@@ -173,23 +173,13 @@ class Interpreter:
     def _sums(self, check: str, env: Env, obj: str | None, actor: Actor | None,
               principal: Actor | None) -> list[tuple[str, Any]]:
         """What each `sum()` of the check comes to, for one who may read all it adds (ADR-0077 §4)."""
-        from ..decl.validate import _item_type
         out: list[tuple[str, Any]] = []
         for n in dict.fromkeys(nodes(self._expr(check))):
-            if not (isinstance(n, Call) and n.name == "sum" and (b := bound_name(n)) is not None):
+            if not (isinstance(n, Call) and n.name == "sum"):
                 continue
-            item = _item_type(self.d, n.args[0], obj, {})
-            if item is None:
-                continue                                         # inside another quantifier: no one number
             if actor is not None and self.may_read is not None:
-                read = [(item, None), *(self._owner(item, p.attrs) for a in n.args[2:] for p in nodes(a)
-                                        if isinstance(p, Path) and p.root == b and p.attrs)]
-                if isinstance(n.args[0], Path) and obj is not None:      # each object on the way to the list
-                    cur = obj
-                    for a in n.args[0].attrs:
-                        read.append((cur, None))
-                        cur = self.d.links[a].to
-                if not all(self.may_read(t, p, actor, principal) for t, p in read):              # type: ignore[arg-type]
+                read = fields_read(self.d, n, {"target": obj})        # what cannot be told is not shown
+                if read is None or not all(self.may_read(t, p, actor, principal) for t, p in read):      # type: ignore[arg-type]
                     continue
             try:
                 out.append((unparse(n), evaluate(n, env)))
