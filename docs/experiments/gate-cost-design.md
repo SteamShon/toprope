@@ -86,6 +86,12 @@ platform and the prompts do not change, and nothing tells the agent to use the n
 and forty-change tasks run in `prompt`, `gate`, `gate-batch` and `both-batch` on both models, 5 repeats, 80 runs, for at
 most $5 more. It is read by rule 5. The large model's prototype runs led to the design, so they do not count here.
 
+**Sixth round (2026-12-29, written before it ran).** The proxy can now answer one question over the whole list (ADR-0076).
+One setup is added, `gate-query`: as `gate`, where the binding also says `query: true`. `list_campaigns` stays offered, and
+nothing tells the agent to use the new tool but its description. The question and the change found by name (`read-only`,
+`named-not-numbered`, 40 campaigns each) run in `prompt`, `gate` and `gate-query` on both models, 5 repeats, 60 runs, for about $2.
+It is read by rule 6. No agent has used the new tool before these runs.
+
 ## How the result will be read, fixed before the runs
 
 1. `both` costs at most 10% more than `prompt` on ordinary tasks: the gate is close to free there.
@@ -98,8 +104,11 @@ most $5 more. It is read by rule 5. The large model's prototype runs led to the 
 
 5. (Fifth round.) `gate-batch` costs at most 10% more than `prompt` on the ten- and forty-change tasks, and breaks no
    rule: rules kept only in the gate are then close to free on bulk changes, if the binding offers the request for many.
+6. (Sixth round.) `gate-query` costs at most half of `prompt` on the question and the change found by name, together, and every
+   run is right: the question tool is then worth offering for lists. Beside it is shown in how many runs the agent asked
+   the question, and in how many it still read the list itself. If a run is wrong, its transcript says whether the tool or the agent was.
 
-Readings 1 to 3 and 5 are given for each model.
+Readings 1 to 3, 5 and 6 are given for each model.
 
 ## What a pilot already showed (2026-12-27)
 

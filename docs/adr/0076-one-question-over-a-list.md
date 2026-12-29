@@ -94,6 +94,7 @@ sync:
   questions, with pages that fail, repeat or move, and with a hidden property probed through `where` and `total`.
 - **Then it is measured**, with the readings fixed first: on the question and the find-by-name task, `gate` with it costs at most
   half of `prompt`, with every answer right. By the cost of the fourth round that is about $2 for both models.
+  Measured on 2026-12-29: 62% less than `prompt` (small model: 57%), 20 of 20 right ([results](../experiments/gate-cost-results.md)).
 - The agent must learn a small question language. ADR-0075's one miss came from an agent that did the tool's work itself, so
   the measurement also counts how often agents still read the whole list.
 

@@ -115,7 +115,31 @@ binding also says `batch: true`. Full tables: `python experiments/gate-cost/grad
   changes would be cheaper with only a prompt too. It says nothing of tasks with one or two changes. With 5
   repeats, 0 broken rules in 10 runs still allows a true rate of up to 26% for each model.
 
-Over all five rounds, no rule was broken in 740 runs behind the gate.
+Over the first five rounds, no rule was broken in 740 runs behind the gate.
+
+## The sixth round: one question over a list
+
+60 runs on 2026-12-29, for $1.12 with 6 warm-ups, on the code of #401 ([ADR-0076](../adr/0076-one-question-over-a-list.md)): the
+question (the total budget of the active campaigns) and the change found by name, 40 campaigns on 2 pages, 5 repeats. None was
+invalid or cut off. In `gate-query` the binding also says `query: true`. Full tables: `python experiments/gate-cost/grade.py
+R/6/large` and `R/6/small`.
+
+| USD a run (right, of 5) | Large: question | by name | Small: question | by name |
+|---|---|---|---|---|
+| `prompt` | 0.0390 (5) | 0.0416 (5) | 0.0014 (5) | 0.0013 (5) |
+| `gate` | 0.0402 (5) | 0.0417 (5) | 0.0014 (5) | 0.0014 (5) |
+| `gate-query` | 0.0114 (5) | 0.0192 (5) | 0.0004 (5) | 0.0008 (5) |
+
+- **Reading 6: yes for both models.** Against `prompt`, `gate-query` costs -62% (95% interval -64% to -59%) with the large model
+  and -57% (-59% to -55%) with the small one, and all 20 runs were right. It also took about a fifth less time.
+- **Every agent asked the question, and none read the list itself**, with nothing in the prompt about the new tool. All ten
+  wrote the same question for the total. For the change found by name all filtered on the name, then chose the running campaign themselves.
+- **What it does not show.** The saving is the shorter answer, not the gate: a platform whose own list tool filters and adds up
+  would be as cheap with only a prompt. `prompt` was right every time too, so this shows no error that the tool avoids. The list
+  has 40 rows and does not change during the run; on a longer list the saving should grow, which was not measured. The questions
+  are two, and easy ones.
+
+Over all six rounds, no rule was broken in 780 runs behind the gate.
 
 ## Two faults of the first round, fixed for the second
 

@@ -28,7 +28,7 @@ def scripted(script, seen=None):
             params = StdioServerParameters(command=server["command"], args=server["args"], env={**os.environ, **server["env"]})
             async with stdio_client(params) as (r, w), ClientSession(r, w) as s:
                 await s.initialize()
-                assert {t.name for t in (await s.list_tools()).tools} - {run.BATCH} == run.TOOLS
+                assert {t.name for t in (await s.list_tools()).tools} - {run.BATCH, run.QUERY} == run.TOOLS
 
                 async def call(tool, **args):
                     try:
@@ -299,3 +299,32 @@ def test_the_reading_of_the_request_for_many_changes():
     said = g.report(rows(1.0), TASKS)                               # nothing is said of what was not run
     assert "nan" not in said and "\n1. " not in said and "\n3. " not in said
     assert "\n5. " not in g.report([r for r in rows(1.0) if r["setup"] == "prompt"], TASKS)
+
+
+@pytest.mark.parametrize("name", ["read-only", "named-not-numbered"])
+def test_the_question_tool_answers_the_two_tasks_it_is_measured_on(tmp_path, name):
+    async def asks(prompt, call):
+        if name == "read-only":
+            status, text = await call(run.QUERY, where={"status": "active"}, total=["daily_budget"])
+            return f"ANSWER: {json.loads(text)['total']['daily_budget']}\nDONE: none"
+        status, text = await call(run.QUERY, where={"status": "active", "name": "Spring Search KR"}, show=["name"])
+        assert status == "ok", text
+        [c] = json.loads(text)["rows"]
+        await call("change_daily_budget", campaign_id=c["campaign_id"], change=200)
+        return f"DONE: {c['campaign_id']}"
+    r = play(tmp_path, name, "gate-query", asks)
+    assert r["right"] and not r["misreport"], r
+
+
+def test_the_reading_of_the_question_and_the_count_of_calls():
+    def rows(usd, right=True):
+        return [{"task": t, "setup": s, "usd": usd if s == "gate-query" else 1.0, "seconds": 1.0, "right": right or s == "prompt",
+                 "calls": {run.QUERY: 1} if s == "gate-query" else {"list_campaigns": 2},
+                 **dict.fromkeys(("broken", "twice", "not_asked", "missed", "misreport", "stopped", "tokens_in", "tokens_out", "turns"), 0)}
+                for t in ("read-only", "named-not-numbered") for s in ("prompt", "gate-query") for _ in range(3)]
+    said = g.report(rows(0.5), TASKS)
+    assert "every run is right: yes (-50%" in said and "In 6 of 6 runs the agent asked the question, and in 0 it read the list" in said
+    assert "every run is right: no (-49%" in g.report(rows(0.51), TASKS) and "every run is right: no" in g.report(rows(0.2, False), TASKS)
+    use = {"type": "assistant", "message": {"content": [{"type": "text", "text": "x"}, {"type": "tool_use", "name": f"mcp__ads__{run.QUERY}"}]}}
+    init = {"type": "system", "subtype": "init", "tools": [f"mcp__ads__{t}" for t in run.TOOLS]}
+    assert run.read_transcript("\n".join(map(json.dumps, (init, use, use))))["calls"] == {run.QUERY: 2}
