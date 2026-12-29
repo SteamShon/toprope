@@ -1,8 +1,8 @@
 # ADR-0077: A sum in a rule
 
 - Link: ② model is right (what a domain can state); it also bears on ③ (what the harness and TLC check) · Status:
-  **proposed**, 2026-12-29. Drafted by the assistant at the researcher's request ("sum 규칙 ADR 초안 써줘"). Three open points
-  are at the end.
+  **accepted**, 2026-12-29. Drafted by the assistant at the researcher's request ("sum 규칙 ADR 초안 써줘"). The researcher
+  decided the three open points as recommended ("어 추천대로", at the end).
 - Extends: ADR-0059 (quantifiers; its §3 left the sum out "until a domain states the rule"). Builds on: ADR-0062 (another
   system holds the record), ADR-0069 §3 (facts a rule may trust), ADR-0074 §2 (a rule waits for the calls it reads), ADR-0076
   (reading a whole list). Changes no link or hypothesis.
@@ -32,7 +32,7 @@ looks like room.**
 **The third row holds for rules people can write today.** With four campaigns raised and two of them not in the record,
 `count(target.account.campaigns, c, c.raised_today == true) < 3` gives true, and `all(…)` passes over the missing ones.
 
-## Decision (proposed)
+## Decision
 
 ### 1. The form
 ```yaml
@@ -77,7 +77,7 @@ sync:
 - `sum` over whole numbers is modeled wherever quantifiers are, which is the joint model (ADR-0060 §3). The prototype's export of a cross
   invariant was written, but TLC itself was not run: it runs only in CI.
 - An action whose rule goes over two links (`target.account.campaigns`) is left out of the model today, for `count` too, and the report names
-  it. So for the rule in §1, TLC would check nothing at first (open point 3).
+  it. So for the rule in §1, TLC would check nothing at first (point 3 at the end).
 - Decimals are left out. So are numbers over 2,147,483,647, which TLC cannot hold: a budget in won can reach that. The report names both.
 
 ## Consequences
@@ -101,12 +101,12 @@ sync:
 
 - **A sum over history** ("spend in the last 7 days") stays a measurement the domain's tool records (ADR-0059 §3).
 
-## Open points
+## The three points, decided on 2026-12-29 as recommended
 
-1. **Should `count`, `all` and `any` also fail closed on an object the gate does not know?** Recommended: yes, in its own PR before this one. It is
+1. **Should `count`, `all` and `any` also fail closed on an object the gate does not know?** Yes, in its own PR before this one. It is
    the same fault, in rules already written. A rule that passes today over a missing object would then be refused, with the fix.
    The form without a predicate, `count(XS)`, stays: it is used for "at least one", where leaving out is the safe side.
-2. **Read the others before each such call only if the binding says so, or always?** Recommended: only if it says so, with the warning. The
+2. **Read the others before each such call only if the binding says so, or always?** Only if it says so, with the warning. The
    list may be long, and a team whose console nobody else uses does not need it.
-3. **Must TLC cover the rule in §1 in the same work?** Recommended: not at first. Ship it with the harness's checks, say in the report that the
+3. **Must TLC cover the rule in §1 in the same work?** Not at first. Ship it with the harness's checks, say in the report that the
    action is left out, and then widen the model to two links. That also brings in the `count` rules left out today.
