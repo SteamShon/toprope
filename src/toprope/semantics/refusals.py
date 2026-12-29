@@ -127,6 +127,14 @@ def _layer(reason: str, fix: str, layer: tuple[str, str] | None) -> tuple[str, s
     return f"{reason} [policy:{policy}/{rid}]", f"{fix}; the rule is policy {policy}'s, so its owner can change it"
 
 
+def not_recorded(reason: str, obj: str, ids: Sequence[str], layer: tuple[str, str] | None = None) -> str:
+    """A rule ranges over objects of which some are not recorded here (ADR-0077)."""
+    named = f" ({', '.join(ids[:5])}{f' and {len(ids) - 5} more' if len(ids) > 5 else ''})" if ids else ""
+    return fixed(*_layer(f"{reason} It cannot be told: some objects it ranges over are not recorded here as a {obj}{named}.",
+                         f"have them recorded first (behind a proxy, a person runs `toprope-proxy --sync`, if the "
+                         f"binding's `sync` has {obj}), or take them off the list that names them", layer), verbatim=True)
+
+
 def rule_unmet(reason: str, requires: Any, kind: str = "person", route: str | None = None,
                layer: tuple[str, str] | None = None, d: Domain | None = None) -> str:
     """An outcome rule (ADR-0048) the actor does not meet, in the domain's words."""

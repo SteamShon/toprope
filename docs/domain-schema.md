@@ -632,9 +632,15 @@ preconditions:
 - `all(XS, x, P)`, `any(XS, x, P)`, `count(XS, x, P)`: `x` is bound in `P` only. It is a bare name, not
   a root and not bound outside. An empty list gives `true`, `false`, `0`. A null list, or a `P` that is
   not a boolean, fails closed.
+- When the list is a many-link and an object it names is not recorded, all three refuse, whatever the
+  others say: the one left out may be the one that breaks the rule (ADR-0077). The refusal names it to one who may read it
+  (one by an actor's `where` does not). Behind a proxy, `toprope-proxy --sync` records it, if the binding's `sync` has its type.
+  So an invariant over the objects of a list also refuses to create one the list already names: create it first, then list it. `count(XS)`, without a predicate, still counts only
+  the recorded ones, so it fits "at least one"; for "at most", write `count(XS, x, true)`.
 - `referrers('LINK')`: the objects whose `LINK` names the object the check is about. `LINK` must point
   to its type. Not allowed in invariants (`referrers-in-invariant`): an invariant over other objects is
   a cross invariant, which needs a reservation.
+  It finds only recorded objects, and cannot tell that one is missing.
 - Linked objects and referrers are read as they are at that moment, with no isolation (ADR-0015).
 - `subset(A, B)` and `same(A, B)` compare lists of strings or numbers.
 - `hours_since(T)` and `minutes_since(T)` are fractional, like `days_since(T)`.
@@ -915,6 +921,10 @@ reactions:
 - Nothing is rolled back: a refused reaction is recorded as a refused attempt.
 - A reaction's command may trigger reactions, to a depth of 3. Beyond that, an attempt
   `reaction-depth` is recorded.
+- When `when` ranges over an object that is not recorded (ADR-0077), after the change,
+  the reaction does not run, and an attempt `ReactionUndecided` on the changed object says which type was
+  missing. Nothing takes it again. A held reaction stays held until it can be told.
+  A `when` that could not be told before the change counts as not true then, so the reaction may run a second time.
 - `do` acts on the type `to` reaches, lists `system`, and needs no param.
 
 ## Functions

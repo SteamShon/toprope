@@ -198,7 +198,7 @@ Not started. Plans: [`roadmap.md`](roadmap.md).
     list ([ADR-0076](adr/0076-one-question-over-a-list.md)) is built and measured too: it costs 62% less than
     reading the list (small model: 57%), right in 20 of 20 runs. Next, a sum in
     a rule ([ADR-0077](adr/0077-a-sum-in-a-rule.md), accepted, not built).
-    Before it, `count`, `all` and `any` refuse over an object the gate does not know.
+    Its first point is built: `count`, `all` and `any` refuse over an object the gate does not know.
 
 ## Left from reviews
 
@@ -207,6 +207,8 @@ it; each release's cleanup PR handles items older than one release. At `v0.5.0` 
 is still true and kept: #389, #390 and #391 changed only the proxy and what it runs on, they resolved the
 store lock's item (#235), and each other item waits on M0b, an ADR or later work.
 
+- **An operation's fan-out** (found 2026-12-29 with ADR-0077's first point): `for_each` over a many-link leaves out an object that is
+  not recorded, takes the step for the others, and says nothing. A quantifier now refuses there; the fan-out needs its own decision.
 - **ADR-0076's code** (review 2026-12-29): the question tool's description and example name every declared property, also one a
   role may not read. It cannot happen until `read` can be declared (ADR-0073); fix it together with that.
 - Examples (`world.fixtures`) carry no provenance in schema v1, so an example an agent adds from an answer is never confirmed by a person; the answer log keeps it. A schema change (provenance on fixtures, and the review listing them) needs an ADR (#220, 2026-11-10)

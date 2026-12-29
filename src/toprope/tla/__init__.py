@@ -105,6 +105,7 @@ Kept(x) == Tag(x) # "n"
 LinkOne(F, v) == IF Tag(v) = "e" THEN E ELSE LinkTo(F, v)
 LinkMany(F, v) == IF Tag(v) = "l" THEN L(SelectSeq([k \in 1..Len(v[2]) |-> LinkTo(F, v[2][k])], Kept))
                   ELSE IF Tag(v) = "n" THEN N ELSE E
+LinkWhole(F, v, ids) == IF Tag(v) = "l" /\ \E k \in 1..Len(v[2]) : v[2][k][2] \notin ids THEN E ELSE LinkMany(F, v)
 OpCount(a) == IF Tag(a) = "n" THEN I(0) ELSE IF Tag(a) \in {"l", "s"} THEN I(Len(a[2]))
               ELSE IF Tag(a) = "r" THEN I(Cardinality(DOMAIN a[2])) ELSE E
 Pass(v) == v = B(TRUE)
@@ -255,7 +256,13 @@ class Expr:
                 sub = Expr(self.d, self.obj, self.actor, self.params, self.joint, {**self.bound, b: var},
                            self.objvar, self.old)
                 op = {"all": "OpAll", "any": "OpAny", "count": "OpCountP"}[name]
-                return f"{op}({self.node(args[0])}, LAMBDA {var} : {sub.node(args[2])})"
+                xs = self.node(args[0])                    # over a many-link: an error when an object is not there
+                src = args[0]
+                if isinstance(src, Path) and xs.startswith("LinkMany("):
+                    xs = f"LinkWhole({xs[len('LinkMany('):-1]}, Ids_{ident(self.d.links[src.attrs[0]].to)})"
+                elif isinstance(src, Path) and src.root in self.bound and src.attrs and src.attrs[-1] in self.d.links:
+                    raise Unsupported(f"the path {src.dotted()} (a link of a bound item)", gap="bound-item-link-path")
+                return f"{op}({xs}, LAMBDA {var} : {sub.node(args[2])})"
             case Call("referrers", [Literal(link)]) if self.joint and isinstance(link, str) and link in self.d.links:
                 src = self.d.links[link].from_
                 if not any(src in fx for fx in self.d.world.fixtures) and \
@@ -412,6 +419,8 @@ def export(d: Domain, name: str | None = None, bound: int = BOUND) -> Export:
         fx = instances.get(to, [])
         fix = " @@ ".join(f"({tla_str(i)} :> {record(f)})" for i, f in fx) if fx else "[x \\in {} |-> N]"
         lines.append(f"Fix_{ident(to)} == {fix}")
+        if to not in modeled:
+            lines.append(f"Ids_{ident(to)} == {{}}")
     for role, a in sorted(actors.items()):
         env = {"id": value(a.id), "kind": value(a.kind), "roles": value(list(a.roles)),
                "role": value(a.roles[0] if a.roles else None)}

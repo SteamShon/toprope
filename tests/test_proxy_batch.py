@@ -56,6 +56,17 @@ def names(got, kind):
 ASKED = [("P-1", 0), ("P-2", 500), ("P-3", 0), ("P-4", 0), ("P-5", 3), ("P-6", 3), ("P-2", 20)]
 
 
+def test_a_product_the_gate_has_not_recorded_does_not_make_room(tmp_path):
+    def missing(raw):
+        rules(raw)
+        raw["world"]["fixtures"] = [f for f in raw["world"]["fixtures"] if f.get("Product", {}).get("id") != "P-2"]
+    g = gate(tmp_path, edit=missing)
+    g.shop.products["P-2"]["stock"] = g.shop.products["P-3"]["stock"] = 0       # two are empty; the gate knows of neither
+    status, says = g.call("set_stock", product="P-1", stock=0)
+    assert status == "error" and LIMIT in says and "(P-2)" in says and g.shop.acts == []
+    assert many(g, ("P-1", 0), ("P-4", 5))["done"] == [{"product": "P-4", "receipt": "R-1"}]      # what does not need it goes on
+
+
 def test_each_call_is_decided_as_it_would_be_alone(tmp_path):
     (tmp_path / "a").mkdir(), (tmp_path / "b").mkdir()
     one, all_ = gate(tmp_path / "a"), gate(tmp_path / "b")
