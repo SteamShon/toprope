@@ -1,7 +1,56 @@
 """Which properties of which object types part of a check reads, through links and bound names."""
 from __future__ import annotations
 
+from dataclasses import dataclass
+from typing import Any
+
 from .models import Domain
+
+
+@dataclass(frozen=True)
+class Sum:
+    """A sum() that decides an action: the type it adds, the list it adds over, and the link that puts an object
+    in that list when it is `referrers()` (None for a list some object keeps)."""
+    where: str
+    item: str
+    over: Any
+    link: str | None
+    reads: frozenset[tuple[str, str | None]]
+
+
+def sums_deciding(d: Domain, action: str) -> list[Sum]:
+    """Every sum over objects in what decides `action`: its preconditions, the `check` rules on what it touches
+    in any stage, its actors' `where`, and its type's invariants (ADR-0077 §3)."""
+    from ..expr import parse
+    from .rules import covering
+    a = d.actions[action]
+    obj, tr = a.object_type, d.transitions.get(a.object_type or "")
+    checks = {f"actions.{action}.{p.id}": p.check for p in a.preconditions}
+    for state in [None, *(tr.matrix if tr else ())]:
+        for rid, r in covering(d, action, state):
+            if (src := getattr(r.requires, "check", None)) is not None:
+                checks[f"rules.{rid}"] = src
+    for k, r in enumerate(a.actor):
+        if (src := getattr(r, "where", None)) is not None:
+            checks[f"actions.{action}.actor[{k}]"] = src
+    checks |= {f"invariants.{i.id}": i.check for i in d.invariants if i.on == obj and i.scope == "aggregate"}
+    return [s for where, src in checks.items() for s in _sums(d, parse(src), where, {"target": obj, "new": obj})]
+
+
+def _sums(d: Domain, node: Any, where: str, scope: dict[str, str | None]) -> list[Sum]:
+    from ..expr.ast import Call
+    from ..expr.eval import bound_name
+    from ..expr.text import parts
+    from .validate import _item_type
+    if not (isinstance(node, Call) and (b := bound_name(node)) is not None):
+        return [s for k in parts(node) for s in _sums(d, k, where, scope)]
+    over = node.args[0]
+    item = _item_type(d, over, scope.get("target"), {k: v for k, v in scope.items() if k != "target"})
+    out = []
+    if node.name == "sum" and item in d.objects:
+        link = over.args[0].value if isinstance(over, Call) else None
+        out = [Sum(where, item, over, link, frozenset(fields_read(d, node, scope) or ()))]
+    return out + [s for k in (over, *node.args[2:]) for s in _sums(d, k, where, {**scope, b: item})]
 
 
 def fields_read(d: Domain, node, scope: dict[str, str | None]) -> set[tuple[str, str | None]] | None:
@@ -33,7 +82,8 @@ def fields_read(d: Domain, node, scope: dict[str, str | None]) -> set[tuple[str,
     inner = dict(scope)
     if isinstance(node, Call) and node.name == "referrers":
         link = d.links.get(node.args[0].value) if node.args and isinstance(node.args[0], Literal) else None
-        return None if link is None else {(link.from_, None)}
+        of = fields_read(d, node.args[1], scope) if len(node.args) == 2 else set()
+        return None if link is None or of is None else {(link.from_, None)} | of
     if isinstance(node, Call) and (b := bound_name(node)) is not None:
         got = fields_read(d, node.args[0], scope)
         inner[b] = _item_type(d, node.args[0], scope.get("target"), {k: v for k, v in scope.items() if k != "target"})

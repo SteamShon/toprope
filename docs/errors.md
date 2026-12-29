@@ -655,6 +655,7 @@ coordinate `error:<id>` (ADR-0063 §1); `toprope gaps` lists them.
 | --keep {…} | keep `gate` (the gate's stage) or `server` (the server's) |
 | --tick-every must be a number of seconds above 0, not {…} | give how often to tick, e.g. `--tick-every 300` |
 | Refused by the declaration ({…}): {…} | if the declaration is wrong, a person changes it |
+| Refused: a rule of {…} adds up objects by their stage, and one has another stage on the server | a person finds it with `toprope-proxy --sync` and decides with `--resolve-drift <id> --keep gate\|server` |
 | Refused: {…} drifted, its stage is {…} here and {…} on the server | a person decides with `toprope-proxy --resolve-drift {…} --keep gate\|server` |
 | Unknown or missing credentials | connect with a token the proxy's identity knows |
 | Unknown or missing credentials | connect with a token the proxy's identity knows |
@@ -724,7 +725,7 @@ coordinate `error:<id>` (ADR-0063 §1); `toprope gaps` lists them.
 |---|---|
 | `sync` maps {…} to `{list: <read tool>, id: <field>}`, and may add {…} | give the read tool that lists them and the field that holds the id |
 | `sync` of {…}: `page` and `pages` go together | name both: the argument that takes the page number, and the answer's field with the number of pages |
-| `sync` of {…}: `query` is not true or false | write `query: true` to offer the question tool, or leave it out |
+| `sync` of {…}: `{…}` is not true or false | write `{…}: true` {…}, or leave it out |
 | `sync` of {…}: each of list, id, items, page and pages is a name | write the tool's, field's or argument's name |
 | `total` adds up numbers, and {…} is not one | name number properties, or `[]` for only the count |
 | `where` is an object, and `show` and `total` are lists of property names | ask again in that shape |

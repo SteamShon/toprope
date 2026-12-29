@@ -233,14 +233,22 @@ class Interpreter:
         return Env({"target": target, "actor": env, "params": params, "new": new}, clock=self.clock,
                    functions={"referrers": self._referrers(new if new is not None else target)})
 
-    def _referrers(self, subject: Any) -> Callable[[str], list[Any]]:
-        """`referrers('LINK')`: the objects whose LINK names `subject` (ADR-0059). They are read as
-        they are now; no isolation is promised, as for any linked object."""
-        def referrers(link: Any) -> list[Any]:
+    def _referrers(self, subject: Any) -> Callable[..., list[Any]]:
+        """`referrers('LINK')`: the objects whose LINK names `subject` (ADR-0059), and `referrers('LINK', OBJECT)`:
+        those whose LINK names OBJECT (ADR-0077 §3). They are read as they are now; no isolation is promised,
+        as for any linked object."""
+        own = subject
+
+        def referrers(link: Any, *other: Any) -> list[Any]:
             spec = self.d.links.get(link) if isinstance(link, str) else None
             if spec is None:
                 raise EvalError(f"referrers(): no link {link!r}")
+            if len(other) > 1:
+                raise EvalError("referrers() takes a link's name and one object")
+            subject = other[0] if other else own
             sid = subject.get("id") if isinstance(subject, Mapping) else None
+            if other and (sid is None or getattr(subject, "_t", spec.to) != spec.to):
+                raise EvalError(f"referrers('{link}', …): the {spec.to} it names is null, or not recorded here")
             if sid is None:
                 return []
             if self.scan is None:

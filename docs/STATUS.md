@@ -198,9 +198,9 @@ Not started. Plans: [`roadmap.md`](roadmap.md).
     list ([ADR-0076](adr/0076-one-question-over-a-list.md)) is built and measured too: it costs 62% less than
     reading the list (small model: 57%), right in 20 of 20 runs. Next, a sum in
     a rule ([ADR-0077](adr/0077-a-sum-in-a-rule.md), accepted): the rule,
-    its checks and its TLC model are built, and `count`, `all` and `any` refuse over an object the gate does not know. Not built: reading the
-    other objects before the call (§3). Decided 2026-12-29: links are read from the
-    server too, and `referrers('LINK', OBJECT)` finds them, since one made in the console is in no sum today. After that, the measurement.
+    its checks and its TLC model are built, and `count`, `all` and `any` refuse over an object the gate does not know. So is
+    reading the other objects before the call (§3): `before_sums: true` in the binding, links read from the server too, and
+    `referrers('LINK', OBJECT)` in a rule. Next, the measurement: two agents under one limit on a sum.
 
 ## Left from reviews
 

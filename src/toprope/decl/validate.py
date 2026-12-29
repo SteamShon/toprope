@@ -10,6 +10,7 @@ from dataclasses import dataclass
 
 from ..errors import fixed
 from ..expr import ParseError, Path, parse, paths_read
+from ..expr.text import unparse
 from .models import (
     RESERVED_ACTORS,
     ActorRule,
@@ -96,6 +97,20 @@ def _item_type(d: Domain, node, obj: str | None, scope: dict[str, str | None]) -
     return None
 
 
+def _object_type(d: Domain, node, obj: str | None, scope: dict[str, str | None]) -> str | None:
+    """The type of the one object a path names (`target`, a bound item, or through links to one). None when it
+    names none, or a list."""
+    if not isinstance(node, Path):
+        return None
+    cur = obj if node.root in ("target", "new", "old") else scope.get(node.root)
+    for a in node.attrs:
+        link = d.links.get(a)
+        if cur is None or link is None or link.from_ != cur or link.cardinality.endswith("-to-many"):
+            return None
+        cur = link.to
+    return cur
+
+
 def _moved(d: Domain) -> set[tuple[str, str]]:
     """The (object type, property) pairs some action changes: what it sets or creates, and a stage it moves."""
     out: set[tuple[str, str]] = set()
@@ -142,9 +157,15 @@ def _primitives(d: Domain, node, where: str, obj: str | None) -> list[Issue]:
                                          "and no action changes any of them, so what is done under this rule "
                                          "never shows in it", "warning"))
             case Call("referrers", args):
-                link = d.links.get(args[0].value) if len(args) == 1 and isinstance(args[0], Literal) else None
+                link = d.links.get(args[0].value) if len(args) in (1, 2) and isinstance(args[0], Literal) else None
                 if link is None:
-                    out.append(Issue("unknown-link", where, "referrers() takes one declared link's name, in quotes"))
+                    out.append(Issue("unknown-link", where, "referrers() takes one declared link's name, in quotes, and may add the object "
+                                     "the link names"))
+                elif len(args) == 2:
+                    walk(args[1], scope)
+                    if (of := _object_type(d, args[1], obj, scope)) != link.to:
+                        out.append(Issue("unknown-link", where, f"referrers('{args[0].value}', {unparse(args[1])}): that link points to "
+                                         f"{link.to}, and `{unparse(args[1])}` is {'not one object' if of is None else of}"))
                 elif obj and link.to != obj:
                     out.append(Issue("unknown-link", where, f"referrers('{args[0].value}'): that link points to "
                                      f"{link.to}, not {obj}"))

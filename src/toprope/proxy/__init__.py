@@ -33,6 +33,8 @@ The binding (YAML):
     # lost: an object as before the call, that long after, means that it did not happen
     # `sync: {Order: {…, items: orders, page: page, pages: pages, query: true}}` names the list's field and its pages, and offers
     # `list_orders_query`: one question over the whole list, answered at the gate (ADR-0076)
+    # `before_sums: true` there reads the whole list before each call whose rules add up its objects with `sum()`, once for a batch,
+    # and records it, links included: a total then holds what was changed outside the gate too (ADR-0077)
     # a tool with `batch: true` is offered as `<tool>_batch` too: one request with many calls, each decided and
     # sent by itself, in order (ADR-0075)
     # `upstream: {…, parallel: true}` says the server takes several calls at once: without it, one at a time
@@ -56,17 +58,19 @@ import time
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager, nullcontext
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from ..decl.reads import sums_deciding
 from ..errors import fixed
 from ..expr.deps import paths_read
 from ..kernel import UPSTREAM, Service, register_upstream
 from ..kernel.services import KernelServices, NotSent
 from ..types import Outcome
-from .lists import QUERY, ListError, ask, check_shape, describe, read_known, tool_problems
+from .lists import QUERY, ListError, ask, check_shape, describe, read_known, read_whole, tool_problems
 from .locks import Gate, StillRunning, StoreLock
 
 LONGEST = 120.0   # seconds the proxy waits for one answer of the server
@@ -76,6 +80,7 @@ BATCH = "_batch"     # the tool that takes many calls of `<tool>` (ADR-0075)
 MOST = 100           # calls in one such request
 AT_ONCE = 60.0       # seconds after which such a request starts no new call
 RUN = "run"       # the argument an executor's tools take the run's id in, when the binding names `run_status`
+_READ_FOR_SUMS: ContextVar[set[str] | None] = ContextVar("read_for_sums", default=None)   # the types a batch has read (ADR-0077 §3)
 JSON_TYPES = {"string": "string", "integer": "integer", "number": "number", "boolean": "boolean"}
 
 
@@ -722,12 +727,32 @@ def _goes_to(cell: Any) -> set[str]:
 DRIFT = "drift:"
 
 
+def names_link(d: Any, obj_type: str, k: str, v: Any) -> bool:
+    """Whether the server's field `k` says what the link `k` of the object names: an id or null, or for a link
+    to many a list of ids."""
+    link = d.links.get(k)
+    if link is None or link.from_ != obj_type:
+        return False
+
+    def an_id(x: Any) -> bool:
+        return isinstance(x, str) and bool(x) or isinstance(x, int) and not isinstance(x, bool)
+    if link.cardinality.endswith("-to-many"):
+        return isinstance(v, list) and all(an_id(x) for x in v)
+    return v is None or an_id(v)
+
+
+def _ids(v: Any) -> Any:
+    """Ids as the gate keeps them: text."""
+    return [str(x) for x in v] if isinstance(v, list) else None if v is None else str(v)
+
+
 def record_from_server(ex: Any, obj_type: str, oid: str, raw: dict[str, Any], source: str,
                        text_numbers: bool = False) -> dict[str, Any]:
     """Record one object as the server describes it. A new object is recorded as the server's (a
     system fixture). For one the gate has, the facts that changed are recorded as read from the
     server. The stage stays the gate's: a different stage on the server is drift, recorded in
-    `drift:<id>`. While a call on the object is open its stage is not compared: the call may be
+    `drift:<id>`. A field named as a link of the object, with an id or a list of ids, is recorded as that
+    link; anything else there leaves the link as it was (ADR-0077 §3). While a call on the object is open its stage is not compared: the call may be
     why it differs (ADR-0074 §2). Returns {result: loaded | refreshed | unchanged, changed, drift}.
     Raises ValueError, with its fix, when the server's description cannot be checked."""
     from ..semantics.model import SYSTEM
@@ -736,12 +761,13 @@ def record_from_server(ex: Any, obj_type: str, oid: str, raw: dict[str, Any], so
     field_ = ex.d.transitions[obj_type].field if obj_type in ex.d.transitions else None
     data = {k: typed(v, obj.properties[k].type) if text_numbers else v
             for k, v in raw.items() if k in obj.properties}
+    data |= {k: _ids(v) for k, v in raw.items() if k not in obj.properties and names_link(ex.d, obj_type, k, v)}
     found = ex.lookup(oid)
     have = found[1] if found else {}
     new = {k: v for k, v in data.items() if not (k == field_ and found)}   # the stage is the gate's
     merged = {**have, **new}
     missing = [k for k, sp in obj.properties.items() if not sp.optional and merged.get(k) is None]
-    bad = [k for k, v in new.items() if v is not None and not _fits(obj.properties[k], v)]
+    bad = [k for k, v in new.items() if k in obj.properties and v is not None and not _fits(obj.properties[k], v)]
     if missing or bad:
         raise ValueError(fixed(f"{oid} from {source} cannot be checked: " + "; ".join(
             [*(f"no {k}" for k in missing), *(f"{k}={new[k]!r} is not a valid {obj.properties[k].type or 'value'}"
@@ -798,6 +824,26 @@ def drift_of(ex: Any, oid: str) -> dict[str, Any] | None:
     if not evs or evs[-1].type != "DriftObserved":
         return None
     return dict(evs[-1].payload)
+
+
+def cautions(d: Any, binding: Binding) -> list[str]:
+    """What a person should know of the rules that add up other objects (ADR-0077 §3). Nothing here stops the proxy."""
+    out: list[str] = []
+    for name, tb in sorted(binding.tools.items()):
+        if tb.read or tb.action not in d.actions:
+            continue
+        for s in sums_deciding(d, tb.action):
+            if not binding.sync.get(s.item, {}).get("before_sums"):
+                out.append(fixed(f"{s.where} adds up {s.item} objects as they were last recorded here, so a change made outside the gate is not in it",
+                                 f"set `before_sums: true` in the binding's `sync` of {s.item}, or run `toprope-proxy --sync` often"))
+            if s.link is None:
+                owner = d.links[s.over.attrs[-1]].from_
+                back = sorted(k for k, l in d.links.items() if l.from_ == s.item and l.to == owner and not l.cardinality.endswith("-to-many"))
+                of = ".".join((s.over.root, *s.over.attrs[:-1]))
+                out.append(fixed(f"{s.where} adds up the list {s.over.dotted()}, which holds a new {s.item} only once something records it there",
+                                 f"write `referrers('{back[0]}', {of})` instead" if back else
+                                 f"declare a link from {s.item} to {owner}, and write `referrers('LINK', {of})` instead"))
+    return list(dict.fromkeys(out))
 
 
 def _text_numbers(binding: Binding, name: str) -> bool:
@@ -955,6 +1001,9 @@ def guard(ex: Any, binding: Binding, upstream: Upstream, audit: str | Path | Non
             if why is not None:
                 ex.unread = why[0]
                 return Outcome("rejected", "unreadable", why[1], held=True)
+        if tools and (why := read_summed(action, actor.id)) is not None:
+            ex.unread = why[0]
+            return Outcome("rejected", "unreadable", why[1], held=True)
         if (dr := drift_of(ex, target)) is not None:               # the gate's stage may no longer be true
             return Outcome("denied", "drift", fixed(
                 f"Refused: {target} drifted, its stage is {dr['gate']!r} here and {dr['server']!r} on the server",
@@ -993,6 +1042,64 @@ def guard(ex: Any, binding: Binding, upstream: Upstream, audit: str | Path | Non
         if r["drift"]:
             field_ = ex.d.transitions[obj_type].field
             audit_line(audit, {"tool": tb.load, "caller": who, "drift": target, field_: r["drift"]})
+        return None
+
+    def read_summed(action: str, who: str) -> tuple[str, str] | None:
+        """Read the whole list of each type the action's rules add up, where the binding asks for it (`before_sums`,
+        ADR-0077 §3), and record it. Returns why it could not, as `load` does. A batch reads each once."""
+        done = _READ_FOR_SUMS.get()
+        sums = sums_deciding(ex.d, action)
+        for obj_type in sorted({s.item for s in sums if binding.sync.get(s.item, {}).get("before_sums")}):
+            if done is not None and obj_type in done:
+                continue
+            spec, links = binding.sync[obj_type], sorted({s.link for s in sums if s.item == obj_type and s.link})
+            name, text = spec["list"], _text_numbers(binding, spec["list"])
+            for _ in range(3):
+                seen = {oid: ex.store.version(oid) for oid, _ in ex._model.scan(obj_type)}
+                try:
+                    rows, _grew = read_whole(upstream, obj_type, spec)
+                except ListError as e:
+                    return "unreadable", f"{action} adds up every {obj_type}, and nothing was sent. {e}"
+                moved, got = False, {"loaded": [], "refreshed": [], "drift": []}
+                for row in rows:
+                    oid = str(row[spec["id"]])
+                    if lost := [k for k in links if k not in row or not names_link(ex.d, obj_type, k, row[k])]:
+                        return "unreadable", fixed(
+                            f"{name} does not say which {ex.d.links[lost[0]].to} a {obj_type} belongs to, so what {action} adds up may "
+                            "miss it; nothing was sent", f"make {name} return `{lost[0]}`, with its id, for every {obj_type}")
+                    if ex.store.version(oid) != seen.get(oid, 0):      # it changed here meanwhile: the row may be older
+                        moved = True
+                        continue
+                    try:
+                        r = record_from_server(ex, obj_type, oid, row, name, text)
+                    except ValueError as e:
+                        return "unreadable", str(e)
+                    if r["result"] in got:
+                        got[r["result"]].append(oid)
+                    if r["drift"]:
+                        got["drift"].append(oid)
+                if any(got.values()):
+                    audit_line(audit, {"tool": name, "caller": who, "for": action, **{k: v for k, v in got.items() if v}})
+                if not moved:
+                    break
+            else:
+                return "changing", fixed(f"{obj_type} objects kept changing here while {name} read them", "ask again in a moment; nothing was sent")
+            if done is not None:
+                done.add(obj_type)
+        return None
+
+    def summed_drift(cmd: Any) -> Outcome | None:
+        """A sum that reads a stage may not trust an object whose stage differs on the server."""
+        staged = {s.item for s in sums_deciding(ex.d, cmd.action)
+                  if s.item in ex.d.transitions and (s.item, ex.d.transitions[s.item].field) in s.reads}
+        if not staged:
+            return None
+        _, reads = ex._model.preview(cmd)
+        for kind, oid in sorted(reads):
+            if kind == "object" and oid != cmd.target and drift_of(ex, oid) is not None and ex.lookup(oid)[0] in staged:
+                return Outcome("denied", "drift", fixed(       # which one is not said: the caller may not see it (ADR-0073)
+                    f"Refused: a rule of {cmd.action} adds up objects by their stage, and one has another stage on the server",
+                    "a person finds it with `toprope-proxy --sync` and decides with `--resolve-drift <id> --keep gate|server`"), held=True)
         return None
 
     def before_send(p: Any, read: dict[tuple[str, str], Any]) -> tuple[Any, str | None]:
@@ -1080,6 +1187,7 @@ def guard(ex: Any, binding: Binding, upstream: Upstream, audit: str | Path | Non
     def server() -> Any:
         return upstream if binding.screen else upstream.within(LOOK)    # an executor takes its time to read a page
     ex.before_call, ex.before_send, ex.read_back = before, before_send, read_back
+    ex.after_read = summed_drift
     ex.for_call, ex.parallel = for_call, binding.parallel
     ex.look_again = look_again if any(tb.read_back for tb in binding.tools.values()) else None
 
@@ -1314,6 +1422,13 @@ def build_proxy(ex: Any, binding: Binding, upstream: Upstream, credentials: Any,
             if twice := [" and ".join(map(str, at)) for at in same.values() if len(at) > 1]:
                 raise ToolError(fixed(f"{name}{BATCH}: calls {'; '.join(twice)} are the same call, or have the same key; nothing was sent",
                                       "leave one of them, or, to make each, give each its own `idempotency_key`"))
+            token = _READ_FOR_SUMS.set(set())                 # one read of a list serves the whole request
+            try:
+                return each(calls, idempotency_key)
+            finally:
+                _READ_FOR_SUMS.reset(token)
+
+        def each(calls: list[dict[str, Any]], idempotency_key: Any) -> dict[str, Any]:
             until, stopped = time.monotonic() + AT_ONCE, None
             of = [c.get(named) if named else None for c in calls]
             done: list[dict[str, Any]] = []

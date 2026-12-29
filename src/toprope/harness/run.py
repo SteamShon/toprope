@@ -100,6 +100,18 @@ class Report:
         return "\n".join(lines)
 
 
+def _asks_of_another(d: Domain) -> bool:
+    """Whether a check asks for the referrers of an object other than its own (ADR-0077 §3)."""
+    from ..expr import Call, parse
+    from ..expr.text import nodes
+    checks = [p.check for a in d.actions.values() for p in a.preconditions]
+    checks += [w for a in d.actions.values() for r in a.actor if (w := getattr(r, "where", None))]
+    checks += [w for r in d.rules.values() if (w := getattr(r.requires, "check", None))]
+    checks += [i.check for i in d.invariants]
+    return any(isinstance(n, Call) and n.name == "referrers" and len(n.args) == 2
+               for src in checks if "referrers" in src for n in nodes(parse(src)))
+
+
 class Harness:
     def __init__(self, d: Domain, *, levels: tuple[str, ...] = DEFAULT_LEVELS,
                  clock: Callable[[], datetime] | None = None,
@@ -126,6 +138,7 @@ class Harness:
         self.findings: list[Finding] = []
         self.warnings: list[Finding] = []
         self._exercised: set[str] = set()
+        self._around = _asks_of_another(d)
 
     # -- surfaces --------------------------------------------------------------------------
     def surface(self, level: str) -> Surface:
@@ -154,6 +167,35 @@ class Harness:
                 moved = {k: (oid if v == was else [oid if x == was else x for x in v]) for k, v in hit.items()}
                 s.seed(other, {**copy.deepcopy(data), **moved, "id": f"{data['id']}~h{n}"})
 
+    def _seed_around(self, s: Surface, c: Case, n: int) -> None:
+        """The case's instance and a copy of every object linked to it, whichever way and however far, that link
+        to each other: `referrers('LINK', OBJECT)` reads the objects of another one, where the copies of the
+        other cases would count too. `alone`: without those that link to the instance."""
+        target = c.instance.data
+        world = {data["id"]: (obj, data) for obj, data in self.world.fixtures} | {target["id"]: (c.obj, target)}
+
+        def named(oid: str) -> set[str]:
+            obj, data = world[oid]
+            got = [data.get(k) for k, l in self.d.links.items() if l.from_ == obj]
+            return {i for v in got for i in (v if isinstance(v, list) else [v]) if isinstance(i, str) and i in world}
+        names = {oid: named(oid) for oid in world}
+        if c.alone:
+            for oid in [o for o, to in names.items() if target["id"] in to and o != target["id"]]:
+                del names[oid]
+        near, todo = set(), [target["id"]]
+        while todo:
+            if (oid := todo.pop()) not in near:
+                near.add(oid)
+                todo += [o for o in names if o in names[oid] or oid in names[o]]
+        new = {oid: f"{oid}~h{n}" for oid in near}
+        for oid in sorted(near):
+            obj, data = world[oid]
+            data = copy.deepcopy(data)
+            for k in [k for k, l in self.d.links.items() if l.from_ == obj and k in data]:
+                v = data[k]
+                data[k] = [new.get(i, i) if isinstance(i, str) else i for i in v] if isinstance(v, list) else new.get(v, v)
+            s.seed(obj, {**data, "id": new[oid]})
+
     def _check_invariants(self, s: Surface, level: str, case: str, obj: str, oid: str) -> None:
         st = s.state(oid)
         if st is None:
@@ -175,8 +217,11 @@ class Harness:
                 actor = c.actor or self.world.actors[c.role]
                 oid = f"{c.instance.data['id']}~h{n}" if c.instance else f"{c.obj}~h{n}"
                 if c.instance:
-                    s.seed(c.obj, {**copy.deepcopy(c.instance.data), "id": oid})
-                    if not c.alone:
+                    if self._around:
+                        self._seed_around(s, c, n)
+                    else:
+                        s.seed(c.obj, {**copy.deepcopy(c.instance.data), "id": oid})
+                    if not c.alone and not self._around:
                         self._seed_referrers(s, c.obj, c.instance.data["id"], oid, n)
                     shown = s.allowed(actor, oid)
                     if shown is not None:

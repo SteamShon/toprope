@@ -56,6 +56,8 @@ class Execution:
         # (action, target, actor) -> why it may not be sent, or None. `toprope.proxy.guard` sets it
         # to read the object from the server and to stop at drift.
         self.before_call: Callable[[str, str, Actor], Outcome | None] | None = None
+        # Asked after it, on what it read: why the call may still not be made (ADR-0077 §3).
+        self.after_read: Callable[[Command], Outcome | None] | None = None
         # What `before_call` just read, by (object, read tool), for the one call it was read for.
         self.readings: dict[tuple[str, str], Any] = {}
         # Asked just before an upstream call is sent, with those readings: (entry, readings) ->
@@ -190,7 +192,9 @@ class Execution:
                 return self._other_unsettled(cmd)
         if self.before_call is not None and (why := self.before_call(cmd.action, cmd.target, cmd.actor)) is not None:
             return why
-        return self._other_unsettled(cmd) if self._reads_unsettled(cmd) else None
+        if self._reads_unsettled(cmd):
+            return self._other_unsettled(cmd)
+        return self.after_read(cmd) if self.after_read is not None else None
 
     def _own_unsettled(self, oid: str) -> Outcome | None:
         from ..handoff import open_effects, unsent_effects, waiting_effects

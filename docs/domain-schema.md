@@ -165,7 +165,7 @@ world:                      # the expert's examples; the compiler grows a small 
 - `check` uses a small expression language: paths, comparison, `in` / `not in`, `and` / `or` /
   `not`, list literals, `+` / `-` / `*` on numbers (`*` binds tighter; ADR-0058), `count`, `exists`, `now`,
   `days_since`, `hours_since`, `minutes_since`, quantifiers over a list (`all(XS, x, P)`,
-  `any(XS, x, P)`, `count(XS, x, P)`), `sum(XS, x, E)` (ADR-0077), `referrers('LINK')`, `subset(A, B)` and `same(A, B)` (ADR-0059:
+  `any(XS, x, P)`, `count(XS, x, P)`), `sum(XS, x, E)` (ADR-0077), `referrers('LINK')` and `referrers('LINK', OBJECT)`, `subset(A, B)` and `same(A, B)` (ADR-0059:
   see *Quantifiers and reverse references* below). `+` also joins a
   string with a string or an integer (ADR-0024); floats, booleans, null and lists
   are refused. The set operators and boolean combinators were added by ADR-0010. Any further
@@ -639,15 +639,21 @@ preconditions:
   - The declaration check (`toprope-run check`) warns when no action changes a property the sum reads (`sum-never-moves`): the sum
     would never move.
   - It has no calendar day: "today" is a property the domain holds. It is not for a binding's `done`.
-  - Behind a proxy, reading an object from the server records its properties, not its links. An object made in the console
-    is therefore in no list, and in no sum, until the domain's own actions or its `world` name it there.
+  - Behind a proxy, sum over `referrers('LINK', OBJECT)` rather than over a list some object keeps
+    (`target.account.campaigns`): an object made in the console is in no kept list. A field of the server's answer named as a link
+    (`account: A-1`, or a list of ids for a link to many) is recorded as that link. A field with anything else leaves the link as it was.
+  - `before_sums: true` in the binding's `sync` of a type reads its whole list before each call whose rules add up its objects, and
+    before the first of a `<tool>_batch`. When the list cannot be read whole, or a row does not have the link the sum goes by, nothing is
+    sent. Without it a sum holds what was last recorded; `toprope-proxy --check` warns of that. It reads for `sum()` only, not for
+    `count`, `any` or `all`. An object the server no longer lists still counts.
 - When the list is a many-link and an object it names is not recorded, all four refuse, whatever the
   others say: the one left out may be the one that breaks the rule (ADR-0077). The refusal names it to one who may read it
   (one by an actor's `where` does not). Behind a proxy, `toprope-proxy --sync` records it, if the binding's `sync` has its type.
   So an invariant over the objects of a list also refuses to create one the list already names: create it first, then list it. `count(XS)`, without a predicate, still counts only
   the recorded ones, so it fits "at least one"; for "at most", write `count(XS, x, true)`.
 - `referrers('LINK')`: the objects whose `LINK` names the object the check is about. `LINK` must point
-  to its type. Not allowed in invariants (`referrers-in-invariant`): an invariant over other objects is
+  to its type. `referrers('LINK', OBJECT)` asks the same of another object, such as `referrers('account', target.account)`; it
+  refuses when that object is null or not recorded (ADR-0077). TLC leaves this second form out. Not allowed in invariants (`referrers-in-invariant`): an invariant over other objects is
   a cross invariant, which needs a reservation.
   It finds only recorded objects, and cannot tell that one is missing.
 - Linked objects and referrers are read as they are at that moment, with no isolation (ADR-0015).
