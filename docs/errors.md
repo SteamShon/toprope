@@ -775,6 +775,7 @@ coordinate `error:<id>` (ADR-0063 §1); `toprope gaps` lists them.
 | create effects are not supported ({…}) | create the object with its own create action instead |
 | {…} (could not evaluate: {…}) | give the params the check reads, or fix the check in the declaration |
 | {…}: `new.` is only valid in a create action | set `target.` fields in this action |
+| {…}: {…} | give the params the effect reads, or fix its expression in the declaration |
 
 ## `src/toprope/semantics/model.py`
 

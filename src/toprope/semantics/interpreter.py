@@ -439,7 +439,9 @@ class Interpreter:
                     except EvalError as e:
                         gap = self._not_recorded(f"{key} cannot be set.", value, self._env(
                             view, cmd.actor, cmd.params, principal=self._principal(cmd)), cmd.actor, self._principal(cmd))
-                        return Decision(Outcome("rejected", "effect-error", gap or fixed(
+                        if gap is not None:
+                            return Decision(Outcome("rejected", "effect-error", gap, state), (), ())
+                        return Decision(Outcome("rejected", "effect-error", fixed(
                             f"{key}: {e}", "give the params the effect reads, or fix its expression in the "
                             "declaration"), state), (), ())
                 if isinstance(value, datetime):
