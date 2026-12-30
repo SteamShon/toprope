@@ -37,7 +37,13 @@ No link has a verdict yet: every row of the README
 - **TLC on optional params**: each is tried left out and given, in actions, creation and operations, so a break that needs one is found. A link
   that names an object of another type leads nowhere, as in the interpreter. TLC no longer tells states apart by the last move, which cuts
   the self domains' states (Authoring 3,185 → 176). A run stops after 10 minutes (`not checked`), which an action with four or more optional
-  params that something reads can reach; checking one invariant at a time (*Next*, d) is what would shorten it.
+  params that something reads can reach; checking one invariant at a time (*Next*, c) is what would shorten it (#412).
+- **The harness on correct declarations**: it no longer stops, or reports a fault, where a rule or an actor's `where` reads a param, a rule or a
+  reservation refuses a creation, approvals meet a reservation, an effect sets the stage or the key, a check leads back to objects of its own
+  type, or a sum counts an object the harness made. Such a declaration, and one whose reservation has a capacity, runs each case in a world of its
+  own; with a capacity, the MCP level takes three to six times as long. Each capacity is tried with one place left and with none.
+- **A claim of an example listed before the object its key goes through** was not made, so a gate started from such examples let one more in.
+  A store written before this is not repaired.
 
 ## Shipped in `v0.6.0`
 
@@ -175,9 +181,9 @@ Not started. Plans: [`roadmap.md`](roadmap.md).
 ## Next
 
 **The order of the tool's own work** (2026-12-29): first what says "no problem" over a problem, then what reports a problem that is not there,
-then what checks more. (a) The harness's stop and false findings on `check` rules over params; (b) a fan-out that skips an object not recorded,
-which needs a decision; (c) the breaks TLC finds and the harness does not, with the replays that say `model mismatch` (10); (d) approvals in TLC
-and one invariant at a time (3); (e) `v0.7.0`; (f) the proxy's items under *Left from reviews*. The rest waits on the researcher (1, 2, 4, 5)
+then what checks more. (a) A fan-out that skips an object not recorded,
+which needs a decision; (b) the breaks TLC finds and the harness does not, with the replays that say `model mismatch` (10); (c) approvals in TLC
+and one invariant at a time (3); (d) `v0.7.0`; (e) the proxy's items under *Left from reviews*. The rest waits on the researcher (1, 2, 4, 5)
 or on a domain that needs it (6 to 9).
 
 1. Make `tla` and `cla` required checks (`v0.2.0` is released and tagged).
@@ -228,15 +234,14 @@ it; each release's cleanup PR handles items older than one release. At `v0.6.0` 
 is still true and kept: the proxy's changes since `v0.5.0` touched none of what the older items name, and each waits on M0b, an ADR
 or later work.
 
-- **Claims of a world whose reservation key goes over two links** (found 2026-12-29 by the review of TLC's limits over a total): the joint
-  search loads objects in the order of their ids, so a claim is lost when the object its key goes through comes later. TLC does not
-  model such keys (`not checked`).
+- **An invariant that leads back to its own object** (found 2026-12-29 by the review of the harness's expectations): for
+  `sum(target.store.products, p, p.stock) <= 12` the gate reads the object as it was before the step, so it lets the step break the invariant.
+  The harness now finds it. Writing the others and the object apart (`p.id != target.id`, `+ target.stock`) works.
+- **A refusal decided on two reads of one object** (same day): when two commands meet, a check that reads its own object through a link can see
+  it before the other command and after it. The command is refused, never wrongly allowed, but the state it returns is the older one, and the
+  harness may report a `race`. Older than this change.
 - **Replaying TLC's traces** (same review): an aggregate invariant broken by an operation's step, a reaction or a timer, and a fan-out over a
   kept list that is not in the world's order, are reported as `model mismatch`, where TLC's break is real. It does not pass either way.
-- **The harness stops on a `check` rule over a param** (found 2026-12-29 by ADR-0077's review): with the default levels, `toprope-harness`
-  raises "an agent caller needs a principal and a grant" for a declaration that has one. `model,execution` alone run. Older than `sum`.
-- **False harness findings, older than `sum`** (found by the same review): a policy `check` over a param gives `param:` findings on a correct
-  declaration, and so does a kept list (`target.store.products`) together with a reservation.
 - **An operation's fan-out** (found 2026-12-29 with ADR-0077's first point): `for_each` over a many-link leaves out an object that is
   not recorded, takes the step for the others, and says nothing. A quantifier now refuses there; the fan-out needs its own decision.
 - **ADR-0076's code** (review 2026-12-29): the question tool's description and example name every declared property, also one a
