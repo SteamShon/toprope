@@ -6,7 +6,7 @@ this page); plans live in [`roadmap.md`](roadmap.md) and the milestone and exper
 Every PR into `develop` or an `umbrella/*` branch fixes any line here it makes untrue, or says
 why not; each release trims it ([`AGENTS.md`](../AGENTS.md), "Progress").
 
-Updated: 2026-12-29 · Cleaned for release: `v0.6.0`
+Updated: 2026-12-30 · Cleaned for release: `v0.6.0`
 
 Legend: ✅ done · 🟡 in part · ⬜ not started
 
@@ -181,8 +181,8 @@ Not started. Plans: [`roadmap.md`](roadmap.md).
 ## Next
 
 **The order of the tool's own work** (2026-12-29): first what says "no problem" over a problem, then what reports a problem that is not there,
-then what checks more. (a) A fan-out that skips an object not recorded,
-which needs a decision; (b) the breaks TLC finds and the harness does not, with the replays that say `model mismatch` (10); (c) approvals in TLC
+then what checks more. (a) A fan-out that skips an object not recorded
+(ADR-0078, decided, not built); (b) the breaks TLC finds and the harness does not, with the replays that say `model mismatch` (10); (c) approvals in TLC
 and one invariant at a time (3); (d) `v0.7.0`; (e) the proxy's items under *Left from reviews*. The rest waits on the researcher (1, 2, 4, 5)
 or on a domain that needs it (6 to 9).
 
@@ -243,7 +243,10 @@ or later work.
 - **Replaying TLC's traces** (same review): an aggregate invariant broken by an operation's step, a reaction or a timer, and a fan-out over a
   kept list that is not in the world's order, are reported as `model mismatch`, where TLC's break is real. It does not pass either way.
 - **An operation's fan-out** (found 2026-12-29 with ADR-0077's first point): `for_each` over a many-link leaves out an object that is
-  not recorded, takes the step for the others, and says nothing. A quantifier now refuses there; the fan-out needs its own decision.
+  not recorded, takes the step for the others, and says nothing. A quantifier now refuses there. [ADR-0078](adr/0078-a-fan-out-over-an-object-not-recorded.md)
+  decides that the step stops before its first item, and that a reaction notes what it did not reach. Not built yet.
+- **A run that a refusal stopped does not go on** (found 2026-12-30 with ADR-0078): the refused step's outcome is stored under its key, so the
+  same `run_id` is refused again after the reason is gone, and a new run may be refused at a step already done. Nothing warns of it.
 - **ADR-0076's code** (review 2026-12-29): the question tool's description and example name every declared property, also one a
   role may not read. It cannot happen until `read` can be declared (ADR-0073); fix it together with that.
 - Examples (`world.fixtures`) carry no provenance in schema v1, so an example an agent adds from an answer is never confirmed by a person; the answer log keeps it. A schema change (provenance on fixtures, and the review listing them) needs an ADR (#220, 2026-11-10)
