@@ -244,7 +244,7 @@ or later work.
   kept list that is not in the world's order, are reported as `model mismatch`, where TLC's break is real. It does not pass either way.
 - **An operation's fan-out** (found 2026-12-29 with ADR-0077's first point): `for_each` over a many-link leaves out an object that is
   not recorded, takes the step for the others, and says nothing. A quantifier now refuses there. [ADR-0078](adr/0078-a-fan-out-over-an-object-not-recorded.md)
-  proposes that the step stops before its first item; two points wait for the researcher.
+  decides that the step stops before its first item, and that a reaction notes what it did not reach. Not built yet.
 - **A run that a refusal stopped does not go on** (found 2026-12-30 with ADR-0078): the refused step's outcome is stored under its key, so the
   same `run_id` is refused again after the reason is gone, and a new run may be refused at a step already done. Nothing warns of it.
 - **ADR-0076's code** (review 2026-12-29): the question tool's description and example name every declared property, also one a

@@ -1,8 +1,8 @@
 # ADR-0078: A fan-out over an object that is not recorded
 
 - Link: ③ works as built (a run does what its declaration says, or says that it did not); it also bears on ② (what the explorer and TLC
-  can find) · Status: **proposed**, 2026-12-30. Drafted by the assistant at the researcher's request ("for_each ADR 초안 써줘"). Two
-  points are open, at the end.
+  can find) · Status: **accepted**, 2026-12-30. Drafted by the assistant at the researcher's request ("for_each ADR 초안 써줘"). The
+  researcher decided the two open points as recommended ("ㅇㅋ", at the end). Not built yet.
 - Extends: ADR-0066 §3 (a step that fans out) and ADR-0077, first point (a quantifier refuses over an object the gate does not know). Builds
   on: ADR-0059 (reactions), ADR-0060 §2 (operations). Changes no link or hypothesis.
 
@@ -26,7 +26,7 @@ fan-out was left for its own decision.
 
 The first row is the bad one. "The lot was pulled in every store" is what the run reports, and it is not so.
 
-## Decision (proposed)
+## Decision
 
 ### 1. The step stops before its first item
 When the step is reached and its list names an object that is not recorded, or that is of another type than the link's, the step is refused
@@ -72,10 +72,10 @@ may not read that object.
   is refused again even after the reason is gone, and a new run may be refused at a step already done. The declaration can avoid it, but nothing
   warns of it. It is a question about every step, not only a fan-out, and is kept in STATUS.
 
-## The two points to decide
+## The two points, decided on 2026-12-30 as recommended
 
-1. **When one object is not recorded, does the step stop before any item, or do the recorded ones first and then stop?**
-   - *Before any item (recommended).* It is the same rule as ADR-0077's, nothing is half done within the step, and the same run goes on after the fix.
-   - *The recorded ones first, then stop and name the rest.* Better where each item helps by itself, as in a recall. But a rule over the
+1. **When one object is not recorded, does the step stop before any item, or do the recorded ones first and then stop?** Before any item.
+   - *Before any item (chosen).* It is the same rule as ADR-0077's, nothing is half done within the step, and the same run goes on after the fix.
+   - *The recorded ones first, then stop and name the rest (not chosen).* Better where each item helps by itself, as in a recall. But a rule over the
      whole ("everywhere or nowhere") is then broken until someone acts, and how long that takes is not in the model.
-2. **Is the reaction (§4) in the same work?** *Yes (recommended).* It is the same silence, and the note is small. Otherwise it goes to STATUS.
+2. **Is the reaction (§4) in the same work?** Yes. It is the same silence, and the note is small.
