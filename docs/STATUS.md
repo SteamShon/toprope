@@ -181,8 +181,8 @@ Not started. Plans: [`roadmap.md`](roadmap.md).
 ## Next
 
 **The order of the tool's own work** (2026-12-29): first what says "no problem" over a problem, then what reports a problem that is not there,
-then what checks more. (a) A fan-out that skips an object not recorded,
-which needs a decision; (b) the breaks TLC finds and the harness does not, with the replays that say `model mismatch` (10); (c) approvals in TLC
+then what checks more. (a) A fan-out that skips an object not recorded
+(ADR-0078, decided, not built); (b) the breaks TLC finds and the harness does not, with the replays that say `model mismatch` (10); (c) approvals in TLC
 and one invariant at a time (3); (d) `v0.7.0`; (e) the proxy's items under *Left from reviews*. The rest waits on the researcher (1, 2, 4, 5)
 or on a domain that needs it (6 to 9).
 
