@@ -473,6 +473,7 @@ coordinate `error:<id>` (ADR-0063 §1); `toprope gaps` lists them.
 | {…} allows {…}, and no case came to that number, so it was never tried | add an example that can take a free place; a capacity over 20 is not tried |
 | {…} can reach {…} through declared moves, but no example leads there, so its {…} cell(s) were not tested | add an example in {…} to world.fixtures, or one from which a role can take it there |
 | {…} limits a sum, and the examples have {…}, so its limit was never tried | add examples whose sum comes close to it, with one more call allowed and the next refused |
+| {…}: {…}, so what it does after that was never tried | add that object to the examples, or take it off the list |
 
 ## `src/toprope/harness/surfaces.py`
 
@@ -801,7 +802,7 @@ coordinate `error:<id>` (ADR-0063 §1); `toprope gaps` lists them.
 | Only a person can {…}. | ask a person to take it{…} |
 | Principal {…} may not {…}. | ask a person with {…} to take it{…} |
 | Undecided. | the declaration has not decided `{…}` when the {…} is {…}: decide that cell of {…}'s transition matrix in the declaration (a person confirms it) |
-| step {…} of {…} was taken for no object: some that its list names are not recorded here as a {…}{…} | have them recorded (behind a proxy, a person runs `toprope-proxy --sync`, if the binding's `sync` has {…}), or take them off the list, then go on with the same run |
+| step {…} of {…} stops, and takes no more objects: some that its list names are not recorded here as a {…}{…} | have them recorded (behind a proxy, a person runs `toprope-proxy --sync`, if the binding's `sync` has {…}), or take them off the list, then go on with the same run |
 | {…} | {…} applies when the {…} is {…} for {…}: ask a person with that role to take it |
 | {…} | {…} applies when the {…} is {…}; move the {…} there first, or take an action that `allowed` (CLI) or `allowed_actions` (MCP) lists for it |
 | {…} may not {…}. | ask a person with {…} to take it{…} |

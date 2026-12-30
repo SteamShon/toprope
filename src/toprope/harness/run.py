@@ -29,7 +29,7 @@ from .world import Instance, SmallWorld, grow_world, in_place
 DEFAULT_LEVELS = ("model", "execution", "mcp")
 # Kept apart from findings (ADR-0035): an invariant that is not inductive, a cell no generated
 # object could test.
-WARNING_KINDS = {"inductive", "limit", "no-sample", "stuck", "untested", "waits-on"}
+WARNING_KINDS = {"fan-out", "inductive", "limit", "no-sample", "stuck", "untested", "waits-on"}
 NOW = datetime(2026, 1, 1, tzinfo=timezone.utc)
 RANK = {"verified": 0, "uncovered": 1, "failed": 2}
 
@@ -445,6 +445,10 @@ class Harness:
             f"{rid} allows {n}, and no case came to that number, so it was never tried",
             "add an example that can take a free place; a capacity over 20 is not tried")})
             for rid, n in self.planner.capacity_not_reached.items()]
+        from ..semantics.fanout import stopped_in_world
+        self.warnings += [Finding("fan-out", "model", f"fan-out:{op}", {"operation": op, "reason": fixed(
+            f"{op}: {why}, so what it does after that was never tried", "add that object to the examples, or take it off the list")})
+            for op, why in stopped_in_world(self.d).items()]
         coverage["mechanical"] = mech.coverage() if mech else None
         from .story import case_stories, contradiction_stories, flow_story, inductive_story
         stories = [flow_story(self.d, minimal)] if minimal else []

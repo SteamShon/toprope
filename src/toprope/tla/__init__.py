@@ -638,7 +638,11 @@ def export(d: Domain, name: str | None = None, bound: int = BOUND) -> Export:
                 lines += [s for _, s in steps]
                 out.steps += [o for o, _ in steps]
                 out.origin.update({o: f"{kind} {xid}" for o, _ in steps})
+    from ..semantics.fanout import stopped_in_world
+    stopped = stopped_in_world(d)
     for op_name, op in sorted(d.operations.items()):
+        if op_name in stopped:             # modeled, and refused there: what it does once the object is there is not checked
+            out.left_out[f"operation {op_name}"] = stopped[op_name]
         try:
             steps = _operation(d, op_name, op, actors, ids, lines, post)
         except Unsupported as e:

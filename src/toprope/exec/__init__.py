@@ -320,13 +320,15 @@ class Execution:
         from ..semantics.fanout import step_command, step_items, step_key
         interp, out = self._model.interp, []
         for k, step in enumerate(op.steps):
+            stop = None
             try:                    # a fan-out step's items are read when it is reached (ADR-0066 §3)
-                items = step_items(self.d, interp, op, step, params, SYSTEM, self._model.lookup)
-            except NotRecorded as e:       # before any item is sent, so that the same run can go on (ADR-0078)
+                items = step_items(self.d, interp, op, step, params, SYSTEM, self._model.lookup,
+                                   loads=self.before_call is not None and self._calls_upstream(step.do))
+            except NotRecorded as e:       # no further item is sent, so that the same run can go on (ADR-0078)
                 shown = all(self.may_read(t, None, caller) for t in (e.obj, e.owner))
-                out.append({"step": k + 1, "action": step.do, "status": "rejected", "code": "not-recorded",
-                            "reason": fan_out_not_recorded(k + 1, name, e.obj, e.ids if shown else ())})
-                return out
+                stop = {"step": k + 1, "action": step.do, "status": "rejected", "code": "not-recorded",
+                        "reason": fan_out_not_recorded(k + 1, name, e.obj, e.ids if shown else ())}
+                items = e.listed           # what this run did before the list grew is answered from its keys
             except EvalError as e:
                 out.append({"step": k + 1, "action": step.do, "status": "rejected", "code": "invalid-command",
                             "reason": fixed(f"step {k + 1} of {name}: {e}", "fix the step's `from` and `for_each`, "
@@ -339,11 +341,16 @@ class Execution:
                     out.append({"step": k + 1, "action": step.do, "status": "rejected", "code": "invalid-command",
                                 "reason": fixed(f"step {k + 1} of {name}: {e}", "fix the step's expressions, or the params")})
                     return out
-                o = self._as_system(step.do, str(target), step_key(run_id, k, item), f"operation:{name}:{run_id}", sparams)
+                key = step_key(run_id, k, item)
+                if stop is not None and not self.store.claimed((SYSTEM.id, step.do, str(target), key)):
+                    continue
+                o = self._as_system(step.do, str(target), key, f"operation:{name}:{run_id}", sparams)
                 out.append({"step": k + 1, "action": step.do, "target": target, "status": o.status, "code": o.code,
                             "reason": o.reason, **({"item": item} if item is not None else {})})
                 if not o.ok:
                     return out
+            if stop is not None:
+                return [*out, stop]
         return out
 
     def tick(self) -> list[dict[str, Any]]:
@@ -408,13 +415,8 @@ class Execution:
                 # decides again, is better than one that is lost (ADR-0077).
                 if not self._when(r, old, new, new, note=(rid, e)) or self._when(r, old, new, old):
                     continue
-                reached = self._reached(r, views["new"])
-                link = self.d.links.get(r.to.strip())        # referrers() gives recorded objects only
-                missing = [x for x in reached if link and (lookup(x) or ("",))[0] != link.to]
-                if missing:                # the change is made, so there is nothing to refuse (ADR-0078)
-                    self._note_held("ReactionUnreached", rid, e.stream, e.stream, f"reaction:{rid}:{e.stream}@{e.version}:unreached",
-                                    code="not-recorded", missing=link.to)
-                for oid in (x for x in reached if x not in missing):
+                link, unreached = self.d.links.get(r.to.strip()), False      # referrers() gives recorded objects only
+                for oid in self._reached(r, views["new"]):
                     self._reaction_depth += 1
                     key = f"reaction:{rid}:{e.stream}@{e.version}:{oid}"
                     try:
@@ -424,6 +426,11 @@ class Execution:
                     if o.held:                 # its trigger will not come again: kept for `retry_held`
                         self._note_held("ReactionHeld", rid, e.stream, oid, key, code=o.code, at=e.version,
                                         depth=self._reaction_depth + 1)
+                    # An action that reads its object from another system records it: asked after, not before.
+                    unreached |= link is not None and not (o.ok or o.held) and (lookup(oid) or ("",))[0] != link.to
+                if unreached and link:     # the change is made, so there is nothing to refuse (ADR-0078)
+                    self._note_held("ReactionUnreached", rid, e.stream, e.stream, f"reaction:{rid}:{e.stream}@{e.version}:unreached",
+                                    code="not-recorded", missing=link.to)
 
     def _when(self, r: Any, old: Any, new: Any, state: Any, note: tuple[str, Event] | None = None) -> bool | None:
         """Whether a reaction's `when` holds with `state` as its target. False if it cannot be read.

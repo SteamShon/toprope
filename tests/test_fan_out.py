@@ -192,28 +192,7 @@ def test_the_same_run_goes_on_once_the_object_is_recorded(how):
     assert [len(ex.history(s)) for s in ("S-1", "S-9", "S-2")] == [2, 2, 2]
 
 
-def test_an_object_an_earlier_step_makes_may_be_in_the_list():
-    raw, params = missing(("S-1", "S-9"), "ref")
-    raw["actions"]["open_store"] = {"description": "Open a store.", "actor": ["system"], "creates": "Store",
-                                    "params": {"state": {"enum": ["stocked", "pulled"]}},
-                                    "effects": [{"set": {"target.state": "params.state"}}]}
-    raw["operations"]["pull_from_shelves"]["steps"][0] = {"do": "open_store", "target": "'S-9'", "params": {"state": "'stocked'"}}
-    ex = execution(raw)
-    out = ex.run_operation("q", "pull_from_shelves", params, "r1")
-    assert [o["status"] for o in out] == ["ok"] * 3 and ex.state("S-9")["state"] == "pulled"
-
-
-def test_ids_that_name_no_object_yet_or_no_object_at_all_are_taken():
-    """What a step makes is not there before it, and a list of words names no objects."""
-    raw, params = missing(("S-8", "S-9"), "ids")
-    raw["actions"]["open_store"] = {"description": "Open a store.", "actor": ["system"], "creates": "Store",
-                                    "params": {"state": {"enum": ["stocked", "pulled"]}},
-                                    "effects": [{"set": {"target.state": "params.state"}}]}
-    raw["operations"]["pull_from_shelves"]["steps"][1] |= {"do": "open_store", "params": {"state": "'stocked'"}}
-    ex = execution(raw)
-    assert [o["status"] for o in ex.run_operation("q", "pull_from_shelves", params, "r1")] == ["ok"] * 3
-    assert ex.state("S-9")["state"] == "stocked"
-
+def test_a_list_of_words_names_no_objects():
     raw, params = missing(("cold", "dairy"), "ids")
     raw["objects"]["Store"]["properties"]["tag"] = {"type": "string", "optional": True}
     raw["actions"]["tag_it"] = {"description": "Tag a store.", "actor": ["system"], "target": "Store",
@@ -224,6 +203,20 @@ def test_ids_that_name_no_object_yet_or_no_object_at_all_are_taken():
     ex = execution(raw)
     assert [o["status"] for o in ex.run_operation("q", "pull_from_shelves", params, "r1")] == ["ok"] * 3
     assert ex.state("S-1")["tag"] == "dairy"
+
+
+def test_a_run_whose_list_grew_answers_for_what_it_did():
+    raw, params = missing(("S-1", "S-2"))
+    raw["actions"]["relist"] = {"description": "List the stores.", "actor": ["quality"], "target": "Recall",
+                                "params": {"to": {"ref": "Store", "many": True}}, "effects": [{"set": {"target.stores": "params.to"}}]}
+    for row in raw["transitions"]["Recall"]["matrix"].items():
+        row[1]["relist"] = row[0]
+    ex = execution(raw)
+    done = [(o.get("item"), o["status"]) for o in ex.run_operation("q", "pull_from_shelves", params, "r1")]
+    assert ex.submit("q", "relist", "R-1", {"to": ["S-1", "S-9", "S-2", "S-3"]}, "k").ok
+    out = ex.run_operation("q", "pull_from_shelves", params, "r1")       # by a worker that lost the answer
+    assert [(o.get("item"), o["status"]) for o in out] == [*done, (None, "rejected")] and out[-1]["code"] == "not-recorded"
+    assert ex.state("S-3")["state"] == "stocked"                         # and it takes no more
 
 
 def test_the_objects_are_not_named_to_one_who_may_not_read_them():
@@ -237,6 +230,12 @@ def test_the_objects_are_not_named_to_one_who_may_not_read_them():
     ex.may_read = lambda obj, prop, c: obj != "Store"
     reason = ex.run_operation("q", "pull_from_shelves", params, "r1")[-1]["reason"]
     assert "not recorded here as a Store" in reason and "S-9" not in reason
+    raw["objects"]["Recall"]["properties"]["main"] = {"type": "string"}
+    raw["world"]["fixtures"][0]["Recall"]["main"] = "S-9"
+    raw["operations"]["pull_from_shelves"]["steps"][1]["for_each"] = "[target.main]"
+    ex = execution(raw)
+    ex.may_read = lambda obj, prop, c: obj != "Recall"                   # the list is read from the recall
+    assert "S-9" not in ex.run_operation("q", "pull_from_shelves", params, "r1")[-1]["reason"]
 
 
 def test_a_reaction_notes_that_it_did_not_reach_an_object():
@@ -272,6 +271,8 @@ def test_the_explorer_takes_no_item_of_a_list_with_one_missing(listed, taken):
     from toprope.harness import Harness
     r = Harness(never_pulled(listed), levels=("model",)).run(explore_examples=20, races=False, mechanical=0)
     assert bool([f for f in r.findings if f.kind == "exploration"]) is taken
+    said = [w.detail["reason"] for w in r.warnings if w.kind == "fan-out"]       # and says what it did not try
+    assert not said if taken else listed[1] in said[0]
 
 
 @pytest.mark.skipif(not os.environ.get("TOPROPE_TLC_JAR"), reason="TLC runs where TOPROPE_TLC_JAR names its jar")
@@ -281,7 +282,7 @@ def test_tlc_takes_no_item_of_a_list_with_one_missing(tmp_path, listed, taken):
 
     from toprope.tla.tlc import model_check
     r = model_check(never_pulled(listed), Path(os.environ["TOPROPE_TLC_JAR"]), tmp_path, "t")
-    assert r["verdict"] == "violation" and r["replay"]["reproduced"] if taken else r["judged"] == "checked"
+    assert r["verdict"] == "violation" and r["replay"]["reproduced"] if taken else r["judged"].startswith("checked in part")
 
 
 @pytest.mark.skipif(not os.environ.get("TOPROPE_TLC_JAR"), reason="TLC runs where TOPROPE_TLC_JAR names its jar")
@@ -293,4 +294,4 @@ def test_tlc_checks_the_objects_a_written_list_names(tmp_path, kind, taken):
     d = never_pulled(("S-1",))
     d.operations["pull_from_shelves"].steps[1].for_each = f"['S-1', '{'S-2' if kind == 'Store' else 'R-2'}']"
     r = model_check(d, Path(os.environ["TOPROPE_TLC_JAR"]), tmp_path, "t")
-    assert r["verdict"] == "violation" and r["replay"]["reproduced"] if taken else r["judged"] == "checked"
+    assert r["verdict"] == "violation" and r["replay"]["reproduced"] if taken else r["judged"].startswith("checked in part")

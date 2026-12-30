@@ -33,8 +33,11 @@ When the step is reached and its list names an object that is not recorded, or t
 and no item is taken. The refusal names the objects and the fix: record them (`toprope-proxy --sync` where another system holds them), then
 run it again with the same `run_id`.
 - It holds for a link and for ids written out (a param, a list in the expression), where those name objects: `item` is the step's target,
-  or the param is a `ref`. A list may also hold plain words, such as tags, or the ids of objects the step is to make.
-  (Found when it was built.)
+  or the param is a `ref`. A list may also hold plain words, such as tags. (Found when it was built.)
+- **Behind a proxy, an action that calls the server reads its object first,** which records it. For such an action an id written out that is not
+  recorded yet is an item, as before, and the run stops at it if the server does not give it. An object that a link leaves out is still refused:
+  before, it was skipped. (Found by the review.)
+- A run called again after its list grew gives the outcomes of the items it took before, then the refusal. It takes no more.
 - **The same run can go on.** The step is refused before any command is sent, so no refusal is stored under an item's key. A prototype of a few
   lines (thrown away) showed it: once S-9 is recorded, the same run pulls S-1, S-9 and S-2, each once.
 - The list is read when the step is reached, as now, so an earlier step may record what a later one fans out over. The steps before it stay
@@ -43,15 +46,17 @@ run it again with the same `run_id`.
 
 ### 2. The harness and TLC take it the same way
 The explorer reads the list with the same code, so it takes the refusal too. The TLA+ export did not: its links
-also dropped what is not in the world. It now refuses the step there too, so nothing is left out for it.
+also dropped what is not in the world. It now refuses the step there too. Where
+the examples themselves leave the object out, what the step does once it is there is not tried: the harness warns (`fan-out`), and TLC says
+`checked in part`.
 
 ### 3. What `referrers()` cannot see is said, not checked
 `docs/domain-schema.md` says that a fan-out over `referrers()` reaches the recorded objects only, and that a list kept elsewhere is to be synced
 first. A warning at every such step would be false wherever the record is kept here, as in `examples/recall/`.
 
 ### 4. A reaction notes what it did not reach
-A reaction comes after a change that is already made, so there is nothing left to refuse. It is taken for the recorded objects, as now, and
-what it did not reach is noted on the changed object, by type and not by id, as `ReactionUndecided` is (ADR-0077): who reads the note
+A reaction comes after a change that is already made, so there is nothing left to refuse. It is taken as now (behind a proxy, also for an object
+the action can read from the server), and what it did not reach is noted on the changed object, by type and not by id, as `ReactionUndecided` is (ADR-0077): who reads the note
 may not read that object.
 
 ## Consequences

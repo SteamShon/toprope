@@ -140,8 +140,8 @@ def not_recorded(reason: str, obj: str, ids: Sequence[str], layer: tuple[str, st
 
 
 def fan_out_not_recorded(k: int, name: str, obj: str, ids: Sequence[str]) -> str:
-    """A fan-out's list names objects that are not recorded here, so no item was taken (ADR-0078)."""
-    return fixed(f"step {k} of {name} was taken for no object: some that its list names are not recorded here as a {obj}{_named(ids)}",
+    """A fan-out's list names objects that are not recorded here, so no further item is taken (ADR-0078)."""
+    return fixed(f"step {k} of {name} stops, and takes no more objects: some that its list names are not recorded here as a {obj}{_named(ids)}",
                  f"have them recorded (behind a proxy, a person runs `toprope-proxy --sync`, if the binding's `sync` has {obj}), "
                  "or take them off the list, then go on with the same run")
 
