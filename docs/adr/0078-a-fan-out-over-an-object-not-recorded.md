@@ -2,7 +2,7 @@
 
 - Link: ③ works as built (a run does what its declaration says, or says that it did not); it also bears on ② (what the explorer and TLC
   can find) · Status: **accepted**, 2026-12-30. Drafted by the assistant at the researcher's request ("for_each ADR 초안 써줘"). The
-  researcher decided the two open points as recommended ("ㅇㅋ", at the end). Not built yet.
+  researcher decided the two open points as recommended ("ㅇㅋ", at the end). Built on 2026-12-30.
 - Extends: ADR-0066 §3 (a step that fans out) and ADR-0077, first point (a quantifier refuses over an object the gate does not know). Builds
   on: ADR-0059 (reactions), ADR-0060 §2 (operations). Changes no link or hypothesis.
 
@@ -32,7 +32,9 @@ The first row is the bad one. "The lot was pulled in every store" is what the ru
 When the step is reached and its list names an object that is not recorded, or that is of another type than the link's, the step is refused
 and no item is taken. The refusal names the objects and the fix: record them (`toprope-proxy --sync` where another system holds them), then
 run it again with the same `run_id`.
-- It holds for a link and for ids in a param.
+- It holds for a link and for ids written out (a param, a list in the expression), where those name objects: `item` is the step's target,
+  or the param is a `ref`. A list may also hold plain words, such as tags, or the ids of objects the step is to make.
+  (Found when it was built.)
 - **The same run can go on.** The step is refused before any command is sent, so no refusal is stored under an item's key. A prototype of a few
   lines (thrown away) showed it: once S-9 is recorded, the same run pulls S-1, S-9 and S-2, each once.
 - The list is read when the step is reached, as now, so an earlier step may record what a later one fans out over. The steps before it stay
@@ -40,8 +42,8 @@ run it again with the same `run_id`.
 - An empty list still passes the step, and a null list still refuses it.
 
 ### 2. The harness and TLC take it the same way
-The explorer reads the list with the same code, so it takes the refusal too. The TLA+ export needs its own change: its links also drop
-what is not in the world. Until it has it, an operation whose world has such a list is left out of the model and named, not passed.
+The explorer reads the list with the same code, so it takes the refusal too. The TLA+ export did not: its links
+also dropped what is not in the world. It now refuses the step there too, so nothing is left out for it.
 
 ### 3. What `referrers()` cannot see is said, not checked
 `docs/domain-schema.md` says that a fan-out over `referrers()` reaches the recorded objects only, and that a list kept elsewhere is to be synced

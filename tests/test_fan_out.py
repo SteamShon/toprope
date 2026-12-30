@@ -152,3 +152,145 @@ def test_tlc_checks_a_fan_out_that_keeps_its_invariant(tmp_path):
     from toprope.tla.tlc import model_check
     r = model_check(Domain.model_validate(recall_domain()), Path(os.environ["TOPROPE_TLC_JAR"]), tmp_path, "t")
     assert r["verdict"] == "checked" and not r["partial"] and r["distinct_states"] > 3
+
+
+# -- a list that names an object not recorded (ADR-0078) -----------------------------------------
+def missing(listed=("S-1", "S-9", "S-2"), how: str = "link") -> tuple[dict, dict]:
+    """The recall names its stores itself, in a link to many or a param; S-9 is not recorded."""
+    raw, params = recall_domain(), {"recall": "R-1"}
+    op, recall = raw["operations"]["pull_from_shelves"], raw["world"]["fixtures"][0]["Recall"]
+    raw["links"]["stores"] = {"from": "Recall", "to": "Store", "cardinality": "many-to-many"}
+    if how == "link":
+        op["steps"][1]["for_each"], recall["stores"] = "target.stores", list(listed)
+    else:
+        op["steps"][1]["for_each"], params["stores"] = "params.stores", list(listed)
+        op["params"]["stores"] = {"ref": "Store", "many": True} if how == "ref" else {"type": "string", "many": True}
+    return raw, params
+
+
+@pytest.mark.parametrize("how", ["link", "ref", "ids"])
+@pytest.mark.parametrize("gone", ["S-9", "R-2"])                 # not recorded, or an object of another type
+def test_a_step_stops_before_its_first_item_and_names_what_is_missing(how, gone):
+    raw, params = missing(("S-1", gone, "S-2"), how)
+    ex = execution(raw)
+    out = ex.run_operation("q", "pull_from_shelves", params, "r1")
+    assert [(o["action"], o["status"], o["code"]) for o in out] == [
+        ("approve_pull", "ok", None), ("pull_lot", "rejected", "not-recorded")]
+    assert f"a Store ({gone})" in out[-1]["reason"] and "--sync" in out[-1]["reason"].split("Fix:")[1]
+    assert [ex.state(s)["state"] for s in ("S-1", "S-2")] == ["stocked", "stocked"]
+
+
+@pytest.mark.parametrize("how", ["link", "ref", "ids"])
+def test_the_same_run_goes_on_once_the_object_is_recorded(how):
+    raw, params = missing(how=how)
+    ex = execution(raw)
+    ex.run_operation("q", "pull_from_shelves", params, "r1")
+    ex.seed("Store", {"id": "S-9", "state": "stocked"})
+    for _ in range(2):
+        out = ex.run_operation("q", "pull_from_shelves", params, "r1")
+        assert [(o.get("item"), o["status"]) for o in out] == [(None, "ok"), ("S-1", "ok"), ("S-9", "ok"), ("S-2", "ok")]
+    assert [len(ex.history(s)) for s in ("S-1", "S-9", "S-2")] == [2, 2, 2]
+
+
+def test_an_object_an_earlier_step_makes_may_be_in_the_list():
+    raw, params = missing(("S-1", "S-9"), "ref")
+    raw["actions"]["open_store"] = {"description": "Open a store.", "actor": ["system"], "creates": "Store",
+                                    "params": {"state": {"enum": ["stocked", "pulled"]}},
+                                    "effects": [{"set": {"target.state": "params.state"}}]}
+    raw["operations"]["pull_from_shelves"]["steps"][0] = {"do": "open_store", "target": "'S-9'", "params": {"state": "'stocked'"}}
+    ex = execution(raw)
+    out = ex.run_operation("q", "pull_from_shelves", params, "r1")
+    assert [o["status"] for o in out] == ["ok"] * 3 and ex.state("S-9")["state"] == "pulled"
+
+
+def test_ids_that_name_no_object_yet_or_no_object_at_all_are_taken():
+    """What a step makes is not there before it, and a list of words names no objects."""
+    raw, params = missing(("S-8", "S-9"), "ids")
+    raw["actions"]["open_store"] = {"description": "Open a store.", "actor": ["system"], "creates": "Store",
+                                    "params": {"state": {"enum": ["stocked", "pulled"]}},
+                                    "effects": [{"set": {"target.state": "params.state"}}]}
+    raw["operations"]["pull_from_shelves"]["steps"][1] |= {"do": "open_store", "params": {"state": "'stocked'"}}
+    ex = execution(raw)
+    assert [o["status"] for o in ex.run_operation("q", "pull_from_shelves", params, "r1")] == ["ok"] * 3
+    assert ex.state("S-9")["state"] == "stocked"
+
+    raw, params = missing(("cold", "dairy"), "ids")
+    raw["objects"]["Store"]["properties"]["tag"] = {"type": "string", "optional": True}
+    raw["actions"]["tag_it"] = {"description": "Tag a store.", "actor": ["system"], "target": "Store",
+                                "params": {"tag": {"type": "string"}}, "effects": [{"set": {"target.tag": "params.tag"}}]}
+    raw["transitions"]["Store"]["matrix"]["stocked"]["tag_it"] = "stocked"
+    raw["transitions"]["Store"]["matrix"]["pulled"]["tag_it"] = "pulled"
+    raw["operations"]["pull_from_shelves"]["steps"][1] |= {"do": "tag_it", "target": "'S-1'", "params": {"tag": "item"}}
+    ex = execution(raw)
+    assert [o["status"] for o in ex.run_operation("q", "pull_from_shelves", params, "r1")] == ["ok"] * 3
+    assert ex.state("S-1")["tag"] == "dairy"
+
+
+def test_the_objects_are_not_named_to_one_who_may_not_read_them():
+    raw, params = missing()
+    ex = execution(raw)
+    for hidden in ("Store", "Recall"):
+        ex.may_read = lambda obj, prop, c, h=hidden: obj != h
+        reason = ex.run_operation("q", "pull_from_shelves", params, hidden + "-run")[-1]["reason"]
+        assert "S-9" not in reason
+    ex = execution(raw)
+    ex.may_read = lambda obj, prop, c: obj != "Store"
+    reason = ex.run_operation("q", "pull_from_shelves", params, "r1")[-1]["reason"]
+    assert "not recorded here as a Store" in reason and "S-9" not in reason
+
+
+def test_a_reaction_notes_that_it_did_not_reach_an_object():
+    raw, _ = missing()
+    del raw["operations"]
+    raw["actions"]["approve_pull"]["actor"] = ["quality"]
+    raw["reactions"] = {"pull": {"on": "Recall", "when": "new.state == 'approved'", "do": "pull_lot", "to": "stores"}}
+    ex = execution(raw)
+    assert ex.submit("q", "approve_pull", "R-1", {}, "k").ok
+    assert [ex.state(s)["state"] for s in ("S-1", "S-2")] == ["pulled", "pulled"]
+    note, = [a for a in ex.store.read_attempts("R-1") if a.type == "ReactionUnreached"]
+    assert (note.payload["reaction"], note.payload["action"], note.payload["missing"]) == ("pull", "pull_lot", "Store")
+    assert "S-9" not in str(note.payload)                        # who may read the note may not read the store
+    assert not ex.submit("q", "approve_pull", "R-1", {}, "k2").ok
+    assert len([a for a in ex.store.read_attempts("R-1") if a.type == "ReactionUnreached"]) == 1
+
+    raw["world"]["fixtures"][0]["Recall"]["stores"] = ["S-1", "S-2"]
+    ex = execution(raw)
+    assert ex.submit("q", "approve_pull", "R-1", {}, "k").ok
+    assert not [a for a in ex.store.read_attempts("R-1") if a.type == "ReactionUnreached"]
+
+
+def never_pulled(listed, how="link") -> Domain:
+    """Its invariant breaks exactly where the step takes an item: which it must not, if one is missing."""
+    raw, _ = missing(listed, how)
+    raw["invariants"] = [{"id": "on-the-shelf", "on": "Store", "scope": "cross", "check": "target.state == 'stocked'",
+                          "reason": "Only to see whether a store is reached."}]
+    return Domain.model_validate(raw)
+
+
+@pytest.mark.parametrize("listed, taken", [(("S-1", "S-2"), True), (("S-1", "S-9", "S-2"), False), (("S-1", "R-2"), False)])
+def test_the_explorer_takes_no_item_of_a_list_with_one_missing(listed, taken):
+    from toprope.harness import Harness
+    r = Harness(never_pulled(listed), levels=("model",)).run(explore_examples=20, races=False, mechanical=0)
+    assert bool([f for f in r.findings if f.kind == "exploration"]) is taken
+
+
+@pytest.mark.skipif(not os.environ.get("TOPROPE_TLC_JAR"), reason="TLC runs where TOPROPE_TLC_JAR names its jar")
+@pytest.mark.parametrize("listed, taken", [(("S-1", "S-2"), True), (("S-1", "S-9", "S-2"), False), (("S-1", "R-2"), False)])
+def test_tlc_takes_no_item_of_a_list_with_one_missing(tmp_path, listed, taken):
+    from pathlib import Path
+
+    from toprope.tla.tlc import model_check
+    r = model_check(never_pulled(listed), Path(os.environ["TOPROPE_TLC_JAR"]), tmp_path, "t")
+    assert r["verdict"] == "violation" and r["replay"]["reproduced"] if taken else r["judged"] == "checked"
+
+
+@pytest.mark.skipif(not os.environ.get("TOPROPE_TLC_JAR"), reason="TLC runs where TOPROPE_TLC_JAR names its jar")
+@pytest.mark.parametrize("kind, taken", [("Store", True), ("Recall", False)])
+def test_tlc_checks_the_objects_a_written_list_names(tmp_path, kind, taken):
+    from pathlib import Path
+
+    from toprope.tla.tlc import model_check
+    d = never_pulled(("S-1",))
+    d.operations["pull_from_shelves"].steps[1].for_each = f"['S-1', '{'S-2' if kind == 'Store' else 'R-2'}']"
+    r = model_check(d, Path(os.environ["TOPROPE_TLC_JAR"]), tmp_path, "t")
+    assert r["verdict"] == "violation" and r["replay"]["reproduced"] if taken else r["judged"] == "checked"

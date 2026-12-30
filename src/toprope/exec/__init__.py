@@ -298,8 +298,9 @@ class Execution:
         twice. It is not a durable engine: whatever runs it (a worker, a scheduler) calls it again
         after a stop. A fan-out step (ADR-0066 §3) is taken once per item, with the key
         `op:<run_id>:<k>:<item>`, so a resumed run skips the items already written."""
-        from ..expr import EvalError
+        from ..expr import EvalError, NotRecorded
         from ..semantics.model import SYSTEM
+        from ..semantics.refusals import fan_out_not_recorded
         op = self.d.operations.get(name)
         if op is None:
             return [{"status": "rejected", "code": "unknown-operation",
@@ -320,7 +321,12 @@ class Execution:
         interp, out = self._model.interp, []
         for k, step in enumerate(op.steps):
             try:                    # a fan-out step's items are read when it is reached (ADR-0066 §3)
-                items = step_items(self.d, interp, step, params, SYSTEM, self._model.lookup)
+                items = step_items(self.d, interp, op, step, params, SYSTEM, self._model.lookup)
+            except NotRecorded as e:       # before any item is sent, so that the same run can go on (ADR-0078)
+                shown = all(self.may_read(t, None, caller) for t in (e.obj, e.owner))
+                out.append({"step": k + 1, "action": step.do, "status": "rejected", "code": "not-recorded",
+                            "reason": fan_out_not_recorded(k + 1, name, e.obj, e.ids if shown else ())})
+                return out
             except EvalError as e:
                 out.append({"step": k + 1, "action": step.do, "status": "rejected", "code": "invalid-command",
                             "reason": fixed(f"step {k + 1} of {name}: {e}", "fix the step's `from` and `for_each`, "
@@ -402,7 +408,13 @@ class Execution:
                 # decides again, is better than one that is lost (ADR-0077).
                 if not self._when(r, old, new, new, note=(rid, e)) or self._when(r, old, new, old):
                     continue
-                for oid in self._reached(r, views["new"]):
+                reached = self._reached(r, views["new"])
+                link = self.d.links.get(r.to.strip())        # referrers() gives recorded objects only
+                missing = [x for x in reached if link and (lookup(x) or ("",))[0] != link.to]
+                if missing:                # the change is made, so there is nothing to refuse (ADR-0078)
+                    self._note_held("ReactionUnreached", rid, e.stream, e.stream, f"reaction:{rid}:{e.stream}@{e.version}:unreached",
+                                    code="not-recorded", missing=link.to)
+                for oid in (x for x in reached if x not in missing):
                     self._reaction_depth += 1
                     key = f"reaction:{rid}:{e.stream}@{e.version}:{oid}"
                     try:

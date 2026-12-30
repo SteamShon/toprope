@@ -131,6 +131,7 @@ OpSum(l, Val(_), P(_)) == SumOf(l, Val, P, TRUE)
 OpSumEach(l, Val(_), P(_)) == SumOf(l, Val, P, FALSE)
 Names(r, l, sid) == LET v == Get(r, l) IN v = sid \/ (Tag(v) = "l" /\ \E k \in 1..Len(v[2]) : v[2][k] = sid)
 Ids(v) == [k \in 1..Len(v[2]) |-> IF Tag(v[2][k]) = "r" THEN Get(v[2][k][2], "id")[2] ELSE v[2][k][2]]
+IdsWhole(there, v) == IF Tag(v) = "l" /\ \E k \in 1..Len(v[2]) : Ids(v)[k] \notin there THEN E ELSE v
 Refs(F, ids, l, sid) == IF Tag(sid) # "s" THEN L(<<>>)
                         ELSE LET sel == SelectSeq(ids, LAMBDA x : x \in DOMAIN F /\ Names(F[x], l, sid))
                              IN L([k \in 1..Len(sel) |-> R(F[sel[k]])])
@@ -914,6 +915,7 @@ def _fan_out_step(d: Domain, name: str, op: Any, k: int, step: Any, a: Any, ex_p
     moves it on. With none left (an empty set, or a run resumed after its last item), one move
     passes the step. A `from` that names no object refuses the run. The run keeps the items written
     (`items`), as the execution's keys do."""
+    from ..semantics.fanout import listed_type
     m = re.fullmatch(r"params\.([A-Za-z_][A-Za-z0-9_]*)", (step.from_ or "").strip())
     spec = op.params.get(m.group(1)) if m else None
     if spec is None or spec.ref is None or spec.many:
@@ -921,6 +923,11 @@ def _fan_out_step(d: Domain, name: str, op: Any, k: int, step: Any, a: Any, ex_p
     q = tla_str(name)
     fid = Expr(d, a.object_type, "Actor_system", ex_params, True)(step.from_)
     items = Expr(d, spec.ref, "Actor_system", ex_params, True)(step.for_each)
+    of = listed_type(d, op, step)            # a list that names an object not there refuses the step (ADR-0078)
+    if items.startswith("LinkMany("):
+        items = f"LinkWhole({items[len('LinkMany('):]}"
+    elif of is not None:
+        items = f"IdsWhole({f'Ids_{ident(of)}' if _ids(d, of) else '{}'} \\cap DOMAIN obj, {items})"
     tid = Expr(d, a.object_type, "Actor_system", ex_params, True, {"item": "S(it)"})(step.target)
     call, given = _step_params(a, step, Expr(d, a.object_type, "Actor_system", ex_params, True, {"item": "S(it)"}))
     last_step = k + 1 == len(op.steps)

@@ -3,22 +3,36 @@ way by the execution and by the joint explorer."""
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Mapping
 from dataclasses import replace
 from typing import Any
 
-from ..decl.models import Domain, OperationStep
-from ..expr import EvalError, evaluate, parse
+from ..decl.models import Domain, Operation, OperationStep
+from ..expr import EvalError, Linked, NotRecorded, evaluate, parse
 from .interpreter import Interpreter, ObjectView
 
 Lookup = Callable[[str], tuple[str, dict[str, Any]] | None]
 
 
-def step_items(d: Domain, interp: Interpreter, step: OperationStep, params: dict[str, Any], actor: Any,
+def listed_type(d: Domain, op: Operation, step: OperationStep) -> str | None:
+    """The type of the objects that ids written out in a fan-out's list name (a param, a list in the
+    expression). None when nothing says that they name objects there are: a tag given as a param, or
+    the id of an object the step makes."""
+    a = d.actions.get(step.do)
+    if step.target.strip() == "item" and a is not None:
+        return a.object_type if a.creates is None else None
+    m = re.fullmatch(r"params\.([A-Za-z_][A-Za-z0-9_]*)", (step.for_each or "").strip())
+    spec = op.params.get(m.group(1)) if m else None
+    return spec.ref if spec is not None else None
+
+
+def step_items(d: Domain, interp: Interpreter, op: Operation, step: OperationStep, params: dict[str, Any], actor: Any,
                lookup: Lookup) -> list[str] | None:
     """The ids a fan-out step is taken for, in the order the expression lists them; None for a
     step taken once. Read from the object `from` names, as it is now. Raises EvalError when `from`
-    names no object, or `for_each` is not a list of objects or ids."""
+    names no object, or `for_each` is not a list of objects or ids, and NotRecorded when it names an
+    object that is not recorded: the step is taken for all of them or for none (ADR-0078)."""
     if step.for_each is None:
         return None
     src = evaluate(parse(step.from_ or ""), interp._env(None, actor, params))
@@ -29,12 +43,17 @@ def step_items(d: Domain, interp: Interpreter, step: OperationStep, params: dict
     got = evaluate(parse(step.for_each), interp._env(view, actor, params))
     if not isinstance(got, list):
         raise EvalError(f"`for_each` gives {type(got).__name__}, not a list")
+    if isinstance(got, Linked) and got.missing:
+        raise NotRecorded("for_each", got.obj, got.missing, got.owner)
     out = []
     for x in got:
         oid = x.get("id") if isinstance(x, Mapping) else x
         if not isinstance(oid, str):
             raise EvalError(f"`for_each` gives {x!r}, which is not an object or an id")
         out.append(oid)
+    of = None if isinstance(got, Linked) else listed_type(d, op, step)
+    if of is not None and (missing := tuple(dict.fromkeys(i for i in out if (lookup(i) or ("",))[0] != of))):
+        raise NotRecorded("for_each", of, missing, of)
     return out
 
 

@@ -266,7 +266,7 @@ class Joint:
         step = op.steps[k]
         try:          # a fan-out step: the next item not yet written, read from the objects now (ADR-0066 §3)
             self._views(objects)
-            items = step_items(self.d, self.interp, step, params, SYSTEM, lambda oid: objects.get(oid))
+            items = step_items(self.d, self.interp, op, step, params, SYSTEM, lambda oid: objects.get(oid))
             if items is not None:      # in the store's order: the world's objects as declared, as the execution lists them
                 rank = {data["id"]: n for n, (_, data) in enumerate(self.h.world.fixtures)}
                 items = sorted(items, key=lambda i: (rank.get(i, len(rank)), i))
