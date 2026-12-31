@@ -6,7 +6,7 @@ this page); plans live in [`roadmap.md`](roadmap.md) and the milestone and exper
 Every PR into `develop` or an `umbrella/*` branch fixes any line here it makes untrue, or says
 why not; each release trims it ([`AGENTS.md`](../AGENTS.md), "Progress").
 
-Updated: 2026-12-30 · Cleaned for release: `v0.6.0`
+Updated: 2026-12-31 · Cleaned for release: `v0.6.0`
 
 Legend: ✅ done · 🟡 in part · ⬜ not started
 
@@ -47,7 +47,7 @@ No link has a verdict yet: every row of the README
 - **A break TLC finds is one the harness finds too**: where its first search finds none, a second one tries the values TLC tries, also with an
   optional param left out, and lets each creating action make one object (13 of the seeded breaks were `harness gap` before). It stops after 5
   moves or 4,000 commands and says so (`exploration.wider`), and adds one to three seconds. A trace of TLC's that ends where the gate's guard
-  stops an operation's step, a reaction or a timer is replayed, and the explorer takes a kept list in its own order.
+  stops an operation's step, a reaction or a timer is replayed, and the explorer takes a kept list in its own order (#416).
 - **A refusal that another command overtook** is decided again. A check that leads back to its own object could read it after the other command,
   and the answer then showed the state from before. It was refused, never wrongly allowed, but the harness reported a `race`.
 - **A fan-out over an object that is not recorded** (ADR-0078): an operation's step used to leave it out and end `ok`. It is now refused before
