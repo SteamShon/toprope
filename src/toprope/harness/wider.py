@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import copy
 import itertools
+import json
 import re
 from collections import deque
 from dataclasses import replace
@@ -100,7 +101,7 @@ class Wider(Joint):
                             self.cut = True
                             return out
                         o, after = self._do(st, actor, name, oid, copy.deepcopy(params), "w", f"{role} {name} {oid}")
-                        move = {"actor": f"{role} {actor.id}", "action": name, "target": oid, "from": frm, "outcome": "ok",
+                        move = {"actor": f"{actor.roles[0]} {actor.id}", "action": name, "target": oid, "from": frm, "outcome": "ok",
                                 "handoffs": self.outbox, **({"params": params} if params else {})}
                         if o.get("status") == "ok":
                             out.append((move, replace(st, objects=_freeze(after))))
@@ -108,9 +109,15 @@ class Wider(Joint):
                             guard = self._guard(st, o, actor, name, oid, params)
                             if guard:
                                 out.append(({**move, "outcome": "invariant-guard", **guard}, st))
-                        elif o.get("status") == "pending":
+                        elif o.get("status") == "pending" and self._alone(st, oid, name, params):
                             out.append(({**move, "outcome": "pending"}, self._approved(st, oid, name, role, params)))
         return out
+
+    def _alone(self, st: State, oid: str, action: str, params: dict[str, Any]) -> bool:
+        """Whether no other call waits for approvals on the object: completing one drops them all, so more would reach
+        nothing new. Not where the number of moves counts (`within`)."""
+        return any(i.within for i in self.d.invariants) or all(
+            x[1] == action and json.loads(x[3]) == params for x in st.approved if x[0] == oid)
 
     def _op_params(self, op: Any, objects: dict[str, tuple[str, dict[str, Any]]]) -> list[dict[str, Any]]:
         name, out = next(n for n, o in self.d.operations.items() if o is op), []

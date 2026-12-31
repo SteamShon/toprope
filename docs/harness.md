@@ -153,6 +153,11 @@ A declaration with operations or cross invariants is exported **jointly**:
   `Do_<action>_<role>`. A step takes `Do_`. An operation's step uses both, so the gate an
   operation meets is the one a command meets.
 - `system` takes no step on its own.
+- Approvals (ADR-0066 §2), in an independent model too: `appr` holds who approved which action, on which object and with which params, and
+  the roles it counted for. The call that completes them takes the step; any other is a move that only adds to it (`last` ends with
+  `"pending"`). Any step on the object drops its approvals. Only one call waits per object at a time, since completing one drops the
+  others. Where an action needs several people of one role, the model has as many, and so has the harness's wider search. `within` is
+  not modeled: it only takes approvals away.
 - A cross invariant is `Settled => ...`, and `within` uses the `lag` counter.
 - `referrers()` and the quantifiers are modeled here. In an independent model they are still left
   out.

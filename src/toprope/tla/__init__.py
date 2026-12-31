@@ -32,8 +32,14 @@ whole number of days from the clock gives `days_since` an error value, failing c
 Left out of the model, and named in `Export.left_out`: actions whose object has no matrix, a
 link path to a field some action changes (unless the model is joint) or to a field of many,
 `new.` on a non-creating action, an unknown function, a non-integer number, or a param of a type the model
-cannot enumerate, an action no actor of the model may take, and an action with approvals
-(ADR-0066 §2), and an operation with a step that fans out (ADR-0066 §3).
+cannot enumerate, an action no actor of the model may take, and an operation's step, a reaction or a timer
+that takes an action with approvals.
+
+Approvals (ADR-0066 §2) are counted in `appr`: who approved which action on which object, with which params,
+and the roles it counted for. A call that does not complete them only adds to it; the one that does takes the
+step. Any step on the object empties it, so approvals of one call at a time per object reach every state that
+more would (`_approved_step`). `within` is not modeled: an approval that runs out is given again, so
+time only takes approvals away. Where an action needs several people of one role, the model has as many.
 """
 
 from __future__ import annotations
@@ -465,6 +471,12 @@ def model_actors(d: Domain) -> dict[str, Any]:
     actors = dict(world_actors(d))
     if any((r.role if isinstance(r, ActorRule) else r) == "system" for a in d.actions.values() for r in a.actor):
         actors["system"] = Actor("handoff:model", "system", ("system",))
+    for a in d.actions.values():                 # as many people of a role as an approval needs
+        spec = a.approvals
+        for k in range(2, (spec.count or 0) + 1) if spec is not None else ():
+            named = d.world.actors.get(spec.from_role) or []
+            actors.setdefault(f"{spec.from_role}~{k}", Actor(
+                named[k - 1] if len(named) >= k else f"{spec.from_role}-{k}", "person", (spec.from_role,)))
     return actors
 
 
@@ -506,6 +518,9 @@ def export(d: Domain, name: str | None = None, bound: int = BOUND) -> Export:
     sysmoves = joint and bool(d.reactions or d.timers)      # reactions queued, timers fired (ADR-0061 §2)
     names = ["obj", "last"] + (["runs"] if d.operations else []) + (["lag"] if lag_keys else []) + \
         (["pending", "fired"] if sysmoves else [])
+    counted = any(a.approvals is not None for a in d.actions.values())
+    if counted:
+        names.append("appr")
     lines = [f"---- MODULE {mod} ----", "EXTENDS Integers, Sequences, FiniteSets, TLC",
              f"VARIABLES {', '.join(names)}", f"vars == <<{', '.join(names)}>>",
              # What tells two states apart: not `last`, which only names the move for a trace. Nothing reads it.
@@ -551,6 +566,10 @@ def export(d: Domain, name: str | None = None, bound: int = BOUND) -> Export:
     if sysmoves:
         extra_init += ["pending = {}", "fired = {}"]
         reactions, timers = _queued(d, modeled, lines, out.left_out)
+    if counted:
+        extra_init.append("appr = {}")
+        lines.append("Reset(i) == appr' = {x \\in appr : x[1] # i}")       # any step on an object resets its approvals
+    lines.append("Same == UNCHANGED " + ("<<obj, appr>>" if counted else "obj"))
     lines.append(f"Init == /\\ \\/ {init}\n        /\\ last = <<\"init\">>" +
                  "".join(f"\n        /\\ {x}" for x in extra_init))
     # Every step keeps the runs it does not move, and counts the settled states that broke a
@@ -611,7 +630,8 @@ def export(d: Domain, name: str | None = None, bound: int = BOUND) -> Export:
                 out.left_out[name_] = f"it creates an unknown {a.creates}"
                 continue
             try:
-                steps = _create(d, name_, a, actors, ids, fresh[a.creates], joint, keep)
+                steps = _create(d, name_, a, actors, ids, fresh[a.creates], joint,
+                                keep + (["UNCHANGED appr"] if counted else []))
             except Unsupported as e:
                 _left(out.left_out, name_, e)
                 continue
@@ -622,9 +642,6 @@ def export(d: Domain, name: str | None = None, bound: int = BOUND) -> Export:
             out.steps += [op for op, _ in steps if op]
             out.origin.update({op: name_ for op, _ in steps if op})
             continue
-        if a.approvals is not None:                     # ADR-0066 §2: not modeled yet
-            _left(out.left_out, name_, Unsupported("approvals, which the model does not count yet", "approvals"))
-            continue
         if tr is None and not joint:
             out.left_out[name_] = f"{obj} has no matrix"
             continue
@@ -632,7 +649,7 @@ def export(d: Domain, name: str | None = None, bound: int = BOUND) -> Export:
             out.left_out[name_] = f"no fixture of {obj}, and nothing creates one"
             continue
         try:
-            steps = _action(d, name_, a, tr, actors, ids, joint, keep)
+            steps = _action(d, name_, a, tr, actors, ids, joint, keep, counted)
         except Unsupported as e:
             _left(out.left_out, name_, e)
             continue
@@ -684,7 +701,7 @@ def export(d: Domain, name: str | None = None, bound: int = BOUND) -> Export:
 
 
 def _action(d: Domain, name: str, a: Any, tr: Any, actors: dict[str, Any], ids: list[str], joint: bool = False,
-            keep: list[str] | None = None) -> list[tuple[str | None, str]]:
+            keep: list[str] | None = None, counted: bool = False) -> list[tuple[str | None, str]]:
     """One step operator per actor that some rule of the action may admit. Each also has
     `Can_<action>_<role>(i, params)` (the gate admits it) and `Do_<action>_<role>(i, params)` (it
     happens), which an operation's step uses (ADR-0060 §3); those are definitions, not steps
@@ -725,14 +742,14 @@ def _action(d: Domain, name: str, a: Any, tr: Any, actors: dict[str, Any], ids: 
                 if held:
                     pre.append(f"(mv[1] \\notin {{{', '.join(tla_str(st) for st in held)}}} \\/ "
                                f"Pass({ex(rule.requires.check)}))")
-        claims = []
+        claims, late = [], []           # `late`: what the gate asks after the approvals
         if joint:                                       # reservations guard the move (ADR-0062 §2)
             for rid, r in sorted(d.reservations.items()):
                 q = ident(rid)
                 if r.on == obj and r.capacity is not None and tr is not None:
                     claims.append((q, r.while_in, r.capacity))
                 if name in r.blocks:
-                    pre.append(f"Holders_{q}(Get(o, \"id\")) = {{}}")
+                    late.append(f"Holders_{q}(Get(o, \"id\")) = {{}}")
         sets = {}
         for e in a.effects:
             for key, v in (e.set or {}).items():
@@ -748,15 +765,22 @@ def _action(d: Domain, name: str, a: Any, tr: Any, actors: dict[str, Any], ids: 
         for q, while_in, cap in claims:            # a new claim, or one on another key: read off the object as the step leaves it
             after = f"[obj EXCEPT ![i] = {_set_fields(sf, sets)}][i]"
             held = f"{{{', '.join(f'S({tla_str(x)})' for x in while_in)}}}"
-            pre.append(f"(LET n == {after} IN Get(n, {sf}) \\notin {held} \\/ (Get(o, {sf}) \\in {held} /\\ Key_{q}(o) = Key_{q}(n))"
+            late.append(f"(LET n == {after} IN Get(n, {sf}) \\notin {held} \\/ (Get(o, {sf}) \\in {held} /\\ Key_{q}(o) = Key_{q}(n))"
                        f" \\/ Cardinality(Holders_{q}(Key_{q}(n)) \\ {{i}}) < {cap})")
         guard = ([f"Get(o, {sf}) = S(mv[1])"] if sf else []) + [who, *pre, *[f"Tag({v}) # \"e\"" for v in sets.values()]]
+        change = f"obj' = [obj EXCEPT ![i] = {_set_fields(sf, sets)}]" + (" /\\ Reset(i)" if counted else "")
+        if a.approvals is not None:
+            if role != "system" or not joint:
+                out.append((op, _approved_step(name, a.approvals, role, actor, op, ident(obj), args, moves, guard, late, change,
+                                               [pvars[p] for p in required], params_rec, keep or [])))
+            continue
+        guard += late
         sig = "(" + ", ".join(["i", *(pvars[p] for p in required)]) + ")"
         gate = (f"i \\in Ids_{ident(obj)} \\cap DOMAIN obj /\\ \\E mv \\in {{{', '.join(moves)}}} :\n    LET o == obj[i] IN\n    /\\ " +
                 "\n    /\\ ".join(guard))
         out.append((None, f"{ident('Can', name, role)}{sig} == {gate}"))
         out.append((None, f"{ident('Do', name, role)}{sig} == {gate}" +
-                    f"\n    /\\ obj' = [obj EXCEPT ![i] = {_set_fields(sf, sets)}]"))
+                    f"\n    /\\ {change}"))
         if joint and role == "system":
             continue
         body = (f"{op} == \\E i \\in Ids_{ident(obj)} \\cap DOMAIN obj :" +
@@ -766,6 +790,37 @@ def _action(d: Domain, name: str, a: Any, tr: Any, actors: dict[str, Any], ids: 
                 "".join(f"\n    /\\ {k}" for k in (keep or [])))
         out.append((op, body))
     return out
+
+
+def _approved_step(name: str, spec: Any, role: str, actor: Any, op: str, obj: str, args: str, moves: list[str],
+                   guard: list[str], late: list[str], change: str, given: list[str], params_rec: str, keep: list[str]) -> str:
+    """A step that waits for approvals, as `Interpreter._approve` counts them: the caller's approval counts for
+    `from_role` while people of it are missing, and for the first role of `from_each` they hold that has none. Who
+    approved already, or would count for nothing, is refused. The one that completes them takes the step, if no
+    reservation refuses it; any other is only recorded, and `last` ends with "pending"."""
+    def has(who: str, r: str) -> str:
+        return f"(\\E x \\in {who} : {tla_str(r)} \\in x[5])"
+
+    def people(who: str) -> str:
+        return f"Cardinality({{x \\in {who} : {tla_str(spec.from_role)} \\in x[5]}})"
+    mine = [f"(IF {people('live')} < {spec.count} THEN {{{tla_str(spec.from_role)}}} ELSE {{}})"] if spec.from_role in actor.roles else []
+    each = "{}"
+    for r in reversed([r for r in spec.from_each or [] if r in actor.roles]):
+        each = f"(IF ~{has('live', r)} THEN {{{tla_str(r)}}} ELSE {each})"
+    done = ([f"{people('all')} >= {spec.count}"] if spec.count is not None else []) + [has("all", r) for r in spec.from_each or []]
+    last = f"last' = <<{tla_str(name)}, {tla_str(role)}, i, {params_rec}"
+    # Completing one call empties all, so the others' approvals were for nothing: only one call waits at a time. Not
+    # where the number of moves counts (a cross invariant's `within`).
+    one = [] if any(k.startswith("lag'") for k in keep) else [f"\\A x \\in appr : x[1] # i \\/ (x[2] = {tla_str(name)} /\\ x[3] = ps)"]
+    return (f"{op} == \\E i \\in Ids_{obj} \\cap DOMAIN obj :" + (f" \\E {args} :" if args else "") +
+            f" \\E mv \\in {{{', '.join(moves)}}} :\n    LET o == obj[i]\n        ps == <<{', '.join(given)}>>"
+            f"\n        live == {{x \\in appr : x[1] = i /\\ x[2] = {tla_str(name)} /\\ x[3] = ps}}"
+            f"\n        mine == {' \\cup '.join([*mine, each])}"
+            f"\n        all == live \\cup {{<<i, {tla_str(name)}, ps, {tla_str(actor.id)}, mine>>}} IN\n    /\\ " +
+            "\n    /\\ ".join([*guard, f"\\A x \\in live : x[4] # {tla_str(actor.id)}", "mine # {}", *one]) +
+            f"\n    /\\ IF {' /\\ '.join(done)}\n       THEN " + "".join(f"{x} /\\ " for x in late) + f"{change} /\\ {last}>>"
+            f"\n       ELSE UNCHANGED obj /\\ appr' = appr \\cup all /\\ {last}, \"pending\">>" +
+            "".join(f"\n    /\\ {k}" for k in keep))
 
 
 def _create(d: Domain, name: str, a: Any, actors: dict[str, Any], ids: list[str], new_id: str, joint: bool = False,
@@ -861,7 +916,7 @@ def _operation(d: Domain, name: str, op: Any, actors: dict[str, Any], ids: list[
                 "".join(f"\n    /\\ {g}" for g in _made_first(d, required, pvars, cands)) +
                 f"\n    /\\ runs' = [runs EXCEPT ![{q}] = [status |-> \"running\", step |-> 0, tries |-> 0, items |-> {{}}, "
                 f"params |-> {params_fn}]]" +
-                f"\n    /\\ UNCHANGED obj\n    /\\ last' = <<\"op\", {q}, \"start\", {tla_str(role)}, {params_rec}>>" +
+                f"\n    /\\ Same\n    /\\ last' = <<\"op\", {q}, \"start\", {tla_str(role)}, {params_rec}>>" +
                 "".join(f"\n    /\\ {k}" for k in lagged)))
     ex_params = {p: f"runs[{q}].params[{tla_str(p)}]" for p in required}
     for k, step in enumerate(op.steps):
@@ -890,11 +945,11 @@ def _operation(d: Domain, name: str, op: Any, actors: dict[str, Any], ids: list[
                 f"          /\\ {moved('stopped')}")
         branches.append(
             f"/\\ ~(Tag(t) = \"s\"{given} /\\ {ident('Can', step.do, 'system')}{call})\n"
-            f"          /\\ runs' = [runs EXCEPT ![{q}].status = \"refused\"] /\\ UNCHANGED obj\n"
+            f"          /\\ runs' = [runs EXCEPT ![{q}].status = \"refused\"] /\\ Same\n"
             f"          /\\ {moved('refused')}")
         branches.append(
             f"/\\ runs' = [runs EXCEPT ![{q}].tries = @ + 1, ![{q}].status = "
-            f"IF runs[{q}].tries + 1 > {op.retries} THEN \"failed\" ELSE \"running\"] /\\ UNCHANGED obj\n"
+            f"IF runs[{q}].tries + 1 > {op.retries} THEN \"failed\" ELSE \"running\"] /\\ Same\n"
             f"          /\\ {moved('failed')}")
         opn = ident("OpStep", name, str(k + 1))
         out.append((opn, f"{opn} ==\n    /\\ runs[{q}].status = \"running\" /\\ runs[{q}].step = {k}\n"
@@ -903,7 +958,7 @@ def _operation(d: Domain, name: str, op: Any, actors: dict[str, Any], ids: list[
     if op.resume:
         res = ident("Resume", name)
         out.append((res, f"{res} ==\n    /\\ runs[{q}].status = \"stopped\"\n"
-                    f"    /\\ runs' = [runs EXCEPT ![{q}].status = \"running\"] /\\ UNCHANGED obj\n"
+                    f"    /\\ runs' = [runs EXCEPT ![{q}].status = \"running\"] /\\ Same\n"
                     f"    /\\ last' = <<\"op\", {q}, \"resume\">>" + "".join(f"\n    /\\ {x}" for x in lagged)))
     return out
 
@@ -968,10 +1023,10 @@ def _fan_out_step(d: Domain, name: str, op: Any, k: int, step: Any, a: Any, ex_p
          f"                      /\\ runs' = {on}, ![{q}].status = \"stopped\"]\n"
          f"                      /\\ {moved('stopped', tgt)}"),
         (f"/\\ ~(Tag(t) = \"s\"{given} /\\ {ident('Can', step.do, 'system')}{call})\n"
-         f"                      /\\ runs' = [runs EXCEPT ![{q}].status = \"refused\"] /\\ UNCHANGED obj\n"
+         f"                      /\\ runs' = [runs EXCEPT ![{q}].status = \"refused\"] /\\ Same\n"
          f"                      /\\ {moved('refused', tgt)}"),
         (f"/\\ runs' = [runs EXCEPT ![{q}].tries = @ + 1, ![{q}].status = "
-         f"IF runs[{q}].tries + 1 > {op.retries} THEN \"failed\" ELSE \"running\"] /\\ UNCHANGED obj\n"
+         f"IF runs[{q}].tries + 1 > {op.retries} THEN \"failed\" ELSE \"running\"] /\\ Same\n"
          f"                      /\\ {moved('failed', tgt)}")]
     opn = ident("OpStep", name, str(k + 1))
     body = (f"{opn} ==\n    /\\ runs[{q}].status = \"running\" /\\ runs[{q}].step = {k}\n"
@@ -979,12 +1034,12 @@ def _fan_out_step(d: Domain, name: str, op: Any, k: int, step: Any, a: Any, ex_p
             f"           xs == IF Tag(f) = \"s\" /\\ f[2] \\in DOMAIN obj THEN (LET o == obj[f[2]] IN {items}) ELSE E\n"
             f"           todo == IF Tag(xs) = \"l\" THEN SelectSeq(Ids(xs), LAMBDA x : x \\notin runs[{q}].items) ELSE <<>>\n"
             f"       IN \\/ /\\ Tag(xs) # \"l\"\n"
-            f"             /\\ runs' = [runs EXCEPT ![{q}].status = \"refused\"] /\\ UNCHANGED obj\n"
+            f"             /\\ runs' = [runs EXCEPT ![{q}].status = \"refused\"] /\\ Same\n"
             f"             /\\ {moved('refused', '"?"')}\n"
             f"          \\/ /\\ Tag(xs) = \"l\" /\\ Len(todo) = 0\n"
             f"             /\\ runs' = [runs EXCEPT ![{q}].step = {k + 1}, ![{q}].tries = 0, ![{q}].items = {{}}, "
             f"![{q}].status = {after}]\n"
-            f"             /\\ UNCHANGED obj /\\ {moved('written', '"-"')}\n"
+            f"             /\\ Same /\\ {moved('written', '"-"')}\n"
             f"          \\/ /\\ Tag(xs) = \"l\" /\\ Len(todo) > 0\n"
             f"             /\\ LET it == todo[1]\n"
             f"                   more == Len(todo) > 1\n"
@@ -1072,14 +1127,14 @@ def _system_move(d: Domain, kind: str, xid: str, x: Any, defined: list[str], kee
         body = (f"{op} == \\E q \\in pending : q[1] = {q} /\\ LET i == q[2] IN\n"
                 f"    /\\ \\/ /\\ {do}{with_} /\\ pending' = (pending \\ {{q}}) \\cup Trig(obj, obj') "
                 f"/\\ fired' = Rearm(obj', fired)\n          /\\ last' = <<\"reaction\", {q}, i, \"delivered\">>\n"
-                f"       \\/ /\\ ~{can}{with_} /\\ pending' = pending \\ {{q}} /\\ UNCHANGED <<obj, fired>>\n"
+                f"       \\/ /\\ ~{can}{with_} /\\ pending' = pending \\ {{q}} /\\ Same /\\ UNCHANGED fired\n"
                 f"          /\\ last' = <<\"reaction\", {q}, i, \"refused\">>" + tail)
     else:
         op = ident("Fire", xid)
         body = (f"{op} == \\E i \\in Ids_{ident(x.on)} \\cap DOMAIN obj : Armed({q}, obj[i]) /\\ <<{q}, i>> \\notin fired /\\\n"
                 f"    /\\ \\/ /\\ {do}{with_} /\\ pending' = pending \\cup Trig(obj, obj') "
                 f"/\\ fired' = Rearm(obj', fired \\cup {{<<{q}, i>>}})\n          /\\ last' = <<\"timer\", {q}, i, \"fired\">>\n"
-                f"       \\/ /\\ ~{can}{with_} /\\ fired' = fired \\cup {{<<{q}, i>>}} /\\ UNCHANGED <<obj, pending>>\n"
+                f"       \\/ /\\ ~{can}{with_} /\\ fired' = fired \\cup {{<<{q}, i>>}} /\\ Same /\\ UNCHANGED pending\n"
                 f"          /\\ last' = <<\"timer\", {q}, i, \"refused\">>" + tail)
     return [(op, body)]
 

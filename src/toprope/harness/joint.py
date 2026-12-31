@@ -41,6 +41,7 @@ if TYPE_CHECKING:
 
 MAX_STATES = 20_000
 WRITTEN, FAILED, STOPPED = "written", "failed", "stopped"
+TAKEN = ("ok", WRITTEN, STOPPED, "delivered", "fired")          # the outcomes of a move whose action was taken
 
 
 def is_joint(d: Domain) -> bool:
@@ -126,15 +127,17 @@ class Joint:
     # -- moves -----------------------------------------------------------------------------------
     def moves(self, st: State) -> list[tuple[dict[str, Any], State]]:
         """Every move from `st`, each with the reactions it queues and the timers it re-arms."""
-        return [(mv, self._reset_approvals(st, self._after_move(st, nxt))) for mv, nxt in self._moves(st)]
+        return [(mv, self._reset_approvals(st, self._after_move(st, nxt), mv["target"] if mv.get("outcome") in TAKEN else None))
+                for mv, nxt in self._moves(st)]
 
     @staticmethod
-    def _reset_approvals(st: State, nxt: State) -> State:
-        """Any change to an object resets its approvals (ADR-0066 §2)."""
-        if not nxt.approved or nxt.objects == st.objects:
+    def _reset_approvals(st: State, nxt: State, acted: str | None = None) -> State:
+        """Any change to an object resets its approvals (ADR-0066 §2), and so does an action taken on it that leaves
+        it as it was."""
+        if not nxt.approved:
             return nxt
         before, after = st.data(), nxt.data()
-        return replace(nxt, approved=tuple(x for x in nxt.approved if before.get(x[0]) == after.get(x[0])))
+        return replace(nxt, approved=tuple(x for x in nxt.approved if x[0] != acted and before.get(x[0]) == after.get(x[0])))
 
     def _after_move(self, st: State, nxt: State) -> State:
         if not self.d.reactions and not self.d.timers:
