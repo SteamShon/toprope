@@ -241,6 +241,8 @@ it; each release's cleanup PR handles items older than one release. At `v0.6.0` 
 is still true and kept: the proxy's changes since `v0.5.0` touched none of what the older items name, and each waits on M0b, an ADR
 or later work.
 
+- From the reviews of approvals and one invariant at a time in TLC (2026-12-31): under an invariant with `within`, an approval that the gate's
+  guard refuses counts as a move, in TLC and in the harness's wider search alike, so a break there can be one move early.
 - **An invariant that leads back to its own object** (found 2026-12-29 by the review of the harness's expectations): for
   `sum(target.store.products, p, p.stock) <= 12` the gate reads the object as it was before the step, so it lets the step break the invariant.
   The harness now finds it. Writing the others and the object apart (`p.id != target.id`, `+ target.stock`) works.
