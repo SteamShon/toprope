@@ -399,6 +399,16 @@ class Harness:
                 self.findings.append(Finding("parity", lv, f"explore:{dif['move']}", dif))
         else:
             minimal = explore(self, examples=explore_examples, depth=explore_depth) if explore_examples else None
+        if minimal is None and explore_examples:
+            from ..semantics.interpreter import guarded_by
+            from .wider import explore_wider
+            known = {v for f in self.findings if f.kind == "invariant" for v in
+                     (f.detail.get("invariant"), (f.detail.get("observed") or {}).get("reason")) if v}
+            known |= {guarded_by(self.d, v) for v in known} | {i.id for i in self.d.invariants if i.reason in known}
+            wider = explore_wider(self, depth=explore_depth, known=known)
+            if wider is not None:
+                minimal = wider.pop("counterexample")
+                exploration["wider"] = wider
         if minimal is not None:
             self.findings.append(Finding("exploration", "model", "explore", minimal))
 

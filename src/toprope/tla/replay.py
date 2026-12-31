@@ -25,7 +25,7 @@ from typing import Any
 
 from ..decl.models import Domain
 from ..errors import fixed
-from ..semantics import refusals
+from ..semantics.interpreter import guarded_by
 
 KNOWN, GAP, MISMATCH = "known", "harness gap", "model mismatch"
 START = "broken at the start"     # the world as declared already breaks it: no step to replay
@@ -200,14 +200,20 @@ def replay_joint(d: Domain, inv: Any, steps: list[Step]) -> dict[str, Any]:
             # Queue what the change triggers and re-arm timers, as the explorer's own move does.
             nxt = j._after_move(state, replace(state, objects=_freeze(after))) if o.get("status") == "ok" else None
             if (k + 1 == len(steps) and inv.scope == "aggregate" and o.get("code") == "invariant-guard"
-                    and o.get("reason") == refusals.invariant(inv.reason, inv.check, d)):
+                    and inv.id in j.past_guard(state, actors[st.role], st.action, st.target, dict(st.params))):
                 return {"reproduced": True, "invariant": inv.id, "steps": [*out, row]}      # the gate's guard stops it
         else:
             if st.kind == "start":            # with the trace's own params: the explorer tries fewer values
                 run = Run("running", 0, 0, json.dumps(st.params, sort_keys=True))
                 nxt = j._with_run(state, st.op, run) if state.run(st.op).status == "idle" else None
             else:
-                nxt = next((n for mv, n in j.moves(state) if _same(mv, st)), None)
+                moves = j.moves(state)
+                nxt = next((n for mv, n in moves if _same(mv, st)), None)
+                if nxt is None and k + 1 == len(steps) and inv.scope == "aggregate" and any(
+                        _same({**mv, "outcome": st.outcome}, st) for mv, _ in moves
+                        if inv.id in mv.get("guard", ())):                          # the gate's guard stops it
+                    row.update(status="rejected", code="invariant-guard", reason=inv.reason)
+                    return {"reproduced": True, "invariant": inv.id, "steps": [*out, row]}
             row.update(status="ok" if nxt is not None else "not a move", code=None, reason=None)
         out.append(row)
         if nxt is None:
@@ -248,7 +254,7 @@ def judge(d: Domain, invariant_op: str | None, steps: list[Step], harness_broken
     outcomes = replay(d, steps)
     *before, last = outcomes
     reproduced = (all(o["status"] == "ok" for o in before) and last["code"] == "invariant-guard"
-                  and last["reason"] == refusals.invariant(inv.reason, inv.check, d))
+                  and guarded_by(d, last["reason"]) == inv.id)
     if not reproduced:
         bad = next((o for o in outcomes if o["status"] != "ok"), last)
         return {"verdict": MISMATCH, "reproduced": False, "invariant": inv.id, "steps": outcomes,
@@ -278,8 +284,7 @@ def harness_broken(d: Domain) -> set[str]:
         if f.kind == "invariant":
             det = f.detail
             inv = det.get("invariant") or ((det.get("observed") or {}).get("reason"))
-            out.add(next((i.id for i in d.invariants
-                          if inv in (i.id, i.reason, refusals.invariant(i.reason, i.check, d))), inv))
+            out.add(guarded_by(d, inv) or next((i.id for i in d.invariants if inv in (i.id, i.reason)), inv))
         elif f.kind == "exploration":
             out.add(f.detail.get("invariant"))
     return out

@@ -807,6 +807,16 @@ class Interpreter:
         return out
 
 
+def guarded_by(d: Domain, reason: str | None) -> str | None:
+    """The id of the invariant whose guard gave this reason, a policy's too, or one that could not be told."""
+    for i in d.invariants:
+        layer = _layer_of(i, i.id)
+        named = f"{i.reason} [policy:{layer[0]}/{layer[1]}]" if layer else i.reason
+        if reason == refusals.invariant(i.reason, i.check, d, layer) or (reason or "").startswith(f"{named} It cannot be told"):
+            return i.id
+    return None
+
+
 def _layer_of(el: Any, rid: str) -> tuple[str, str] | None:
     """(policy, id) for an element a policy added (ADR-0069), else None."""
     src = getattr(el, "source", None)
