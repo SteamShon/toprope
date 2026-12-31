@@ -37,13 +37,17 @@ No link has a verdict yet: every row of the README
 - **TLC on optional params**: each is tried left out and given, in actions, creation and operations, so a break that needs one is found. A link
   that names an object of another type leads nowhere, as in the interpreter. TLC no longer tells states apart by the last move, which cuts
   the self domains' states (Authoring 3,185 → 176). A run stops after 10 minutes (`not checked`), which an action with four or more optional
-  params that something reads can reach; checking one invariant at a time (*Next*, b) is what would shorten it (#412).
+  params that something reads can reach; checking one invariant at a time (*Next*, a) is what would shorten it (#412).
 - **The harness on correct declarations**: it no longer stops, or reports a fault, where a rule or an actor's `where` reads a param, a rule or a
   reservation refuses a creation, approvals meet a reservation, an effect sets the stage or the key, a check leads back to objects of its own
   type, or a sum counts an object the harness made. Such a declaration, and one whose reservation has a capacity, runs each case in a world of its
   own; with a capacity, the MCP level takes three to six times as long. Each capacity is tried with one place left and with none.
 - **A claim of an example listed before the object its key goes through** was not made, so a gate started from such examples let one more in.
   A store written before this is not repaired.
+- **A break TLC finds is one the harness finds too**: where its first search finds none, a second one tries the values TLC tries, also with an
+  optional param left out, and lets each creating action make one object (13 of the seeded breaks were `harness gap` before). It stops after 5
+  moves or 4,000 commands and says so (`exploration.wider`), and adds one to three seconds. A trace of TLC's that ends where the gate's guard
+  stops an operation's step, a reaction or a timer is replayed, and the explorer takes a kept list in its own order.
 - **A refusal that another command overtook** is decided again. A check that leads back to its own object could read it after the other command,
   and the answer then showed the state from before. It was refused, never wrongly allowed, but the harness reported a `race`.
 - **A fan-out over an object that is not recorded** (ADR-0078): an operation's step used to leave it out and end `ok`. It is now refused before
@@ -186,8 +190,8 @@ Not started. Plans: [`roadmap.md`](roadmap.md).
 ## Next
 
 **The order of the tool's own work** (2026-12-29): first what says "no problem" over a problem, then what reports a problem that is not there,
-then what checks more. (a) the breaks TLC finds and the harness does not, with the replays that say `model mismatch` (10); (b) approvals in TLC
-and one invariant at a time (3); (c) `v0.7.0`; (d) the proxy's items under *Left from reviews*. The rest waits on the researcher (1, 2, 4, 5)
+then what checks more. (a) approvals in TLC
+and one invariant at a time (3); (b) `v0.7.0`; (c) the proxy's items under *Left from reviews*. The rest waits on the researcher (1, 2, 4, 5)
 or on a domain that needs it (6 to 9).
 
 1. Make `tla` and `cla` required checks (`v0.2.0` is released and tagged).
@@ -228,8 +232,7 @@ or on a domain that needs it (6 to 9).
 9. ADR-0074, systems without an API: stages 1 and 2 are shipped, tried only against a simulated console.
    Stages 3 and 4 (an example executor, a person as the executor) wait for a domain that has such a
    system.
-10. The harness does not see some breaks TLC finds (`tests/joint/budget-account.kept-list`, `.made` and `tests/tla/review/`, reported
-    as `harness gap`): its joint search takes no creating action, and tries fewer param values.
+10. The harness and TLC compared on breaks that take many steps: the harness's wider search stops at 5 moves or 4,000 commands.
 
 ## Left from reviews
 
@@ -241,10 +244,8 @@ or later work.
 - **An invariant that leads back to its own object** (found 2026-12-29 by the review of the harness's expectations): for
   `sum(target.store.products, p, p.stock) <= 12` the gate reads the object as it was before the step, so it lets the step break the invariant.
   The harness now finds it. Writing the others and the object apart (`p.id != target.id`, `+ target.stock`) works.
-- **Replaying TLC's traces** (same review): an aggregate invariant broken by an operation's step, a reaction or a timer, and a fan-out over a
-  kept list that is not in the world's order, are reported as `model mismatch`, where TLC's break is real. It does not pass either way.
 - **A list written out with a link to one** (review 2026-12-30): `for_each: "[target.main]"` where that object is not recorded is refused without
-  naming it, and TLC ends with an error there. The explorer takes a kept list in the examples' order, the execution in the list's own (*Next*, 10).
+  naming it.
 - **A run that a refusal stopped does not go on** (found 2026-12-30 with ADR-0078): the refused step's outcome is stored under its key, so the
   same `run_id` is refused again after the reason is gone, and a new run may be refused at a step already done. Nothing warns of it.
 - **ADR-0076's code** (review 2026-12-29): the question tool's description and example name every declared property, also one a

@@ -207,7 +207,13 @@ def replay_joint(d: Domain, inv: Any, steps: list[Step]) -> dict[str, Any]:
                 run = Run("running", 0, 0, json.dumps(st.params, sort_keys=True))
                 nxt = j._with_run(state, st.op, run) if state.run(st.op).status == "idle" else None
             else:
-                nxt = next((n for mv, n in j.moves(state) if _same(mv, st)), None)
+                moves = j.moves(state)
+                nxt = next((n for mv, n in moves if _same(mv, st)), None)
+                if nxt is None and k + 1 == len(steps) and inv.scope == "aggregate" and any(
+                        _same({**mv, "outcome": st.outcome}, st) for mv, _ in moves
+                        if mv.get("guard") == refusals.invariant(inv.reason, inv.check, d)):     # the gate's guard stops it
+                    row.update(status="rejected", code="invariant-guard", reason=inv.reason)
+                    return {"reproduced": True, "invariant": inv.id, "steps": [*out, row]}
             row.update(status="ok" if nxt is not None else "not a move", code=None, reason=None)
         out.append(row)
         if nxt is None:

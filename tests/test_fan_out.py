@@ -295,3 +295,14 @@ def test_tlc_checks_the_objects_a_written_list_names(tmp_path, kind, taken):
     d.operations["pull_from_shelves"].steps[1].for_each = f"['S-1', '{'S-2' if kind == 'Store' else 'R-2'}']"
     r = model_check(d, Path(os.environ["TOPROPE_TLC_JAR"]), tmp_path, "t")
     assert r["verdict"] == "violation" and r["replay"]["reproduced"] if taken else r["judged"].startswith("checked in part")
+
+
+@pytest.mark.skipif(not os.environ.get("TOPROPE_TLC_JAR"), reason="TLC runs where TOPROPE_TLC_JAR names its jar")
+def test_a_written_list_with_an_empty_link_is_refused_by_tlc_too(tmp_path):
+    from pathlib import Path
+
+    from toprope.tla.tlc import model_check
+    d = never_pulled(("S-1",))
+    d.links["main"] = d.links["stores"].model_copy(update={"cardinality": "many-to-one"})
+    d.operations["pull_from_shelves"].steps[1].for_each = "[target.main]"
+    assert model_check(d, Path(os.environ["TOPROPE_TLC_JAR"]), tmp_path, "t")["judged"] == "checked"

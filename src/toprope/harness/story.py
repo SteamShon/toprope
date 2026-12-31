@@ -75,6 +75,11 @@ def _result(outcome: Any) -> str:
     return f"and it is refused ({outcome})"
 
 
+def _with(s: dict[str, Any]) -> str:
+    given = ", ".join(f"{k} {v}" for k, v in sorted((s.get("params") or {}).items()))
+    return f" ({given})" if given else ""
+
+
 def flow_story(d: Domain, flow: dict[str, Any]) -> str:
     """`explore`'s minimal flow: `{invariant, steps: [{actor, action, target, from, outcome}]}`.
     Each step names the thing it acts on whenever that changes, with its stage then."""
@@ -102,13 +107,13 @@ def flow_story(d: Domain, flow: dict[str, Any]) -> str:
                          f"on {s['target']}" + (f" (whose stage is {s['from']})" if s.get("from") else "") + f": {what}.")
             last = None
             continue
-        obj = d.actions[s["action"]].target if s["action"] in d.actions else "thing"
+        obj = d.actions[s["action"]].object_type if s["action"] in d.actions else "thing"
         field_ = term(d, d.transitions[obj].field) if obj in d.transitions else "stage"
         on = ""
         if s["target"] != last:
             on = f" on {_a(term(d, obj))}, {s['target']}" + (f" (whose {field_} is {s['from']})" if s.get("from") else "") + ","
             last = s["target"]
-        lines.append(f"{i}. {_who(d, s['actor'])}{on} asks to {_did(d, s['action'])}, {_result(s.get('outcome'))}.")
+        lines.append(f"{i}. {_who(d, s['actor'])}{on} asks to {_did(d, s['action'])}{_with(s)}, {_result(s.get('outcome'))}.")
     lines.append(f"Then the rule {_rule(d, flow.get('invariant'))} would no longer hold.")
     return " ".join(lines)
 

@@ -131,6 +131,7 @@ OpSum(l, Val(_), P(_)) == SumOf(l, Val, P, TRUE)
 OpSumEach(l, Val(_), P(_)) == SumOf(l, Val, P, FALSE)
 Names(r, l, sid) == LET v == Get(r, l) IN v = sid \/ (Tag(v) = "l" /\ \E k \in 1..Len(v[2]) : v[2][k] = sid)
 Ids(v) == [k \in 1..Len(v[2]) |-> IF Tag(v[2][k]) = "r" THEN Get(v[2][k][2], "id")[2] ELSE v[2][k][2]]
+IdsOnly(v) == IF Tag(v) = "l" /\ \E k \in 1..Len(v[2]) : Tag(v[2][k]) \notin {"r", "s"} THEN E ELSE v
 IdsWhole(there, v) == IF Tag(v) = "l" /\ \E k \in 1..Len(v[2]) : Ids(v)[k] \notin there THEN E ELSE v
 Refs(F, ids, l, sid) == IF Tag(sid) # "s" THEN L(<<>>)
                         ELSE LET sel == SelectSeq(ids, LAMBDA x : x \in DOMAIN F /\ Names(F[x], l, sid))
@@ -400,6 +401,21 @@ def _values(d: Domain, params: dict[str, Any], actor_ids: list[str], joint: bool
             vals = [[v] for v in vals]
         out[p] = ([None] if s.optional else []) + vals
     return out
+
+
+def tried(d: Domain, a: Any, actor_ids: list[str], joint: bool) -> dict[str, list[Any]]:
+    """The values the model tries for each param of an action (None: left out). Where nothing the model reads
+    asks for it, one value stands for all. The harness's wider search tries the same ones."""
+    if a.creates is not None:
+        read = _reads(d, a.creates, a, joint)
+        return _values(d, dict(a.params), actor_ids, joint, set(a.params) - read, read)
+    return _values(d, dict(a.params), actor_ids, joint, _unread_params(d, a), _asked(d, a))
+
+
+def tried_in_operation(d: Domain, op: Any, actor_ids: list[str], joint: bool = True) -> dict[str, list[Any]]:
+    """The same, for the params an operation is started with."""
+    text = " ".join(x or "" for s in op.steps for x in (s.target, *s.params.values(), s.for_each, s.from_))
+    return _values(d, dict(op.params), actor_ids, joint, set(), {p for p in op.params if re.search(rf"\bparams\.{p}\b", text)})
 
 
 def _made_first(d: Domain, required: dict[str, Any], pvars: dict[str, str], cands: dict[str, list[Any]]) -> list[str]:
@@ -677,7 +693,7 @@ def _action(d: Domain, name: str, a: Any, tr: Any, actors: dict[str, Any], ids: 
     required = dict(a.params)
     pvars = {p: f"p_{ident(p)}" for p in required}
     # Only copied into fields nothing reads: one value stands for all.
-    cands = _values(d, required, ids, joint, _unread_params(d, a), _asked(d, a))
+    cands = tried(d, a, ids, joint)
     out = []
     for role, actor in sorted(actors.items()):
         if a.requires == "human" and actor.kind != "person":
@@ -764,8 +780,7 @@ def _create(d: Domain, name: str, a: Any, actors: dict[str, Any], ids: list[str]
         names.add(tr.field)
     required = dict(a.params)
     pvars = {p: f"p_{ident(p)}" for p in required}
-    read = _reads(d, obj, a, joint)
-    cands = _values(d, required, ids, joint, set(required) - read, read)      # one nothing reads: one value stands for all
+    cands = tried(d, a, ids, joint)
     base = {k: "N" for k in sorted(names)}
     base["id"] = value(new_id)
     for p in required:
@@ -835,8 +850,7 @@ def _operation(d: Domain, name: str, op: Any, actors: dict[str, Any], ids: list[
     out = []
     required = dict(op.params)
     pvars = {p: f"p_{ident(p)}" for p in required}
-    text = " ".join(x or "" for s in op.steps for x in (s.target, *s.params.values(), s.for_each, s.from_))
-    cands = _values(d, required, ids, True, set(), {p for p in required if re.search(rf"\bparams\.{p}\b", text)})
+    cands = tried_in_operation(d, op, ids)
     q = tla_str(name)
     args = ", ".join(f"{pvars[p]} \\in {{{', '.join(value(v) for v in cands[p])}}}" for p in sorted(required))
     params_fn = " @@ ".join(f"({tla_str(p)} :> {pvars[p]})" for p in sorted(required)) or "[x \\in {} |-> N]"
@@ -931,7 +945,9 @@ def _fan_out_step(d: Domain, name: str, op: Any, k: int, step: Any, a: Any, ex_p
     if items.startswith("LinkMany("):
         items = f"LinkWhole({items[len('LinkMany('):]}"
     elif of is not None:
-        items = f"IdsWhole({f'Ids_{ident(of)}' if _ids(d, of) else '{}'} \\cap DOMAIN obj, {items})"
+        items = f"IdsWhole({f'Ids_{ident(of)}' if _ids(d, of) else '{}'} \\cap DOMAIN obj, IdsOnly({items}))"
+    else:
+        items = f"IdsOnly({items})"
     tid = Expr(d, a.object_type, "Actor_system", ex_params, True, {"item": "S(it)"})(step.target)
     call, given = _step_params(a, step, Expr(d, a.object_type, "Actor_system", ex_params, True, {"item": "S(it)"}))
     last_step = k + 1 == len(op.steps)
