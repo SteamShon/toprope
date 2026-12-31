@@ -133,7 +133,7 @@ def never_taken(e: Any, tlc_output: str) -> list[str]:
     """The declaration's elements none of whose step operators TLC ever took, from its coverage
     report (`-coverage`): an action, a reaction or timer, or an operation's start or step. A model
     that never takes a move checks nothing about it, so a "checked" that hides one is not a pass.
-    A resumed run is not counted: a run need not stop."""
+    A resumed run is not counted: a run need not stop. An approval that only waits does not take its action."""
     taken: dict[str, int] = {}
     for name, total in re.findall(r"^<(\w+) line [^>]*>: \d+:(\d+)\s*$", tlc_output, re.MULTILINE):
         taken[name] = int(total)              # the last report wins: TLC prints one at the end
@@ -141,9 +141,12 @@ def never_taken(e: Any, tlc_output: str) -> list[str]:
         return []
     by: dict[str, list[str]] = {}
     for op, el in e.origin.items():
-        if not el.endswith("a resumed run"):
+        if not el.endswith(("a resumed run", "waiting for approvals")):
             by.setdefault(el, []).append(op)
     return sorted(el for el, ops in by.items() if all(taken.get(op, 0) == 0 for op in ops))
+
+
+UNFINISHED = {"time": "the time ran out", "bound": "the state bound was reached", "overflow": "a number grew past 32 bits"}
 
 
 def _run(d: Domain, e: Any, jar: Path, dirp: Path, seconds: float) -> dict[str, Any]:
@@ -154,8 +157,10 @@ def _run(d: Domain, e: Any, jar: Path, dirp: Path, seconds: float) -> dict[str, 
            str(dirp / "states"), "-dumpTrace", "json", str(trace), "-config", f"{e.name}.cfg", f"{e.name}.tla"]
     try:
         r = subprocess.run(cmd, cwd=dirp, capture_output=True, text=True, check=False, timeout=seconds)
-    except subprocess.TimeoutExpired:         # the bound counts states, and a few can have millions of moves
+    except subprocess.TimeoutExpired as x:         # the bound counts states, and a few can have millions of moves
         shutil.rmtree(dirp / "states", ignore_errors=True)            # what it wrote of them can be large
+        said = x.stdout or ""
+        (dirp / "tlc.out").write_text(said if isinstance(said, str) else said.decode(errors="replace"))
         return {"verdict": "time", "distinct": None, "broken": [], "idle": [], "partial": {}, "out": "", "trace": None}
     (dirp / "tlc.out").write_text(r.stdout + r.stderr)
     m = re.findall(r"(\d+) distinct states found", r.stdout)
@@ -164,6 +169,8 @@ def _run(d: Domain, e: Any, jar: Path, dirp: Path, seconds: float) -> dict[str, 
                else f"error (exit {r.returncode})")
     if distinct is not None and distinct >= BOUND - 1:
         verdict = "bound"
+    elif "Overflow when computing" in r.stdout:
+        verdict = "overflow"
     done = verdict == "checked"
     return {"verdict": verdict, "distinct": distinct, "broken": re.findall(r"Invariant (\S+) is violated", r.stdout),
             "violated": r.returncode == VIOLATION, "idle": never_taken(e, r.stdout) if done else [],
@@ -181,14 +188,15 @@ def _by_invariant(d: Domain, jar: Path, dirp: Path, seconds: float) -> dict[str,
         return None
     until = time.monotonic() + seconds
     known: set[str] | None = None
-    late, odd, ran, distinct = [], None, [], 0
+    late, odd, ran, distinct = {}, None, [], 0
     modeled: set[str] = set()
     for k, x in enumerate(parts, 1):
         e = export(x, whole=d)
-        left = until - time.monotonic()
-        got = _run(x, e, jar, dirp / f"part-{k}", left) if left > 0 else {"verdict": "time"}
-        if got["verdict"] in ("time", "bound") and not got.get("violated"):
-            late += [i.id for i in x.invariants]
+        left = (until - time.monotonic()) / (len(parts) - k + 1)           # its share: a large part leaves time for the rest
+        got = _run(x, e, jar, dirp / f"part-{k}", max(left, 1))
+        got["log"] = f"part-{k}/tlc.out"
+        if got["verdict"] in UNFINISHED and not got.get("violated"):
+            late.update({i.id: UNFINISHED[got["verdict"]] for i in x.invariants})
             continue
         modeled |= {*x.actions, *(f"{kind} {n}" for kind, of in (("operation", x.operations), ("reaction", x.reactions),
                                                                  ("timer", x.timers)) for n in of)}
@@ -200,12 +208,12 @@ def _by_invariant(d: Domain, jar: Path, dirp: Path, seconds: float) -> dict[str,
                 return {**got, "distinct": distinct}
             odd = odd or got
         elif got["verdict"] != "checked":
-            return got
+            odd = odd or got
         ran.append((e, got))
     if odd is not None:
         return {**odd, "distinct": distinct}
     if late:
-        return {**ran[0][1], "verdict": "late", "late": late, "distinct": distinct} if ran else {"verdict": "time"}
+        return {"verdict": "late", "late": late, "distinct": distinct or None}
     said = {el for e, _ in ran for el in e.origin.values()}
     idle = sorted(el for el in said if all(el in g["idle"] for e, g in ran if el in e.origin.values()))
     every = {*d.actions, *(f"{kind} {n}" for kind, of in (("operation", d.operations), ("reaction", d.reactions),
@@ -241,14 +249,14 @@ def model_check(d: Domain, jar: Path, out: Path, stem: str, seconds: float = SEC
                         "or run the harness without --tlc")
         return {"module": None, "dir": stem, "replay": None, "verdict": verdict, "judged": verdict,
                 "distinct_states": None, "broken": [], "steps": 0, "left_out": {}, "partial": {},
-                "never_taken": [], "trace": None, "gap": x.gap, "by_invariant": None}
+                "never_taken": [], "trace": None, "gap": x.gap, "by_invariant": None, "log": None}
     dirp = Path(out) / stem
     smaller = bool(cuts(d))
     got = _run(d, e, jar, dirp, seconds / 2 if smaller else seconds)
     apart = None
-    if smaller and got["verdict"] in ("time", "bound") and not got.get("violated"):
+    if smaller and got["verdict"] in UNFINISHED and not got.get("violated"):
         got = _by_invariant(d, jar, dirp, seconds / 2) or got
-        apart = got.get("apart", [])
+        apart = got.get("apart")                   # None unless every part was checked
     replay = got.get("replay")
     if got.get("violated") and replay is None:
         from .replay import harness_broken, judge, parse_trace
@@ -260,11 +268,15 @@ def model_check(d: Domain, jar: Path, out: Path, stem: str, seconds: float = SEC
                         "try the declaration with fewer params on one action (each optional one multiplies the moves), "
                         "or run the harness without --tlc")
     elif verdict == "late":
-        verdict = fixed(f"not checked: TLC did not finish in {seconds:g} seconds on {', '.join(got['late'])}, each checked alone",
+        verdict = fixed("not checked: TLC did not finish on " + ", ".join(f"{i} ({why})" for i, why in got["late"].items())
+                        + ", each checked alone",
                         "try the declaration with fewer params on the actions these invariants depend on, or bound a "
                         "number an effect adds to, or run the harness without --tlc")
     elif verdict == "bound":
         verdict = "not checked: the state bound was reached"
+    elif verdict == "overflow":
+        verdict = fixed("not checked: a number an effect grows went past the 32 bits TLC holds",
+                        "bound the number in the action's preconditions, or run the harness without --tlc")
     elif verdict == "checked" and idle:            # a move no reachable state allows: the check says nothing about it
         verdict = "checked, but never took " + "; ".join(idle) + ": no state the model reaches allows it"
     elif verdict == "checked" and partly:          # left-out moves could change what an invariant reads: not a pass
@@ -275,4 +287,4 @@ def model_check(d: Domain, jar: Path, out: Path, stem: str, seconds: float = SEC
     return {"module": e.name, "dir": stem, "replay": replay, "verdict": verdict, "judged": judged,
             "distinct_states": got.get("distinct"), "broken": got.get("broken") or [], "steps": len(e.steps),
             "left_out": e.left_out, "partial": partly if verdict.startswith("checked in part") else {},
-            "never_taken": idle, "trace": got.get("trace"), "by_invariant": apart}
+            "never_taken": idle, "trace": got.get("trace"), "by_invariant": apart, "log": f"{stem}/{got.get('log', 'tlc.out')}"}

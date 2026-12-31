@@ -66,7 +66,7 @@ def main(argv: list[str] | None = None) -> int:
     (a.out / "summary.json").write_text(json.dumps(results, indent=2) + "\n")
     bad = [r for r in results if not (r["verdict"] in PASSING or r["verdict"].startswith("seeded break found"))]
     for r in bad:
-        print(f"error: {r['declaration']}: {r['verdict']} (see {a.out}/{r['dir']}/tlc.out)", file=sys.stderr)
+        print(f"error: {r['declaration']}: {r['verdict']} (see {a.out}/{r['log'] or r['dir']})", file=sys.stderr)
     return 1 if bad else 0
 
 

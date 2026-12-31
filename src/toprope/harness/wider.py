@@ -46,6 +46,10 @@ class Wider(Joint):
         self.cut = False                           # moves of a state were left out: the commands ran out
         self.whole = True                          # every action and operation has a value to try for each param
         self.actors = {r: a for r, a in sorted(model_actors(self.d).items()) if not (self.joint and r == "system")}
+        # One more person of a role is there to approve. An action that does not read who acts is the same by either.
+        rules = str([x.model_dump() for x in self.d.rules.values()])
+        self.takes = {n: [(r, x) for r, x in self.actors.items() if "~" not in r or a.approvals is not None
+                          or re.search(r"\bactor\.", str(a.model_dump()) + rules)] for n, a in self.d.actions.items()}
         self.filled: tuple[Any, Any] | None = None
         ids = sorted({a.id for a in self.actors.values() if a.kind == "person"})
         self.values: dict[str, dict[str, list[Any]] | None] = {}
@@ -96,7 +100,7 @@ class Wider(Joint):
                 tr = self.d.transitions.get(a.object_type)
                 frm = objects[oid][1].get(tr.field) if tr and oid in objects else None
                 for params in self._given(a.params, self.values[name], objects):
-                    for role, actor in self.actors.items():
+                    for role, actor in self.takes[name]:
                         if self.left <= 0:          # what was found so far is still looked at
                             self.cut = True
                             return out

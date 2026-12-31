@@ -114,4 +114,60 @@ def test_an_invariant_whose_own_part_has_no_end_is_named(tmp_path, monkeypatch):
     raw = desk().model_dump(by_alias=True, exclude_none=True)
     raw["invariants"].append({"id": "counted", "on": "Ticket", "check": "target.views >= 0", "reason": "x"})
     r = check(Domain.model_validate(raw), tmp_path, 60, monkeypatch)
-    assert r["judged"].startswith("not checked:") and "on counted, each checked alone" in r["judged"]
+    assert r["judged"].startswith("not checked:") and "on counted (the state bound was reached), each checked alone" in r["judged"]
+
+
+@pytest.mark.parametrize("link", ["actor", "params", "held-by"])
+def test_a_link_is_kept_whatever_its_name(link):
+    """`target.actor.state` was taken for the acting person's, and `referrers('held-by')` for two other names."""
+    links = {link: {"from": "Ticket", "to": "Badge", "cardinality": "many-to-one"}}
+    raw = desk(links=links).model_dump(by_alias=True, exclude_none=True)
+    inv = {"id": "x", "scope": "cross", "reason": "r"}
+    raw["invariants"] = [{**inv, "on": "Badge", "check": f"count(referrers('{link}'), t, t.state == 'closed') == 0"}]
+    assert "close" in alone(Domain.model_validate(raw), "x").actions
+    if "-" not in link:
+        raw["invariants"] = [{**inv, "on": "Ticket", "check": f"target.{link}.state == 'on'"}]
+        assert "switch" in alone(Domain.model_validate(raw), "x").actions
+
+
+def test_adding_an_optional_param_may_fail_so_it_is_kept():
+    raw = desk().model_dump(by_alias=True, exclude_none=True)
+    raw["actions"]["close"].update(params={"n": {"type": "integer", "optional": True}}, effects=[{"set": {"target.note": "target.note + params.n"}}])
+    assert alone(Domain.model_validate(raw), "closed-is-checked").actions["close"].effects
+
+
+@tlc
+def test_a_rule_still_covers_a_move_whose_effect_was_cut(tmp_path, monkeypatch):
+    raw = desk().model_dump(by_alias=True, exclude_none=True)
+    raw["roles"].append("boss")
+    raw["rules"] = {"notes": {"on": "Ticket.note", "requires": {"roles": ["boss"]}, "reason": "Only the boss sets a note."}}
+    raw["actions"]["check"]["actor"].append("boss")
+    raw["objects"]["Ticket"]["properties"]["by"] = {"type": "string"}
+    raw["actions"]["check"]["effects"][0]["set"] = {"target.by": "actor.role", "target.checked": True, "target.note": "params.note"}
+    raw["invariants"] = [{"id": "by-boss", "on": "Ticket", "check": "target.by != 'clerk'", "reason": "r"}]
+    assert check(Domain.model_validate(raw), tmp_path, 60, monkeypatch)["judged"] == "checked"
+
+
+@tlc
+def test_a_number_that_grows_past_32_bits_is_not_an_error(tmp_path, monkeypatch):
+    raw = desk().model_dump(by_alias=True, exclude_none=True)
+    raw["world"]["fixtures"][0]["Ticket"]["views"] = 1
+    raw["actions"]["view"]["effects"] = [{"set": {"target.views": "target.views * 2"}}]
+    assert check(Domain.model_validate(raw), tmp_path, 60, monkeypatch)["judged"] == "checked"
+
+
+@tlc
+def test_a_part_that_does_not_finish_leaves_time_for_the_others(tmp_path, monkeypatch):
+    """The first one took it all, so a break in the second was never looked for."""
+    from toprope.tla import tlc as module
+    real, given = module._run, []
+
+    def run(d, e, jar, dirp, seconds):
+        given.append(seconds)
+        return real(d, e, jar, dirp, seconds) if len(given) == 3 else {"verdict": "time"}
+    monkeypatch.setattr(module, "_run", run)
+    raw = desk("target.note == 0").model_dump(by_alias=True, exclude_none=True)
+    raw["invariants"].insert(0, {"id": "counted", "on": "Ticket", "check": "target.views >= 0", "reason": "x"})
+    r = check(Domain.model_validate(raw), tmp_path, 60, monkeypatch)
+    assert given[1] <= 15 and r["judged"].startswith("violation: ") and r["broken"] == ["Inv_closed_is_checked"]
+    assert (tmp_path / r["log"]).read_text().count("is violated")

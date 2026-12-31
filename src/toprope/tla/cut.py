@@ -17,18 +17,25 @@ round, so the part breaks the invariant exactly where the whole does.
 """
 from __future__ import annotations
 
-import re
 from typing import Any
 
 from ..decl.models import ActorRule, Domain, RuleCheck
 from ..expr import parse
 from ..expr.ast import Arith, Call, Literal, Path
+from ..expr.text import nodes
 
 
 def _words(*texts: Any) -> set[str]:
-    """The names an expression mentions, but a param's or an actor's own: those are no field of an object."""
-    text = " ".join(t for t in texts if isinstance(t, str))
-    return set(re.findall(r"[A-Za-z_][A-Za-z0-9_]*", re.sub(r"\b(params|actor)\.[A-Za-z_][A-Za-z0-9_]*", " ", text)))
+    """The names expressions read: each step of a path, but a param's or an actor's own name, which is no field of an
+    object, and each string, which may name a link (`referrers('held-by')`)."""
+    out: set[str] = set()
+    for t in texts:
+        for n in nodes(parse(t)) if isinstance(t, str) else ():
+            if isinstance(n, Path):
+                out.update(n.attrs[1:] if n.root in ("params", "actor") else (n.root, *n.attrs))
+            elif isinstance(n, Literal) and isinstance(n.value, str):
+                out.add(n.value)
+    return out
 
 
 def _cannot_fail(d: Domain, a: Any, v: Any) -> bool:
@@ -42,7 +49,8 @@ def _cannot_fail(d: Domain, a: Any, v: Any) -> bool:
             return n.op in ("+", "-", "*") and whole(n.left) and whole(n.right)
         if isinstance(n, Path) and len(n.attrs) == 1 and n.root in ("target", "params"):
             of = a.params if n.root == "params" else d.objects[a.object_type].properties
-            return n.attrs[0] in of and of[n.attrs[0]].type == "integer"
+            spec = of.get(n.attrs[0])                  # an optional one may be empty, and then adding to it fails
+            return spec is not None and spec.type == "integer" and not spec.optional
         return False
     n = parse(v)
     return isinstance(n, (Literal, Path)) or (isinstance(n, Call) and n.name == "now") or whole(n)

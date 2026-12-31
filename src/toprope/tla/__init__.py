@@ -471,17 +471,46 @@ def model_actors(d: Domain) -> dict[str, Any]:
     actors = dict(world_actors(d))
     if any((r.role if isinstance(r, ActorRule) else r) == "system" for a in d.actions.values() for r in a.actor):
         actors["system"] = Actor("handoff:model", "system", ("system",))
-    for a in d.actions.values():                 # as many people of a role as an approval needs
-        spec = a.approvals
-        for k in range(2, (spec.count or 0) + 1) if spec is not None else ():
-            named = d.world.actors.get(spec.from_role) or []
-            actors.setdefault(f"{spec.from_role}~{k}", Actor(
-                named[k - 1] if len(named) >= k else f"{spec.from_role}-{k}", "person", (spec.from_role,)))
+    used, taken = {a.id for a in actors.values()}, {ident(r) for r in [*d.roles, *actors]}
+    for role, need in _people_needed(d).items():
+        ids = iter([*(d.world.actors.get(role) or []), *(f"{role}-{k}" for k in range(1, need + len(used) + 1))])
+        for k in range(2, need + 1):
+            who = next(i for i in ids if i not in used)
+            used.add(who)
+            key = f"{role}~{k}"
+            while ident(key) in taken:           # the module names a role's operators by its letters and digits alone
+                key += "~"
+            taken.add(ident(key))
+            actors[key] = Actor(who, "person", (role,))
     return actors
 
 
+def _people_needed(d: Domain) -> dict[str, int]:
+    """How many people of each role the approvals need. A check that reads the actor's id can turn one away each time
+    it does (the author does not approve), so there is one more for each, and the world's own names are all there."""
+    out: dict[str, int] = {}
+    rules = [r.requires.check for r in d.rules.values() if isinstance(r.requires, RuleCheck)]
+    first = [(d.world.actors.get(r) or [None])[0] for r in d.roles]
+    for a in d.actions.values():
+        spec = a.approvals
+        if spec is None:
+            continue
+        texts = [p.check for p in a.preconditions] + [r.where for r in a.actor if isinstance(r, ActorRule) and r.where] + rules
+        apart = len(re.findall(r"\bactor\.(?:id|principal)\b", " ".join(texts)))
+        for role in dict.fromkeys([*([spec.from_role] if spec.from_role else []), *(spec.from_each or [])]):
+            named = d.world.actors.get(role) or []
+            need = (spec.count or 1 if role == spec.from_role else 1) + apart
+            if apart:
+                need = max(need, len(named))
+            if named and first.count(named[0]) > 1:            # the one person of two roles approves for one of them
+                need += 1
+            out[role] = max(out.get(role, 1), need)
+    return out
+
+
 def export(d: Domain, name: str | None = None, bound: int = BOUND, whole: Domain | None = None) -> Export:
-    """`whole` is the declaration `d` was cut from (`cut.py`): the part has its people, and is joint where it is."""
+    """`whole` is the declaration `d` was cut from (`cut.py`): the part has its people, is joint where it is, and its
+    rules cover the same moves, whichever effects were cut."""
     from ..harness.joint import is_joint
     joint = is_joint(whole or d)
     mod = name or ident("Toprope", d.domain)
@@ -631,7 +660,7 @@ def export(d: Domain, name: str | None = None, bound: int = BOUND, whole: Domain
                 out.left_out[name_] = f"it creates an unknown {a.creates}"
                 continue
             try:
-                steps = _create(d, name_, a, actors, ids, fresh[a.creates], joint,
+                steps = _create(d, name_, a, actors, ids, fresh[a.creates], whole or d, joint,
                                 keep + (["UNCHANGED appr"] if counted else []))
             except Unsupported as e:
                 _left(out.left_out, name_, e)
@@ -650,7 +679,7 @@ def export(d: Domain, name: str | None = None, bound: int = BOUND, whole: Domain
             out.left_out[name_] = f"no fixture of {obj}, and nothing creates one"
             continue
         try:
-            steps = _action(d, name_, a, tr, actors, ids, joint, keep, counted)
+            steps = _action(d, name_, a, tr, actors, ids, whole or d, joint, keep, counted)
         except Unsupported as e:
             _left(out.left_out, name_, e)
             continue
@@ -659,7 +688,7 @@ def export(d: Domain, name: str | None = None, bound: int = BOUND, whole: Domain
             continue
         lines += [s for _, s in steps]
         out.steps += [op for op, _ in steps if op]
-        out.origin.update({op: name_ for op, _ in steps if op})
+        out.origin.update({op: f"{name_}, waiting for approvals" if op.startswith("Wait_") else name_ for op, _ in steps if op})
 
     if sysmoves:
         for kind, items in (("reaction", reactions), ("timer", timers)):
@@ -701,7 +730,7 @@ def export(d: Domain, name: str | None = None, bound: int = BOUND, whole: Domain
     return out
 
 
-def _action(d: Domain, name: str, a: Any, tr: Any, actors: dict[str, Any], ids: list[str], joint: bool = False,
+def _action(d: Domain, name: str, a: Any, tr: Any, actors: dict[str, Any], ids: list[str], whole: Domain, joint: bool = False,
             keep: list[str] | None = None, counted: bool = False) -> list[tuple[str | None, str]]:
     """One step operator per actor that some rule of the action may admit. Each also has
     `Can_<action>_<role>(i, params)` (the gate admits it) and `Do_<action>_<role>(i, params)` (it
@@ -727,19 +756,19 @@ def _action(d: Domain, name: str, a: Any, tr: Any, actors: dict[str, Any], ids: 
         moves = []
         from ..decl.rules import meets
         if tr is None:              # no matrix (joint model only): the action leaves the state as it is
-            if covering(d, name, None):
+            if covering(whole, name, None):
                 raise Unsupported("an outcome rule on an object with no matrix", gap="outcome-rule-no-matrix")
             moves.append('<<"-", "-">>')
         for state, cells in (tr.matrix.items() if tr is not None else ()):
             to = _resolve(cells.get(name, "undecided"), actor.roles)
-            if to is not None and all(meets(r, actor.kind, actor.roles) for _, r in covering(d, name, state)):
+            if to is not None and all(meets(r, actor.kind, actor.roles) for _, r in covering(whole, name, state)):
                 moves.append(f"<<{tla_str(state)}, {tla_str(to)}>>")   # an outcome rule removes the move (ADR-0048)
         if not moves:
             continue
         pre = [f"Pass({ex(p.check)})" for p in a.preconditions]
         for rid, rule in sorted(d.rules.items()):       # a `check` rule guards the moves it covers
             if isinstance(rule.requires, RuleCheck) and tr is not None:
-                held = sorted(st for st in tr.matrix if any(r == rid for r, _ in covering(d, name, st)))
+                held = sorted(st for st in tr.matrix if any(r == rid for r, _ in covering(whole, name, st)))
                 if held:
                     pre.append(f"(mv[1] \\notin {{{', '.join(tla_str(st) for st in held)}}} \\/ "
                                f"Pass({ex(rule.requires.check)}))")
@@ -772,8 +801,9 @@ def _action(d: Domain, name: str, a: Any, tr: Any, actors: dict[str, Any], ids: 
         change = f"obj' = [obj EXCEPT ![i] = {_set_fields(sf, sets)}]" + (" /\\ Reset(i)" if counted else "")
         if a.approvals is not None:
             if role != "system" or not joint:
-                out.append((op, _approved_step(name, a.approvals, role, actor, op, ident(obj), args, moves, guard, late, change,
-                                               [pvars[p] for p in required], params_rec, keep or [])))
+                for o, waits in ((op, False), (ident("Wait", name, role), True)):
+                    out.append((o, _approved_step(name, a.approvals, role, actor, o, waits, ident(obj), args, moves, guard, late,
+                                                  change, [pvars[p] for p in required], params_rec, keep or [])))
             continue
         guard += late
         sig = "(" + ", ".join(["i", *(pvars[p] for p in required)]) + ")"
@@ -793,12 +823,13 @@ def _action(d: Domain, name: str, a: Any, tr: Any, actors: dict[str, Any], ids: 
     return out
 
 
-def _approved_step(name: str, spec: Any, role: str, actor: Any, op: str, obj: str, args: str, moves: list[str],
+def _approved_step(name: str, spec: Any, role: str, actor: Any, op: str, waits: bool, obj: str, args: str, moves: list[str],
                    guard: list[str], late: list[str], change: str, given: list[str], params_rec: str, keep: list[str]) -> str:
     """A step that waits for approvals, as `Interpreter._approve` counts them: the caller's approval counts for
     `from_role` while people of it are missing, and for the first role of `from_each` they hold that has none. Who
     approved already, or would count for nothing, is refused. The one that completes them takes the step, if no
-    reservation refuses it; any other is only recorded, and `last` ends with "pending"."""
+    reservation refuses it. Any other is only recorded (`waits`), and `last` ends with "pending": an operator of its
+    own, so that TLC's coverage tells an action that is taken from one that only ever waits."""
     def has(who: str, r: str) -> str:
         return f"(\\E x \\in {who} : {tla_str(r)} \\in x[5])"
 
@@ -819,12 +850,13 @@ def _approved_step(name: str, spec: Any, role: str, actor: Any, op: str, obj: st
             f"\n        mine == {' \\cup '.join([*mine, each])}"
             f"\n        all == live \\cup {{<<i, {tla_str(name)}, ps, {tla_str(actor.id)}, mine>>}} IN\n    /\\ " +
             "\n    /\\ ".join([*guard, f"\\A x \\in live : x[4] # {tla_str(actor.id)}", "mine # {}", *one]) +
-            f"\n    /\\ IF {' /\\ '.join(done)}\n       THEN " + "".join(f"{x} /\\ " for x in late) + f"{change} /\\ {last}>>"
-            f"\n       ELSE UNCHANGED obj /\\ appr' = appr \\cup all /\\ {last}, \"pending\">>" +
+            (f"\n    /\\ ~({' /\\ '.join(done)})\n    /\\ UNCHANGED obj /\\ appr' = appr \\cup all /\\ {last}, \"pending\">>" if waits else
+             "".join(f"\n    /\\ {x}" for x in [*done, *late, change]) + f"\n    /\\ {last}>>") +
             "".join(f"\n    /\\ {k}" for k in keep))
 
 
-def _create(d: Domain, name: str, a: Any, actors: dict[str, Any], ids: list[str], new_id: str, joint: bool = False,
+def _create(d: Domain, name: str, a: Any, actors: dict[str, Any], ids: list[str], new_id: str, whole: Domain,
+            joint: bool = False,
             keep: list[str] | None = None) -> list[tuple[str, str]]:
     """One step operator per actor that may take a creating action: from the empty world only,
     it makes `new_id` with every field of its type (null unless given), the declared params that
@@ -849,7 +881,7 @@ def _create(d: Domain, name: str, a: Any, actors: dict[str, Any], ids: list[str]
     for role, actor in sorted(actors.items()):
         if a.requires == "human" and actor.kind != "person":
             continue
-        if not all(meets(r, actor.kind, actor.roles) for _, r in covering(d, name, None)):
+        if not all(meets(r, actor.kind, actor.roles) for _, r in covering(whole, name, None)):
             continue
         rules = [r for r in a.actor if (r.role if isinstance(r, ActorRule) else r) in actor.roles]
         if not rules:
@@ -860,7 +892,7 @@ def _create(d: Domain, name: str, a: Any, actors: dict[str, Any], ids: list[str]
         who = "TRUE" if any(isinstance(r, str) or not r.where for r in rules) else \
             " \\/ ".join(f"Pass({ex(r.where)})" for r in rules)
         pre = [f"Pass({ex(p.check)})" for p in a.preconditions]
-        pre += [f"Pass({ex(r.requires.check)})" for _, r in covering(d, name, None) if isinstance(r.requires, RuleCheck)]
+        pre += [f"Pass({ex(r.requires.check)})" for _, r in covering(whole, name, None) if isinstance(r.requires, RuleCheck)]
         sets = {}
         for e in a.effects:
             for key, v in (e.set or {}).items():
