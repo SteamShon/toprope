@@ -2,6 +2,7 @@
 `pending`; the one that completes them applies the action. One person approves once, an agent's
 approval is its principal's, and any change to the object resets them."""
 import json
+import os
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -11,6 +12,7 @@ from toprope.decl import Domain, validate_domain
 from toprope.semantics.model import ReferenceModel
 from toprope.types import Actor, Command, Grant
 
+tlc = pytest.mark.skipif(not os.environ.get("TOPROPE_TLC_JAR"), reason="TLC runs where TOPROPE_TLC_JAR names its jar")
 T0 = datetime(2026, 12, 1, 9, 0, tzinfo=UTC)
 QA, QB = Actor("qa-ana", "person", ("quality",)), Actor("qa-ben", "person", ("quality",))
 LEGAL = Actor("legal-lee", "person", ("legal",))
@@ -140,14 +142,156 @@ def test_the_harness_catches_every_mutant_of_an_action_with_approvals(approvals)
     assert out["total"] > 0 and ids == []
 
 
-def test_the_tla_export_leaves_an_action_with_approvals_out_and_signals_it(tmp_path, monkeypatch):
-    from toprope import gaps
+def test_the_tla_export_counts_approvals_and_has_as_many_people_as_they_need():
     from toprope.tla import export
-    log = tmp_path / "gaps.jsonl"
-    monkeypatch.setenv(gaps.ENV, str(log))
-    e = export(Domain.model_validate(recall_domain()))
-    assert "approvals" in e.left_out["start_recall"] and "edit_note" not in e.left_out
-    assert ("left-out", "tla:approvals") in {(r["kind"], r["coord"]) for r in map(json.loads, log.read_text().splitlines())}
+    e = export(Domain.model_validate(recall_domain(count=3, from_role="quality")))
+    assert e.left_out == {} and "appr" in e.module
+    assert [a for r, a in e.actors.items() if r.startswith("quality")] == ["quality-1", "quality-2", "quality-3"]
+
+
+def test_the_world_names_the_people_who_approve():
+    from toprope.tla import export
+    raw = recall_domain(count=2, from_role="quality")
+    raw["world"]["actors"] = {"quality": ["qa-ana", "qa-ben"]}
+    assert {"qa-ana", "qa-ben"} <= set(export(Domain.model_validate(raw)).actors.values())
+
+
+BOTH_KINDS = {"count": 2, "from_role": "quality", "from_each": ["legal", "quality"]}
+
+
+@tlc
+@pytest.mark.parametrize("scope", ["aggregate", "cross"])
+@pytest.mark.parametrize("approvals, calls", [({"from_each": ["quality", "legal"]}, 2), ({"count": 2, "from_role": "quality"}, 2),
+                                              (BOTH_KINDS, 3)])
+def test_tlc_takes_the_step_once_everyone_approved(tmp_path, approvals, calls, scope):
+    raw = recall_domain(**approvals)
+    raw["invariants"] = [{"id": "never", "on": "Recall", "scope": scope, "check": "target.state == 'draft'", "reason": "No."}]
+    r = checked(raw, tmp_path)
+    assert r["judged"] == "violation: known", r["judged"]
+    if scope == "cross":                    # no guard stops it before the last one approves
+        assert [s["status"] for s in r["replay"]["steps"]] == ["pending"] * (calls - 1) + ["ok"]
+
+
+@tlc
+def test_tlc_needs_every_approval_for_the_same_call_with_nothing_in_between(tmp_path):
+    """Ending needs legal, who may only approve a noted recall; the note, made in between, drops what was approved."""
+    raw = recall_domain()
+    raw["actions"]["start_recall"]["actor"] = [{"role": "quality", "where": "target.note == null"},
+                                               {"role": "legal", "where": "target.note != null"}]
+    raw["invariants"] = [{"id": "never", "on": "Recall", "scope": "cross", "check": "target.state == 'draft'", "reason": "No."}]
+    assert checked(raw, tmp_path)["judged"].startswith("checked, but never took start_recall:")
+
+
+@tlc
+@pytest.mark.parametrize("reserved, verdict", [(True, "checked"), (False, "violation: known")])
+def test_a_reservation_is_asked_when_the_last_one_approves(tmp_path, reserved, verdict):
+    raw = recall_domain()
+    raw["objects"]["Lot"] = {"properties": {"name": {"type": "string"}}}
+    raw["links"] = {"lot": {"from": "Recall", "to": "Lot", "cardinality": "many-to-one"}}
+    raw["world"]["fixtures"] = [{"Lot": {"id": "L-1", "name": "a"}},
+                                *({"Recall": {"id": f"R-{k}", "state": "draft", "lot": "L-1"}} for k in (1, 2))]
+    raw["invariants"] = [{"id": "one", "on": "Lot", "scope": "cross", "reason": "One at a time.",
+                          "check": "count(referrers('lot'), r, r.state == 'active') <= 1"}]
+    if reserved:
+        raw["reservations"] = {"lot": {"on": "Recall", "key": "target.lot", "while_in": ["active"], "capacity": 1}}
+    assert checked(raw, tmp_path)["judged"] == verdict
+
+
+def not_the_author(scope: str = "cross") -> dict:
+    """Two of quality end it, and neither is who proposed it. With two people in the model, nobody could."""
+    raw = recall_domain(count=2, from_role="quality")
+    raw["objects"]["Recall"]["properties"]["author"] = {"type": "string"}
+    raw["actions"]["start_recall"].update(actor=["quality"], preconditions=[
+        {"id": "not-own", "check": "target.author != null and actor.id != target.author", "reason": "The author does not approve."}])
+    raw["actions"]["edit_note"].update(actor=["quality"], params={}, effects=[{"set": {"target.author": "actor.id"}}])
+    raw["invariants"] = [{"id": "never", "on": "Recall", "scope": scope, "check": "target.state == 'draft'", "reason": "No."}]
+    return raw
+
+
+@tlc
+@pytest.mark.parametrize("scope", ["aggregate", "cross"])
+@pytest.mark.parametrize("names", [None, ["ana", "ben", "cy"]])
+def test_there_are_people_left_where_the_author_may_not_approve(tmp_path, scope, names):
+    raw = not_the_author(scope)
+    raw["world"]["actors"] = {"quality": names} if names else {}
+    assert checked(raw, tmp_path)["judged"] == "violation: known"
+
+
+@tlc
+def test_one_person_named_for_two_roles_does_not_hide_the_step(tmp_path):
+    raw = recall_domain()
+    raw["world"]["actors"] = {"quality": ["ana"], "legal": ["ana"]}
+    raw["invariants"] = [{"id": "never", "on": "Recall", "scope": "cross", "check": "target.state == 'draft'", "reason": "No."}]
+    assert checked(raw, tmp_path)["judged"] == "violation: known"
+
+
+@tlc
+def test_a_role_named_like_one_more_person_of_another(tmp_path):
+    raw = recall_domain(count=2, from_role="quality")
+    raw["roles"].append("quality_2")
+    raw["actions"]["edit_note"]["actor"] = ["quality_2"]
+    raw["invariants"] = [{"id": "any", "on": "Recall", "scope": "cross", "check": "target.state != ''", "reason": "x"}]
+    assert checked(raw, tmp_path)["judged"] == "checked"
+
+
+@tlc
+def test_an_approval_stands_when_its_person_could_no_longer_give_it(tmp_path):
+    """Quality approves, then takes over the lot's inspection, which bars them from approving: the gate counts it."""
+    from toprope.harness import run_harness
+    raw = recall_domain()
+    raw["objects"]["Lot"] = {"properties": {"inspector": {"type": "string"}}}
+    raw["links"] = {"lot": {"from": "Recall", "to": "Lot", "cardinality": "many-to-one"}}
+    raw["world"]["fixtures"] = [{"Lot": {"id": "L-1", "inspector": "clerk-1"}}, {"Recall": {"id": "R-1", "state": "draft", "lot": "L-1"}}]
+    raw["actions"]["inspect"] = {"description": "Inspect.", "actor": ["quality"], "target": "Lot",
+                                 "preconditions": [{"id": "early", "reason": "Too late.",
+                                                    "check": "count(referrers('lot'), r, r.state == 'active') == 0"}],
+                                 "effects": [{"set": {"target.inspector": "actor.id"}}]}
+    raw["actions"]["start_recall"]["preconditions"] = [{"id": "apart", "check": "actor.id != target.lot.inspector", "reason": "Not them."}]
+    raw["invariants"] = [{"id": "apart", "on": "Recall", "scope": "cross", "reason": "No.",
+                          "check": "target.state != 'active' or target.lot.inspector != 'quality-1'"}]
+    assert checked(raw, tmp_path)["judged"] == "violation: known"
+    assert not run_harness(Domain.model_validate(raw), levels=("model",), races=False).ok
+
+
+@tlc
+@pytest.mark.parametrize("first", ["aggregate", "cross"])
+def test_an_approval_that_another_invariants_guard_stops_is_a_known_break(tmp_path, first):
+    raw = recall_domain()
+    raw["objects"]["Recall"]["properties"]["by"] = {"type": "string"}
+    raw["actions"]["start_recall"]["effects"] = [{"set": {"target.by": "actor.id"}}]
+    raw["invariants"] = [{"id": "a", "on": "Recall", "scope": first, "check": "target.by != 'quality-1'", "reason": "Not quality."},
+                         {"id": "b", "on": "Recall", "scope": "aggregate", "check": "target.by != 'legal-1'", "reason": "Not legal."}]
+    assert checked(raw, tmp_path)["judged"] == "violation: known"
+
+
+def test_more_people_take_only_what_reads_who_acts():
+    """Every one of them trying every action spent the wider search's commands on moves it had made."""
+    from toprope.harness import Harness
+    from toprope.harness.wider import Wider
+    takes = Wider(Harness(Domain.model_validate(recall_domain(count=3, from_role="quality")), levels=("model",))).takes
+    assert len(takes["start_recall"]) == len(takes["edit_note"]) + 2
+
+
+def checked(raw: dict, out) -> dict:
+    from pathlib import Path
+
+    from toprope.tla.tlc import model_check
+    return model_check(Domain.model_validate(raw), Path(os.environ["TOPROPE_TLC_JAR"]), out, "t")
+
+
+def test_an_action_that_leaves_the_object_as_it_was_resets_its_approvals():
+    """As the gate does: the explorer kept them, and completed them with one call less."""
+    from toprope.harness import Harness
+    raw = recall_domain()
+    raw["world"]["fixtures"][0]["Recall"]["note"] = "example"
+    raw["actions"]["edit_note"]["effects"] = []
+    raw["invariants"] = [{"id": "any", "on": "Recall", "scope": "cross", "check": "target.state != ''", "reason": "x"}]
+    from toprope.harness.joint import Joint, State, _freeze
+    j = Joint(Harness(Domain.model_validate(raw), levels=("model",)))
+    start_ = State(_freeze({"R-1": ("Recall", dict(raw["world"]["fixtures"][0]["Recall"]))}), ())
+    waiting = next(n for m, n in j.moves(start_) if m["outcome"] == "pending")
+    assert waiting.approved
+    assert [n.approved for m, n in j.moves(waiting) if m["action"] == "edit_note"] == [()]
 
 
 def test_the_joint_explorer_takes_each_approval_as_a_move():

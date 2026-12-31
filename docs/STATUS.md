@@ -37,7 +37,7 @@ No link has a verdict yet: every row of the README
 - **TLC on optional params**: each is tried left out and given, in actions, creation and operations, so a break that needs one is found. A link
   that names an object of another type leads nowhere, as in the interpreter. TLC no longer tells states apart by the last move, which cuts
   the self domains' states (Authoring 3,185 → 176). A run stops after 10 minutes (`not checked`), which an action with four or more optional
-  params that something reads can reach; checking one invariant at a time (*Next*, a) is what would shorten it (#412).
+  params that something reads can reach (#412).
 - **The harness on correct declarations**: it no longer stops, or reports a fault, where a rule or an actor's `where` reads a param, a rule or a
   reservation refuses a creation, approvals meet a reservation, an effect sets the stage or the key, a check leads back to objects of its own
   type, or a sum counts an object the harness made. Such a declaration, and one whose reservation has a capacity, runs each case in a world of its
@@ -48,6 +48,13 @@ No link has a verdict yet: every row of the README
   optional param left out, and lets each creating action make one object (13 of the seeded breaks were `harness gap` before). It stops after 5
   moves or 4,000 commands and says so (`exploration.wider`), and adds one to three seconds. A trace of TLC's that ends where the gate's guard
   stops an operation's step, a reaction or a timer is replayed, and the explorer takes a kept list in its own order (#416).
+- **TLC checks one invariant at a time where the whole is too large**: each on the part of the declaration it depends on, so a counter or an
+  unrelated object no longer makes the declaration `not checked`. What no invariant depends on is named, not followed. A declaration that
+  can be split has 5 minutes for the whole and 5 for its parts, where the whole had 10 (#417).
+- **TLC counts approvals** (ADR-0066 §2): who approved which call, reset by any step on the object, with as many people of a role as an
+  approval needs. `examples/recall` is `checked`, where it was `checked in part`. Only one call waits per object at a time, which reaches
+  the same states. The harness's wider search has those people too, and the explorer drops approvals on an action that changes nothing.
+  An approval already given stands when its person could no longer give it, as at the gate: the explorer dropped it and missed such a break (#417).
 - **A refusal that another command overtook** is decided again. A check that leads back to its own object could read it after the other command,
   and the answer then showed the state from before. It was refused, never wrongly allowed, but the harness reported a `race`.
 - **A fan-out over an object that is not recorded** (ADR-0078): an operation's step used to leave it out and end `ok`. It is now refused before
@@ -190,8 +197,7 @@ Not started. Plans: [`roadmap.md`](roadmap.md).
 ## Next
 
 **The order of the tool's own work** (2026-12-29): first what says "no problem" over a problem, then what reports a problem that is not there,
-then what checks more. (a) approvals in TLC
-and one invariant at a time (3); (b) `v0.7.0`; (c) the proxy's items under *Left from reviews*. The rest waits on the researcher (1, 2, 4, 5)
+then what checks more. (a) `v0.7.0`; (b) the proxy's items under *Left from reviews*. The rest waits on the researcher (1, 2, 4, 5)
 or on a domain that needs it (6 to 9).
 
 1. Make `tla` and `cla` required checks (`v0.2.0` is released and tagged).
@@ -202,15 +208,9 @@ or on a domain that needs it (6 to 9).
    reservation expectations shipped in `v0.3.0` (ADR-0066). Left:
    - a precondition that compares an instance's id with a stored string disagrees with the
      harness's copies (objects that link to it are now copied; other stored ids are not);
-   - TLC does not model approvals yet (`left-out` signals); its verdict there is `checked in part`,
-     which does not pass, naming each invariant those moves can change. Fan-out steps are modeled
-     in `v0.3.1`. TLC also names a move it never took (`checked, but never took`, from its coverage
-     report), and a world broken as declared (`broken at the start`); neither passes. A world it
-     cannot hold (a non-integer number in a fixture) is `not checked` and does not pass, where it
-     stopped with a traceback before;
-   - TLC on a whole declaration does not finish: a field an effect increments has no bound, and
-     the model is not cut to one invariant's cone of influence (done by hand, outside the
-     repository, on 2026-12-02: each slice finished in seconds);
+   - a step of an operation, a reaction or a timer that takes an action with approvals is left out of TLC's model; its verdict there is
+     `checked in part`, which does not pass, naming each invariant those moves can change;
+   - a field an effect increments has no bound: TLC now finishes on every invariant that does not depend on it, and not on one that does;
    - the small world grows with one person per role, so a state behind `count: 2` approvals is
      reported unreachable from the examples (the recall's `closed`), now an `untested` warning
      that names its 6 cells;
@@ -241,6 +241,8 @@ it; each release's cleanup PR handles items older than one release. At `v0.6.0` 
 is still true and kept: the proxy's changes since `v0.5.0` touched none of what the older items name, and each waits on M0b, an ADR
 or later work.
 
+- From the reviews of approvals and one invariant at a time in TLC (#417, 2026-12-31): under an invariant with `within`, an approval that the gate's
+  guard refuses counts as a move, in TLC and in the harness's wider search alike, so a break there can be one move early.
 - **An invariant that leads back to its own object** (found 2026-12-29 by the review of the harness's expectations): for
   `sum(target.store.products, p, p.stock) <= 12` the gate reads the object as it was before the step, so it lets the step break the invariant.
   The harness now finds it. Writing the others and the object apart (`p.id != target.id`, `+ target.stock`) works.

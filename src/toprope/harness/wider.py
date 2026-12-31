@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import copy
 import itertools
+import json
 import re
 from collections import deque
 from dataclasses import replace
@@ -45,6 +46,10 @@ class Wider(Joint):
         self.cut = False                           # moves of a state were left out: the commands ran out
         self.whole = True                          # every action and operation has a value to try for each param
         self.actors = {r: a for r, a in sorted(model_actors(self.d).items()) if not (self.joint and r == "system")}
+        # One more person of a role is there to approve. An action that does not read who acts is the same by either.
+        rules = str([x.model_dump() for x in self.d.rules.values()])
+        self.takes = {n: [(r, x) for r, x in self.actors.items() if "~" not in r or a.approvals is not None
+                          or re.search(r"\bactor\.", str(a.model_dump()) + rules)] for n, a in self.d.actions.items()}
         self.filled: tuple[Any, Any] | None = None
         ids = sorted({a.id for a in self.actors.values() if a.kind == "person"})
         self.values: dict[str, dict[str, list[Any]] | None] = {}
@@ -95,12 +100,12 @@ class Wider(Joint):
                 tr = self.d.transitions.get(a.object_type)
                 frm = objects[oid][1].get(tr.field) if tr and oid in objects else None
                 for params in self._given(a.params, self.values[name], objects):
-                    for role, actor in self.actors.items():
+                    for role, actor in self.takes[name]:
                         if self.left <= 0:          # what was found so far is still looked at
                             self.cut = True
                             return out
                         o, after = self._do(st, actor, name, oid, copy.deepcopy(params), "w", f"{role} {name} {oid}")
-                        move = {"actor": f"{role} {actor.id}", "action": name, "target": oid, "from": frm, "outcome": "ok",
+                        move = {"actor": f"{actor.roles[0]} {actor.id}", "action": name, "target": oid, "from": frm, "outcome": "ok",
                                 "handoffs": self.outbox, **({"params": params} if params else {})}
                         if o.get("status") == "ok":
                             out.append((move, replace(st, objects=_freeze(after))))
@@ -108,9 +113,15 @@ class Wider(Joint):
                             guard = self._guard(st, o, actor, name, oid, params)
                             if guard:
                                 out.append(({**move, "outcome": "invariant-guard", **guard}, st))
-                        elif o.get("status") == "pending":
+                        elif o.get("status") == "pending" and self._alone(st, oid, name, params):
                             out.append(({**move, "outcome": "pending"}, self._approved(st, oid, name, role, params)))
         return out
+
+    def _alone(self, st: State, oid: str, action: str, params: dict[str, Any]) -> bool:
+        """Whether no other call waits for approvals on the object: completing one drops them all, so more would reach
+        nothing new. Not where the number of moves counts (`within`)."""
+        return any(i.within for i in self.d.invariants) or all(
+            x[1] == action and json.loads(x[3]) == params for x in st.approved if x[0] == oid)
 
     def _op_params(self, op: Any, objects: dict[str, tuple[str, dict[str, Any]]]) -> list[dict[str, Any]]:
         name, out = next(n for n, o in self.d.operations.items() if o is op), []

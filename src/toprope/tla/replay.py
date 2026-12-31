@@ -39,7 +39,7 @@ class Step:
     params: dict[str, Any]
     kind: str = "action"            # action | start | step | resume (an operation's) | reaction | timer
     op: str | None = None
-    outcome: str | None = None      # an operation step's: written, stopped, refused, failed
+    outcome: str | None = None      # an operation step's: written, stopped, refused, failed; an approval's: pending
 
 
 # -- reading TLC's trace -----------------------------------------------------------------------
@@ -131,8 +131,8 @@ def parse_trace(tlc_output: str) -> tuple[str | None, list[Step]]:
             else:
                 steps.append(Step(op, "system", "-", {}, "resume", op))
             continue
-        action, role, target, params = last
-        steps.append(Step(action, role, target, _given(params)))
+        action, role, target, params, *outcome = last
+        steps.append(Step(action, role, target, _given(params), outcome=outcome[0] if outcome else None))
     return inv, steps
 
 
@@ -186,7 +186,7 @@ def replay_joint(d: Domain, inv: Any, steps: list[Step]) -> dict[str, Any]:
     from ..tla import model_actors
     h = Harness(d, levels=("model",))
     j = Joint(h)
-    actors = model_actors(d)
+    j.actors = actors = model_actors(d)
     objects = {data["id"]: (obj, _copy.deepcopy(data)) for obj, data in h.world.fixtures}
     state = State(_freeze(objects), tuple((n, Run()) for n in sorted(d.operations)))
     _, state = j.broken(state)
@@ -198,10 +198,18 @@ def replay_joint(d: Domain, inv: Any, steps: list[Step]) -> dict[str, Any]:
             o, after = j._do(state, actors[st.role], st.action, st.target, dict(st.params), f"tla{k}", st.action)
             row.update(status=o.get("status"), code=o.get("code"), reason=o.get("reason"))
             # Queue what the change triggers and re-arm timers, as the explorer's own move does.
-            nxt = j._after_move(state, replace(state, objects=_freeze(after))) if o.get("status") == "ok" else None
-            if (k + 1 == len(steps) and inv.scope == "aggregate" and o.get("code") == "invariant-guard"
-                    and inv.id in j.past_guard(state, actors[st.role], st.action, st.target, dict(st.params))):
-                return {"reproduced": True, "invariant": inv.id, "steps": [*out, row]}      # the gate's guard stops it
+            nxt = j._after_move(state, replace(state, objects=_freeze(after))) if o.get("status") == "ok" and not st.outcome else None
+            if (k + 1 == len(steps) or st.outcome) and o.get("code") == "invariant-guard":
+                stops = j.past_guard(state, actors[st.role], st.action, st.target, dict(st.params))
+                if inv.id in stops:                # the gate's guard stops it
+                    return {"reproduced": True, "invariant": inv.id, "steps": [*out, row]}
+                if st.outcome and stops:           # an approval that another invariant's guard stops first
+                    return {"reproduced": True, "invariant": stops[0], "steps": [*out, row]}
+            # An approval. One the guard refuses now can be given later, when the step that needs it is taken.
+            if st.outcome and o.get("status") == "pending" or st.outcome and o.get("code") == "invariant-guard":
+                nxt = j._approved(state, st.target, st.action, st.role, st.params)
+            elif nxt is not None:
+                nxt = j._reset_approvals(state, nxt, st.target)
         else:
             if st.kind == "start":            # with the trace's own params: the explorer tries fewer values
                 run = Run("running", 0, 0, json.dumps(st.params, sort_keys=True))
@@ -249,11 +257,16 @@ def judge(d: Domain, invariant_op: str | None, steps: list[Step], harness_broken
     if is_joint(d):
         r = replay_joint(d, inv, steps)
         if r["reproduced"]:
-            r["verdict"] = KNOWN if inv.id in harness_broken else GAP
+            r["verdict"] = KNOWN if r["invariant"] in harness_broken else GAP
         return r
     outcomes = replay(d, steps)
+    # The gate asks the guard before the approvals: a flow of approvals ends at the first one.
+    stop = next((k for k, (o, st) in enumerate(zip(outcomes, steps)) if st.outcome and o["code"] == "invariant-guard"), None)
+    outcomes = outcomes if stop is None else outcomes[:stop + 1]
     *before, last = outcomes
-    reproduced = (all(o["status"] == "ok" for o in before) and last["code"] == "invariant-guard"
+    if stop is not None:                       # by who approves, it can be another invariant's guard
+        inv = next((i for i in d.invariants if i.id == guarded_by(d, outcomes[-1]["reason"])), inv)
+    reproduced = (all(o["status"] == (st.outcome or "ok") for o, st in zip(before, steps)) and last["code"] == "invariant-guard"
                   and guarded_by(d, last["reason"]) == inv.id)
     if not reproduced:
         bad = next((o for o in outcomes if o["status"] != "ok"), last)

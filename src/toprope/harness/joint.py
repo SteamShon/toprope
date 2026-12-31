@@ -41,6 +41,7 @@ if TYPE_CHECKING:
 
 MAX_STATES = 20_000
 WRITTEN, FAILED, STOPPED = "written", "failed", "stopped"
+TAKEN = ("ok", WRITTEN, STOPPED, "delivered", "fired")          # the outcomes of a move whose action was taken
 
 
 def is_joint(d: Domain) -> bool:
@@ -94,8 +95,12 @@ class Joint:
         s = factory(self.d, self.h.clock) if factory else ModelSurface(self.d, self.h.clock)
         for oid, (obj, data) in st.data().items():
             s.seed(obj, copy.deepcopy(data))
+        self.set_up = True
         for n, (oid, action, role, params) in enumerate(st.approved):   # approvals recorded on the way here (ADR-0066 §2)
-            s.do(self.actors[role], action, oid, json.loads(params), f"ja{n}")
+            if factory is None:
+                s.approved(oid, st.data()[oid][0], self.actors[role], action, json.loads(params))
+            elif s.do(self.actors[role], action, oid, json.loads(params), f"ja{n}").get("status") != "pending":
+                self.set_up = False        # it takes commands alone, and would refuse this one now: nothing to compare
         return s
 
     def _do(self, st: State, actor: Any, action: str, target: str, params: dict[str, Any], key: str,
@@ -119,22 +124,24 @@ class Joint:
                 got = t.do(actor, action, target, params, key)
             finally:
                 t.close()
-            if compared(got, t.compares) != compared(o, t.compares) and len(self.parity) < 20:
+            if self.set_up and compared(got, t.compares) != compared(o, t.compares) and len(self.parity) < 20:
                 self.parity.append({"move": label, "model": o, "impl": got})
         return o, {k: v for k, v in objects.items() if v is not None}
 
     # -- moves -----------------------------------------------------------------------------------
     def moves(self, st: State) -> list[tuple[dict[str, Any], State]]:
         """Every move from `st`, each with the reactions it queues and the timers it re-arms."""
-        return [(mv, self._reset_approvals(st, self._after_move(st, nxt))) for mv, nxt in self._moves(st)]
+        return [(mv, self._reset_approvals(st, self._after_move(st, nxt), mv["target"] if mv.get("outcome") in TAKEN else None))
+                for mv, nxt in self._moves(st)]
 
     @staticmethod
-    def _reset_approvals(st: State, nxt: State) -> State:
-        """Any change to an object resets its approvals (ADR-0066 §2)."""
-        if not nxt.approved or nxt.objects == st.objects:
+    def _reset_approvals(st: State, nxt: State, acted: str | None = None) -> State:
+        """Any change to an object resets its approvals (ADR-0066 §2), and so does an action taken on it that leaves
+        it as it was."""
+        if not nxt.approved:
             return nxt
         before, after = st.data(), nxt.data()
-        return replace(nxt, approved=tuple(x for x in nxt.approved if before.get(x[0]) == after.get(x[0])))
+        return replace(nxt, approved=tuple(x for x in nxt.approved if x[0] != acted and before.get(x[0]) == after.get(x[0])))
 
     def _after_move(self, st: State, nxt: State) -> State:
         if not self.d.reactions and not self.d.timers:

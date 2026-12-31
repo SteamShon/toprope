@@ -68,6 +68,8 @@ jobs:
             "tests/joint/late-view.two-views.domain.yaml=breaks:Inv_view_is_current" \
             "tests/joint/late-view.timer.domain.yaml=breaks:Inv_view_is_current" \
             examples/library/library.domain.yaml \
+            examples/recall/recall.domain.yaml \
+            "tests/tla/recall.no-shelf-check.domain.yaml=breaks:Inv_closed_means_clear" \
             "tests/tla/library.no-reservation.domain.yaml=breaks:Inv_no_loan_on_a_withdrawn_book"
       - name: TLC and the interpreter compute the same values
         run: TOPROPE_TLC_JAR="$RUNNER_TEMP/tla2tools.jar" uv run pytest -q tests/test_tla_values.py

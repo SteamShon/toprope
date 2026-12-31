@@ -24,7 +24,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
 from toprope.decl import load_domain
-from toprope.tla.tlc import PASSING, model_check
+from toprope.tla.tlc import PASSING, followed, model_check
 
 
 def run(decl: Path, jar: Path, out: Path) -> dict:
@@ -57,7 +57,7 @@ def main(argv: list[str] | None = None) -> int:
         results.append(r)
     for r in results:
         print(f"{r['declaration']}: {r['verdict']}; {r['distinct_states']} distinct states; "
-              f"{r['steps']} step(s) modeled" + (f"; broken: {', '.join(r['broken'])}" if r["broken"] else ""))
+              f"{r['steps']} step(s) modeled{followed(r)}" + (f"; broken: {', '.join(r['broken'])}" if r["broken"] else ""))
         for k, v in sorted(r["left_out"].items()):
             print(f"  left out {k}: {v}")
         for st in (r["replay"] or {}).get("steps", []):
@@ -66,7 +66,7 @@ def main(argv: list[str] | None = None) -> int:
     (a.out / "summary.json").write_text(json.dumps(results, indent=2) + "\n")
     bad = [r for r in results if not (r["verdict"] in PASSING or r["verdict"].startswith("seeded break found"))]
     for r in bad:
-        print(f"error: {r['declaration']}: {r['verdict']} (see {a.out}/{r['dir']}/tlc.out)", file=sys.stderr)
+        print(f"error: {r['declaration']}: {r['verdict']} (see {a.out}/{r['log'] or r['dir']})", file=sys.stderr)
     return 1 if bad else 0
 
 

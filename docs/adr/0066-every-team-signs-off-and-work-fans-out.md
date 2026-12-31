@@ -124,7 +124,10 @@ operations:
 ## Update, 2026-12-02
 - The TLA+ export now models fan-out steps (§3) whose `from` is a param naming one object: each
   item is a move, as in the joint explorer, in the order the world's objects are declared. Its
-  "for now" is over for those; approvals (§2) are still left out.
+  "for now" is over for those; approvals (§2) are still left out (until 2026-12-31, below).
 - A TLC "checked" with left-out moves that can change what an invariant reads is reported as
   `checked in part`, which does not pass.
 
+## Update, 2026-12-31
+- The TLA+ export now models approvals (§2), so their "for now" is over too. An operation's step, a reaction or a timer that takes an action
+  with approvals is still left out and named.

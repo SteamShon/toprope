@@ -3,7 +3,9 @@ job (`tools/tla_check.py`) and by the change check when a TLC jar is configured.
 from __future__ import annotations
 
 import re
+import shutil
 import subprocess
+import time
 from pathlib import Path
 from typing import Any
 
@@ -131,7 +133,7 @@ def never_taken(e: Any, tlc_output: str) -> list[str]:
     """The declaration's elements none of whose step operators TLC ever took, from its coverage
     report (`-coverage`): an action, a reaction or timer, or an operation's start or step. A model
     that never takes a move checks nothing about it, so a "checked" that hides one is not a pass.
-    A resumed run is not counted: a run need not stop."""
+    A resumed run is not counted: a run need not stop. An approval that only waits does not take its action."""
     taken: dict[str, int] = {}
     for name, total in re.findall(r"^<(\w+) line [^>]*>: \d+:(\d+)\s*$", tlc_output, re.MULTILINE):
         taken[name] = int(total)              # the last report wins: TLC prints one at the end
@@ -139,15 +141,102 @@ def never_taken(e: Any, tlc_output: str) -> list[str]:
         return []
     by: dict[str, list[str]] = {}
     for op, el in e.origin.items():
-        if not el.endswith("a resumed run"):
+        if not el.endswith(("a resumed run", "waiting for approvals")):
             by.setdefault(el, []).append(op)
     return sorted(el for el, ops in by.items() if all(taken.get(op, 0) == 0 for op in ops))
 
 
+UNFINISHED = {"time": "the time ran out", "bound": "the state bound was reached", "overflow": "a number grew past 32 bits"}
+
+
+def _run(d: Domain, e: Any, jar: Path, dirp: Path, seconds: float) -> dict[str, Any]:
+    """TLC on one exported model of `d`, with one worker: what it says, before any replay."""
+    write(e, dirp)
+    trace = dirp / f"{e.name}.trace.json"
+    cmd = ["java", "-XX:+UseParallelGC", "-cp", str(jar), "tlc2.TLC", "-workers", "1", "-coverage", "60", "-metadir",
+           str(dirp / "states"), "-dumpTrace", "json", str(trace), "-config", f"{e.name}.cfg", f"{e.name}.tla"]
+    try:
+        r = subprocess.run(cmd, cwd=dirp, capture_output=True, text=True, check=False, timeout=seconds)
+    except subprocess.TimeoutExpired as x:         # the bound counts states, and a few can have millions of moves
+        shutil.rmtree(dirp / "states", ignore_errors=True)            # what it wrote of them can be large
+        said = x.stdout or ""
+        (dirp / "tlc.out").write_text(said if isinstance(said, str) else said.decode(errors="replace"))
+        return {"verdict": "time", "distinct": None, "broken": [], "idle": [], "partial": {}, "out": "", "trace": None}
+    (dirp / "tlc.out").write_text(r.stdout + r.stderr)
+    m = re.findall(r"(\d+) distinct states found", r.stdout)
+    distinct = int(m[-1]) if m else None
+    verdict = ("checked" if r.returncode == OK else "violation" if r.returncode == VIOLATION
+               else f"error (exit {r.returncode})")
+    if distinct is not None and distinct >= BOUND - 1:
+        verdict = "bound"
+    elif "Overflow when computing" in r.stdout:
+        verdict = "overflow"
+    done = verdict == "checked"
+    return {"verdict": verdict, "distinct": distinct, "broken": re.findall(r"Invariant (\S+) is violated", r.stdout),
+            "violated": r.returncode == VIOLATION, "idle": never_taken(e, r.stdout) if done else [],
+            "partial": partial(d, e) if done else {}, "out": r.stdout, "trace": str(trace) if trace.exists() else None}
+
+
+def _by_invariant(d: Domain, jar: Path, dirp: Path, seconds: float) -> dict[str, Any] | None:
+    """Each invariant on the part of `d` it depends on (`cut.py`), all within `seconds`: as `_run`, for all of them
+    together. None where no invariant's part is smaller. A break is taken where its replay reproduces it: a path to
+    one invariant's break may go through another's, which only that one's part reports."""
+    from .cut import cuts
+    from .replay import harness_broken, judge, parse_trace
+    parts = cuts(d)
+    if not parts:
+        return None
+    until = time.monotonic() + seconds
+    known: set[str] | None = None
+    late, odd, ran, distinct = {}, None, [], 0
+    modeled: set[str] = set()
+    for k, x in enumerate(parts, 1):
+        e = export(x, whole=d)
+        left = (until - time.monotonic()) / (len(parts) - k + 1)           # its share: a large part leaves time for the rest
+        got = _run(x, e, jar, dirp / f"part-{k}", max(left, 1))
+        got["log"] = f"part-{k}/tlc.out"
+        if got["verdict"] in UNFINISHED and not got.get("violated"):
+            late.update({i.id: UNFINISHED[got["verdict"]] for i in x.invariants})
+            continue
+        modeled |= {*x.actions, *(f"{kind} {n}" for kind, of in (("operation", x.operations), ("reaction", x.reactions),
+                                                                 ("timer", x.timers)) for n in of)}
+        distinct += got["distinct"] or 0
+        if got["violated"]:
+            known = harness_broken(d) if known is None else known
+            got["replay"] = judge(d, *parse_trace(got["out"]), known)
+            if got["replay"]["reproduced"]:
+                return {**got, "distinct": distinct}
+            odd = odd or got
+        elif got["verdict"] != "checked":
+            odd = odd or got
+        ran.append((e, got))
+    if odd is not None:
+        return {**odd, "distinct": distinct}
+    if late:
+        return {"verdict": "late", "late": late, "distinct": distinct or None}
+    said = {el for e, _ in ran for el in e.origin.values()}
+    idle = sorted(el for el in said if all(el in g["idle"] for e, g in ran if el in e.origin.values()))
+    every = {*d.actions, *(f"{kind} {n}" for kind, of in (("operation", d.operations), ("reaction", d.reactions),
+                                                          ("timer", d.timers)) for n in of)}
+    return {"verdict": "checked", "distinct": distinct, "broken": [], "idle": idle, "trace": None, "out": "",
+            "partial": {i: els for _, g in ran for i, els in g["partial"].items()}, "apart": sorted(every - modeled)}
+
+
+def followed(r: dict[str, Any]) -> str:
+    """What to say after the number of states: how the invariants were checked, where that was one at a time."""
+    if r.get("by_invariant") is None:
+        return ""
+    return "; each invariant checked alone" + (
+        f", and none depends on {', '.join(r['by_invariant'])}, which was not followed" if r["by_invariant"] else "")
+
+
 def model_check(d: Domain, jar: Path, out: Path, stem: str, seconds: float = SECONDS) -> dict[str, Any]:
-    """Export `d`, run TLC on it with one worker in `out/stem`, and replay a violation on the
-    interpreter. It stops after `seconds`, not checked. `verdict` is TLC's; `judged` adds the replay's (see PASSING)."""
+    """Export `d`, run TLC on it in `out/stem`, and replay a violation on the interpreter. Where the whole takes more
+    than half of `seconds`, or reaches the state bound, each invariant is checked alone on the part of `d` it depends
+    on, in the other half: `by_invariant` then names what no invariant depends on, which was not followed. What is
+    left at the end is not checked. `verdict` is TLC's; `judged` adds the replay's (see PASSING)."""
     from . import Unsupported
+    from .cut import cuts
     try:
         e = export(d)
     except Unsupported as x:           # a value of the world the model cannot hold: not checked
@@ -160,44 +249,42 @@ def model_check(d: Domain, jar: Path, out: Path, stem: str, seconds: float = SEC
                         "or run the harness without --tlc")
         return {"module": None, "dir": stem, "replay": None, "verdict": verdict, "judged": verdict,
                 "distinct_states": None, "broken": [], "steps": 0, "left_out": {}, "partial": {},
-                "never_taken": [], "trace": None, "gap": x.gap}
+                "never_taken": [], "trace": None, "gap": x.gap, "by_invariant": None, "log": None}
     dirp = Path(out) / stem
-    write(e, dirp)
-    trace = dirp / f"{e.name}.trace.json"
-    cmd = ["java", "-XX:+UseParallelGC", "-cp", str(jar), "tlc2.TLC", "-workers", "1", "-coverage", "60", "-metadir",
-           str(dirp / "states"), "-dumpTrace", "json", str(trace), "-config", f"{e.name}.cfg", f"{e.name}.tla"]
-    try:
-        r = subprocess.run(cmd, cwd=dirp, capture_output=True, text=True, check=False, timeout=seconds)
-    except subprocess.TimeoutExpired:         # the bound counts states, and a few can have millions of moves
+    smaller = bool(cuts(d))
+    got = _run(d, e, jar, dirp, seconds / 2 if smaller else seconds)
+    apart = None
+    if smaller and got["verdict"] in UNFINISHED and not got.get("violated"):
+        got = _by_invariant(d, jar, dirp, seconds / 2) or got
+        apart = got.get("apart")                   # None unless every part was checked
+    replay = got.get("replay")
+    if got.get("violated") and replay is None:
+        from .replay import harness_broken, judge, parse_trace
+        inv, steps = parse_trace(got["out"])
+        replay = judge(d, inv, steps, harness_broken(d))
+    verdict, idle, partly = got["verdict"], got.get("idle") or [], got.get("partial") or {}
+    if verdict == "time":
         verdict = fixed(f"not checked: TLC did not finish in {seconds:g} seconds",
                         "try the declaration with fewer params on one action (each optional one multiplies the moves), "
                         "or run the harness without --tlc")
-        return {"module": e.name, "dir": stem, "replay": None, "verdict": verdict, "judged": verdict,
-                "distinct_states": None, "broken": [], "steps": len(e.steps), "left_out": e.left_out, "partial": {},
-                "never_taken": [], "trace": None}
-    (dirp / "tlc.out").write_text(r.stdout + r.stderr)
-    m = re.findall(r"(\d+) distinct states found", r.stdout)
-    distinct = int(m[-1]) if m else None
-    broken = re.findall(r"Invariant (\S+) is violated", r.stdout)
-    verdict = ("checked" if r.returncode == OK else "violation" if r.returncode == VIOLATION
-               else f"error (exit {r.returncode})")
-    if distinct is not None and distinct >= BOUND - 1:
+    elif verdict == "late":
+        verdict = fixed("not checked: TLC did not finish on " + ", ".join(f"{i} ({why})" for i, why in got["late"].items())
+                        + ", each checked alone",
+                        "try the declaration with fewer params on the actions these invariants depend on, or bound a "
+                        "number an effect adds to, or run the harness without --tlc")
+    elif verdict == "bound":
         verdict = "not checked: the state bound was reached"
-    replay = None
-    if r.returncode == VIOLATION:
-        from .replay import harness_broken, judge, parse_trace
-        inv, steps = parse_trace(r.stdout)
-        replay = judge(d, inv, steps, harness_broken(d))
-    idle = never_taken(e, r.stdout) if verdict == "checked" else []
-    if idle:            # a move no reachable state allows: the check says nothing about it
+    elif verdict == "overflow":
+        verdict = fixed("not checked: a number an effect grows went past the 32 bits TLC holds",
+                        "bound the number in the action's preconditions, or run the harness without --tlc")
+    elif verdict == "checked" and idle:            # a move no reachable state allows: the check says nothing about it
         verdict = "checked, but never took " + "; ".join(idle) + ": no state the model reaches allows it"
-    partly = partial(d, e) if verdict == "checked" else {}
-    if partly:          # left-out moves could change what an invariant reads: not a pass
+    elif verdict == "checked" and partly:          # left-out moves could change what an invariant reads: not a pass
         verdict = "checked in part: " + "; ".join(f"{inv} can change through {', '.join(els)}, which the model leaves out"
                                                   for inv, els in sorted(partly.items()))
     judged = verdict if replay is None else \
         f"violation: {replay['verdict']}" + (f" ({replay['why']})" if replay.get("why") else "")
     return {"module": e.name, "dir": stem, "replay": replay, "verdict": verdict, "judged": judged,
-            "distinct_states": distinct, "broken": broken, "steps": len(e.steps), "left_out": e.left_out,
-            "partial": partly, "never_taken": idle,
-            "trace": str(trace) if trace.exists() else None}
+            "distinct_states": got.get("distinct"), "broken": got.get("broken") or [], "steps": len(e.steps),
+            "left_out": e.left_out, "partial": partly if verdict.startswith("checked in part") else {},
+            "never_taken": idle, "trace": got.get("trace"), "by_invariant": apart, "log": f"{stem}/{got.get('log', 'tlc.out')}"}
