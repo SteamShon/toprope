@@ -31,7 +31,7 @@ def ci_report(d: Domain, *, levels: tuple[str, ...], attached: dict[str, Any] | 
     muts = run_surface_mutants(d, level, attached[level]) if level else run_mutants(d)
     tla = None
     if tlc:
-        from ..tla.tlc import PASSING, model_check
+        from ..tla.tlc import PASSING, followed, model_check
         with tempfile.TemporaryDirectory() as out:
             tla = model_check(d, Path(tlc).resolve(), Path(out), d.domain)
         tla["passes"] = tla["judged"] in PASSING
@@ -41,7 +41,7 @@ def ci_report(d: Domain, *, levels: tuple[str, ...], attached: dict[str, Any] | 
     lines = [r.summary(), f"mutants: {len(muts['killed'])} of {muts['total']} caught"
              + "".join(f"\n  survived {m['mutant']}: {m['break']}" for m in muts["survived"])]
     if tla is not None:
-        lines.append(f"tlc: {tla['judged']}; {tla['distinct_states']} distinct states")
+        lines.append(f"tlc: {tla['judged']}; {tla['distinct_states']} distinct states{followed(tla)}")
     return {
         "ok": ok,
         "toprope": {"version": _version()},

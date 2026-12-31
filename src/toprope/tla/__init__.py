@@ -480,11 +480,12 @@ def model_actors(d: Domain) -> dict[str, Any]:
     return actors
 
 
-def export(d: Domain, name: str | None = None, bound: int = BOUND) -> Export:
+def export(d: Domain, name: str | None = None, bound: int = BOUND, whole: Domain | None = None) -> Export:
+    """`whole` is the declaration `d` was cut from (`cut.py`): the part has its people, and is joint where it is."""
     from ..harness.joint import is_joint
-    joint = is_joint(d)
+    joint = is_joint(whole or d)
     mod = name or ident("Toprope", d.domain)
-    actors = model_actors(d)
+    actors = model_actors(whole or d)
     ids = sorted({a.id for a in actors.values() if a.kind == "person"})
     out = Export(module="", cfg="", name=mod, actors={r: a.id for r, a in actors.items()})
 
@@ -1157,12 +1158,11 @@ def _unread_params(d: Domain, action: Any) -> set[str]:
                 copies.setdefault(m.group(1), set()).add(key.split(".", 1)[1])
             elif isinstance(v, str):
                 own.append(v)
-    if not copies:
-        return set()
     own += [r.requires.check for r in d.rules.values() if isinstance(r.requires, RuleCheck)]
     texts = own + _texts(d, but=action)
     blob = " ".join(texts)
-    return {p for p, fields in copies.items()
+    said = {p for p in action.params if re.search(rf"\bparams\.{p}\b", " ".join(own))}
+    return {p for p in action.params if p not in said and p not in copies} | {p for p, fields in copies.items()
             if not re.search(rf"\bparams\.{p}\b", " ".join(own))
             and not any(re.search(rf"\b{f}\b", blob) for f in fields)}      # by a path, or by `referrers('f')`
 
