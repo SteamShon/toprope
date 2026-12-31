@@ -415,7 +415,7 @@ def tried(d: Domain, a: Any, actor_ids: list[str], joint: bool) -> dict[str, lis
     if a.creates is not None:
         read = _reads(d, a.creates, a, joint)
         return _values(d, dict(a.params), actor_ids, joint, set(a.params) - read, read)
-    return _values(d, dict(a.params), actor_ids, joint, _unread_params(d, a), _asked(d, a))
+    return _values(d, dict(a.params), actor_ids, joint, _unread_params(d, a) | _unused_params(d, a), _asked(d, a))
 
 
 def tried_in_operation(d: Domain, op: Any, actor_ids: list[str], joint: bool = True) -> dict[str, list[Any]]:
@@ -1190,13 +1190,21 @@ def _unread_params(d: Domain, action: Any) -> set[str]:
                 copies.setdefault(m.group(1), set()).add(key.split(".", 1)[1])
             elif isinstance(v, str):
                 own.append(v)
+    if not copies:
+        return set()
     own += [r.requires.check for r in d.rules.values() if isinstance(r.requires, RuleCheck)]
     texts = own + _texts(d, but=action)
     blob = " ".join(texts)
-    said = {p for p in action.params if re.search(rf"\bparams\.{p}\b", " ".join(own))}
-    return {p for p in action.params if p not in said and p not in copies} | {p for p, fields in copies.items()
+    return {p for p, fields in copies.items()
             if not re.search(rf"\bparams\.{p}\b", " ".join(own))
             and not any(re.search(rf"\b{f}\b", blob) for f in fields)}      # by a path, or by `referrers('f')`
+
+
+def _unused_params(d: Domain, action: Any) -> set[str]:
+    """The params no expression of the action, and no `check` rule, mentions: where the effect that used one was cut
+    (`cut.py`), its values make the same move many times."""
+    said = " ".join(v for e in action.effects for v in (e.with_ or {}).values() if isinstance(v, str))
+    return {p for p in set(action.params) - _asked(d, action) if not re.search(rf"\bparams\.{p}\b", said)}
 
 
 def _asked(d: Domain, action: Any) -> set[str]:
