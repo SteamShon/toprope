@@ -1115,3 +1115,33 @@ def test_what_the_proxy_settles_by_itself_is_in_the_audit_log(tmp_path, monkeypa
     g.lose("set_stock", reads=True)
     g.call("set_stock", product="P-1", stock=12)
     assert [x["happened"] for x in map(json.loads, log.read_text().splitlines()) if "read_back" in x] == [True, True]
+
+
+@pytest.mark.parametrize("listed, there", [("P-7", True), (["P-1", "P-7"], True), (["P-7", "P-1"], False)])
+def test_a_reaction_reaches_an_object_the_gate_has_yet_to_read(tmp_path, listed, there):
+    """The action reads its object from the server first, so one not recorded here is not out of reach (ADR-0078)."""
+    def edit(raw):
+        pays_and_restocks(raw)
+        raw["links"]["product"]["cardinality"] = "many-to-many" if isinstance(listed, list) else "many-to-one"
+        raw["world"]["fixtures"][-1]["Order"]["product"] = listed
+    g = Gate(tmp_path, d=domain(edit))
+    if there:
+        g.shop.products["P-7"] = dict(g.shop.products["P-1"], id="P-7")
+    assert g.ex.lookup("P-7") is None and g.ex.submit("t-dana", "pay", "O-1", {}, "p1").ok
+    wanted = [p for p in ([listed] if isinstance(listed, str) else listed) if there or p == "P-1"]
+    assert [a[1] for a in g.shop.acts] == wanted
+    assert not [a for a in g.ex.attempts("O-1") if a.type == "ReactionUnreached"]
+    assert bool([a for a in g.ex.attempts("O-1") if a.type == "ReactionHeld"]) is not there     # tried again later
+
+
+def test_an_operation_reaches_an_object_the_gate_has_yet_to_read(tmp_path):
+    def edit(raw):
+        pays_and_restocks(raw)
+        del raw["reactions"]
+        raw["operations"] = {"refill": {"description": "Refill.", "actor": ["support"],
+                                        "params": {"order": {"ref": "Order"}, "products": {"ref": "Product", "many": True}},
+                                        "steps": [{"do": "restock", "for_each": "params.products", "from": "params.order", "target": "item"}]}}
+    g = Gate(tmp_path, d=domain(edit))
+    g.shop.products["P-7"] = dict(g.shop.products["P-1"], id="P-7")
+    out = g.ex.run_operation("t-dana", "refill", {"order": "O-1", "products": ["P-1", "P-7"]}, "r1")
+    assert [o["status"] for o in out] == ["ok", "ok"] and [a[1] for a in g.shop.acts] == ["P-1", "P-7"]

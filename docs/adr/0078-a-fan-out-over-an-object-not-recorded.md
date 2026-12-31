@@ -2,7 +2,7 @@
 
 - Link: ③ works as built (a run does what its declaration says, or says that it did not); it also bears on ② (what the explorer and TLC
   can find) · Status: **accepted**, 2026-12-30. Drafted by the assistant at the researcher's request ("for_each ADR 초안 써줘"). The
-  researcher decided the two open points as recommended ("ㅇㅋ", at the end). Not built yet.
+  researcher decided the two open points as recommended ("ㅇㅋ", at the end). Built on 2026-12-30.
 - Extends: ADR-0066 §3 (a step that fans out) and ADR-0077, first point (a quantifier refuses over an object the gate does not know). Builds
   on: ADR-0059 (reactions), ADR-0060 §2 (operations). Changes no link or hypothesis.
 
@@ -32,7 +32,12 @@ The first row is the bad one. "The lot was pulled in every store" is what the ru
 When the step is reached and its list names an object that is not recorded, or that is of another type than the link's, the step is refused
 and no item is taken. The refusal names the objects and the fix: record them (`toprope-proxy --sync` where another system holds them), then
 run it again with the same `run_id`.
-- It holds for a link and for ids in a param.
+- It holds for a link and for ids written out (a param, a list in the expression), where those name objects: `item` is the step's target,
+  or the param is a `ref`. A list may also hold plain words, such as tags. (Found when it was built.)
+- **Behind a proxy, an action that calls the server reads its object first,** which records it. For such an action an id written out that is not
+  recorded yet is an item, as before, and the run stops at it if the server does not give it. An object that a link leaves out is still refused:
+  before, it was skipped. (Found by the review.)
+- A run called again after its list grew gives the outcomes of the items it took before, then the refusal. It takes no more.
 - **The same run can go on.** The step is refused before any command is sent, so no refusal is stored under an item's key. A prototype of a few
   lines (thrown away) showed it: once S-9 is recorded, the same run pulls S-1, S-9 and S-2, each once.
 - The list is read when the step is reached, as now, so an earlier step may record what a later one fans out over. The steps before it stay
@@ -40,16 +45,18 @@ run it again with the same `run_id`.
 - An empty list still passes the step, and a null list still refuses it.
 
 ### 2. The harness and TLC take it the same way
-The explorer reads the list with the same code, so it takes the refusal too. The TLA+ export needs its own change: its links also drop
-what is not in the world. Until it has it, an operation whose world has such a list is left out of the model and named, not passed.
+The explorer reads the list with the same code, so it takes the refusal too. The TLA+ export did not: its links
+also dropped what is not in the world. It now refuses the step there too. Where
+the examples themselves leave the object out, what the step does once it is there is not tried: the harness warns (`fan-out`), and TLC says
+`checked in part`.
 
 ### 3. What `referrers()` cannot see is said, not checked
 `docs/domain-schema.md` says that a fan-out over `referrers()` reaches the recorded objects only, and that a list kept elsewhere is to be synced
 first. A warning at every such step would be false wherever the record is kept here, as in `examples/recall/`.
 
 ### 4. A reaction notes what it did not reach
-A reaction comes after a change that is already made, so there is nothing left to refuse. It is taken for the recorded objects, as now, and
-what it did not reach is noted on the changed object, by type and not by id, as `ReactionUndecided` is (ADR-0077): who reads the note
+A reaction comes after a change that is already made, so there is nothing left to refuse. It is taken as now (behind a proxy, also for an object
+the action can read from the server), and what it did not reach is noted on the changed object, by type and not by id, as `ReactionUndecided` is (ADR-0077): who reads the note
 may not read that object.
 
 ## Consequences

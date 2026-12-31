@@ -37,13 +37,18 @@ No link has a verdict yet: every row of the README
 - **TLC on optional params**: each is tried left out and given, in actions, creation and operations, so a break that needs one is found. A link
   that names an object of another type leads nowhere, as in the interpreter. TLC no longer tells states apart by the last move, which cuts
   the self domains' states (Authoring 3,185 → 176). A run stops after 10 minutes (`not checked`), which an action with four or more optional
-  params that something reads can reach; checking one invariant at a time (*Next*, c) is what would shorten it (#412).
+  params that something reads can reach; checking one invariant at a time (*Next*, b) is what would shorten it (#412).
 - **The harness on correct declarations**: it no longer stops, or reports a fault, where a rule or an actor's `where` reads a param, a rule or a
   reservation refuses a creation, approvals meet a reservation, an effect sets the stage or the key, a check leads back to objects of its own
   type, or a sum counts an object the harness made. Such a declaration, and one whose reservation has a capacity, runs each case in a world of its
   own; with a capacity, the MCP level takes three to six times as long. Each capacity is tried with one place left and with none.
 - **A claim of an example listed before the object its key goes through** was not made, so a gate started from such examples let one more in.
   A store written before this is not repaired.
+- **A refusal that another command overtook** is decided again. A check that leads back to its own object could read it after the other command,
+  and the answer then showed the state from before. It was refused, never wrongly allowed, but the harness reported a `race`.
+- **A fan-out over an object that is not recorded** (ADR-0078): an operation's step used to leave it out and end `ok`. It is now refused before
+  its first item, names what is missing, and the same run goes on once that is recorded. The explorer and TLC take it so, and say when the
+  examples stop a step this way. A reaction notes that it did not reach one (`ReactionUnreached`).
 
 ## Shipped in `v0.6.0`
 
@@ -181,9 +186,8 @@ Not started. Plans: [`roadmap.md`](roadmap.md).
 ## Next
 
 **The order of the tool's own work** (2026-12-29): first what says "no problem" over a problem, then what reports a problem that is not there,
-then what checks more. (a) A fan-out that skips an object not recorded
-(ADR-0078, decided, not built); (b) the breaks TLC finds and the harness does not, with the replays that say `model mismatch` (10); (c) approvals in TLC
-and one invariant at a time (3); (d) `v0.7.0`; (e) the proxy's items under *Left from reviews*. The rest waits on the researcher (1, 2, 4, 5)
+then what checks more. (a) the breaks TLC finds and the harness does not, with the replays that say `model mismatch` (10); (b) approvals in TLC
+and one invariant at a time (3); (c) `v0.7.0`; (d) the proxy's items under *Left from reviews*. The rest waits on the researcher (1, 2, 4, 5)
 or on a domain that needs it (6 to 9).
 
 1. Make `tla` and `cla` required checks (`v0.2.0` is released and tagged).
@@ -237,14 +241,10 @@ or later work.
 - **An invariant that leads back to its own object** (found 2026-12-29 by the review of the harness's expectations): for
   `sum(target.store.products, p, p.stock) <= 12` the gate reads the object as it was before the step, so it lets the step break the invariant.
   The harness now finds it. Writing the others and the object apart (`p.id != target.id`, `+ target.stock`) works.
-- **A refusal decided on two reads of one object** (same day): when two commands meet, a check that reads its own object through a link can see
-  it before the other command and after it. The command is refused, never wrongly allowed, but the state it returns is the older one, and the
-  harness may report a `race`. Older than this change.
 - **Replaying TLC's traces** (same review): an aggregate invariant broken by an operation's step, a reaction or a timer, and a fan-out over a
   kept list that is not in the world's order, are reported as `model mismatch`, where TLC's break is real. It does not pass either way.
-- **An operation's fan-out** (found 2026-12-29 with ADR-0077's first point): `for_each` over a many-link leaves out an object that is
-  not recorded, takes the step for the others, and says nothing. A quantifier now refuses there. [ADR-0078](adr/0078-a-fan-out-over-an-object-not-recorded.md)
-  decides that the step stops before its first item, and that a reaction notes what it did not reach. Not built yet.
+- **A list written out with a link to one** (review 2026-12-30): `for_each: "[target.main]"` where that object is not recorded is refused without
+  naming it, and TLC ends with an error there. The explorer takes a kept list in the examples' order, the execution in the list's own (*Next*, 10).
 - **A run that a refusal stopped does not go on** (found 2026-12-30 with ADR-0078): the refused step's outcome is stored under its key, so the
   same `run_id` is refused again after the reason is gone, and a new run may be refused at a step already done. Nothing warns of it.
 - **ADR-0076's code** (review 2026-12-29): the question tool's description and example name every declared property, also one a
