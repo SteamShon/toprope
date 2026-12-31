@@ -131,7 +131,7 @@ def never_taken(e: Any, tlc_output: str) -> list[str]:
     """The declaration's elements none of whose step operators TLC ever took, from its coverage
     report (`-coverage`): an action, a reaction or timer, or an operation's start or step. A model
     that never takes a move checks nothing about it, so a "checked" that hides one is not a pass.
-    A resumed run is not counted: a run need not stop."""
+    A resumed run is not counted: a run need not stop. An approval that only waits does not take its action."""
     taken: dict[str, int] = {}
     for name, total in re.findall(r"^<(\w+) line [^>]*>: \d+:(\d+)\s*$", tlc_output, re.MULTILINE):
         taken[name] = int(total)              # the last report wins: TLC prints one at the end
@@ -139,7 +139,7 @@ def never_taken(e: Any, tlc_output: str) -> list[str]:
         return []
     by: dict[str, list[str]] = {}
     for op, el in e.origin.items():
-        if not el.endswith("a resumed run"):
+        if not el.endswith(("a resumed run", "waiting for approvals")):
             by.setdefault(el, []).append(op)
     return sorted(el for el, ops in by.items() if all(taken.get(op, 0) == 0 for op in ops))
 

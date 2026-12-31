@@ -156,8 +156,10 @@ A declaration with operations or cross invariants is exported **jointly**:
 - Approvals (ADR-0066 §2), in an independent model too: `appr` holds who approved which action, on which object and with which params, and
   the roles it counted for. The call that completes them takes the step; any other is a move that only adds to it (`last` ends with
   `"pending"`). Any step on the object drops its approvals. Only one call waits per object at a time, since completing one drops the
-  others. Where an action needs several people of one role, the model has as many, and so has the harness's wider search. `within` is
-  not modeled: it only takes approvals away.
+  others. Where an action needs several people of one role, the model has as many, and so has the harness's wider search. It has one
+  more for each check on the action that reads the actor's id, and everyone the world names, so that somebody is left where, say, the
+  author may not approve. An action whose approvals no reachable state completes is `checked, but never took`, which does not pass.
+  `within` is not modeled: it only takes approvals away.
 - A cross invariant is `Settled => ...`, and `within` uses the `lag` counter.
 - `referrers()` and the quantifiers are modeled here. In an independent model they are still left
   out.

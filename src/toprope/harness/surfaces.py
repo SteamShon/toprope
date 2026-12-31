@@ -88,6 +88,13 @@ class ModelSurface(Surface):
     def do(self, actor, action, target, params, key):
         return observed(self.m.execute(Command(actor, action, target, dict(params), key)))
 
+    def approved(self, target, obj, actor, action, params):
+        """Record an approval given earlier, whatever the gate would say of it now: a recorded one stands until its
+        object changes. An actor here has one role, and an approval that counted did so for that role."""
+        self.m.store.append(target, self.m.store.version(target), [Event(
+            "ApprovalRecorded", target, obj, kind="approval", at=self.m.clock(), actor=actor.ref(), domain_version=self.m.d.version,
+            payload={"action": action, "params": params, "person": actor.id, "counts": list(actor.roles)})])
+
     def do_as(self, caller, action, target, params, key):
         return observed(self.m.execute(Command(caller.actor, action, target, dict(params), key,
                                                on_behalf_of=caller.on_behalf_of, grant=caller.grant)))

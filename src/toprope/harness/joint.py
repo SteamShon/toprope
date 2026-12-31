@@ -95,8 +95,12 @@ class Joint:
         s = factory(self.d, self.h.clock) if factory else ModelSurface(self.d, self.h.clock)
         for oid, (obj, data) in st.data().items():
             s.seed(obj, copy.deepcopy(data))
+        self.set_up = True
         for n, (oid, action, role, params) in enumerate(st.approved):   # approvals recorded on the way here (ADR-0066 §2)
-            s.do(self.actors[role], action, oid, json.loads(params), f"ja{n}")
+            if factory is None:
+                s.approved(oid, st.data()[oid][0], self.actors[role], action, json.loads(params))
+            elif s.do(self.actors[role], action, oid, json.loads(params), f"ja{n}").get("status") != "pending":
+                self.set_up = False        # it takes commands alone, and would refuse this one now: nothing to compare
         return s
 
     def _do(self, st: State, actor: Any, action: str, target: str, params: dict[str, Any], key: str,
@@ -120,7 +124,7 @@ class Joint:
                 got = t.do(actor, action, target, params, key)
             finally:
                 t.close()
-            if compared(got, t.compares) != compared(o, t.compares) and len(self.parity) < 20:
+            if self.set_up and compared(got, t.compares) != compared(o, t.compares) and len(self.parity) < 20:
                 self.parity.append({"move": label, "model": o, "impl": got})
         return o, {k: v for k, v in objects.items() if v is not None}
 

@@ -51,6 +51,7 @@ No link has a verdict yet: every row of the README
 - **TLC counts approvals** (ADR-0066 §2): who approved which call, reset by any step on the object, with as many people of a role as an
   approval needs. `examples/recall` is `checked`, where it was `checked in part`. Only one call waits per object at a time, which reaches
   the same states. The harness's wider search has those people too, and the explorer drops approvals on an action that changes nothing.
+  An approval already given stands when its person could no longer give it, as at the gate: the explorer dropped it and missed such a break.
 - **A refusal that another command overtook** is decided again. A check that leads back to its own object could read it after the other command,
   and the answer then showed the state from before. It was refused, never wrongly allowed, but the harness reported a `race`.
 - **A fan-out over an object that is not recorded** (ADR-0078): an operation's step used to leave it out and end `ok`. It is now refused before
