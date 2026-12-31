@@ -287,7 +287,7 @@ class ReferenceModel:
 
     def _run(self, cmd: Command) -> Outcome:
         action = self.d.actions.get(cmd.action)
-        for _ in range(MAX_RETRIES + 1):
+        for again in reversed(range(MAX_RETRIES + 1)):
             stream = cmd.target or ""
             v = self.store.version(stream)                                     # step 3
             found = self.lookup(stream) if v else None
@@ -298,6 +298,8 @@ class ReferenceModel:
                 state = None
             approvals = self.approvals(stream) if v and action is not None and action.approvals else []
             dec = self.interp.decide(cmd, state, self.lookup, approvals)
+            if again and not dec.events and self.store.version(stream) != v:
+                continue               # a check that leads back to the object read it after the change, and `state` is from before
             for att in dec.attempts:
                 self.store.append_attempt(att)
             if not dec.events:
@@ -314,6 +316,8 @@ class ReferenceModel:
                 continue
             except _Refused as why:
                 self._undo(applied, cmd.actor.ref())
+                if again and self.store.version(stream) != v:
+                    continue
                 denied = self.interp._attempt(cmd, obj or "", "reservation", str(why), state)
                 for att in denied.attempts:
                     self.store.append_attempt(att)

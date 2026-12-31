@@ -44,6 +44,8 @@ No link has a verdict yet: every row of the README
   own; with a capacity, the MCP level takes three to six times as long. Each capacity is tried with one place left and with none.
 - **A claim of an example listed before the object its key goes through** was not made, so a gate started from such examples let one more in.
   A store written before this is not repaired.
+- **A refusal that another command overtook** is decided again. A check that leads back to its own object could read it after the other command,
+  and the answer then showed the state from before. It was refused, never wrongly allowed, but the harness reported a `race`.
 - **A fan-out over an object that is not recorded** (ADR-0078): an operation's step used to leave it out and end `ok`. It is now refused before
   its first item, names what is missing, and the same run goes on once that is recorded. The explorer and TLC take it so, and say when the
   examples stop a step this way. A reaction notes that it did not reach one (`ReactionUnreached`).
@@ -239,9 +241,6 @@ or later work.
 - **An invariant that leads back to its own object** (found 2026-12-29 by the review of the harness's expectations): for
   `sum(target.store.products, p, p.stock) <= 12` the gate reads the object as it was before the step, so it lets the step break the invariant.
   The harness now finds it. Writing the others and the object apart (`p.id != target.id`, `+ target.stock`) works.
-- **A refusal decided on two reads of one object** (same day): when two commands meet, a check that reads its own object through a link can see
-  it before the other command and after it. The command is refused, never wrongly allowed, but the state it returns is the older one, and the
-  harness may report a `race`. Older than this change.
 - **Replaying TLC's traces** (same review): an aggregate invariant broken by an operation's step, a reaction or a timer, and a fan-out over a
   kept list that is not in the world's order, are reported as `model mismatch`, where TLC's break is real. It does not pass either way.
 - **A list written out with a link to one** (review 2026-12-30): `for_each: "[target.main]"` where that object is not recorded is refused without

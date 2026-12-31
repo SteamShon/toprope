@@ -287,3 +287,24 @@ def test_growing_the_world_stops_at_its_bound(monkeypatch):
     monkeypatch.setattr(world, "MAX_GROWTH_ATTEMPTS", 50_000)
     world.grow_world(Domain.model_validate(limit("params.stock <= 50")))
     assert few < len(tried) - few
+
+
+def test_a_refusal_that_another_command_overtook_is_decided_again():
+    """The check leads back to the object itself: read before the other command, and once more after it."""
+    from toprope.semantics.model import ReferenceModel
+    from toprope.semantics.types import Actor, Command
+    d = Domain.model_validate(rooms(few_held("where"), capacity=3))
+    model, keeper = ReferenceModel(d), Actor("k", "person", ("keeper",))
+    held = [b for b in d.model_dump(by_alias=True)["world"]["fixtures"] if "Booking" in b]
+    target = next(b["Booking"]["id"] for b in held if b["Booking"]["state"] != "held")
+    real, told = model.interp.scan, []
+
+    def scan(kind):
+        if not told:
+            told.append(kind)                      # the other command, in the middle of this one
+            assert model.execute(Command(keeper, "hold", target, {}, "other")).ok
+        return real(kind)
+    model.interp.scan = scan
+    out = model.execute(Command(keeper, "hold", target, {}, "this"))
+    assert told and not out.ok and out.state["state"] == "held" == model.state(target)["state"]
+    assert out.code == model.execute(Command(keeper, "hold", target, {}, "after")).code
