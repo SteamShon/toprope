@@ -50,11 +50,11 @@ No link has a verdict yet: every row of the README
   stops an operation's step, a reaction or a timer is replayed, and the explorer takes a kept list in its own order (#416).
 - **TLC checks one invariant at a time where the whole is too large**: each on the part of the declaration it depends on, so a counter or an
   unrelated object no longer makes the declaration `not checked`. What no invariant depends on is named, not followed. A declaration that
-  can be split has 5 minutes for the whole and 5 for its parts, where the whole had 10.
+  can be split has 5 minutes for the whole and 5 for its parts, where the whole had 10 (#417).
 - **TLC counts approvals** (ADR-0066 §2): who approved which call, reset by any step on the object, with as many people of a role as an
   approval needs. `examples/recall` is `checked`, where it was `checked in part`. Only one call waits per object at a time, which reaches
   the same states. The harness's wider search has those people too, and the explorer drops approvals on an action that changes nothing.
-  An approval already given stands when its person could no longer give it, as at the gate: the explorer dropped it and missed such a break.
+  An approval already given stands when its person could no longer give it, as at the gate: the explorer dropped it and missed such a break (#417).
 - **A refusal that another command overtook** is decided again. A check that leads back to its own object could read it after the other command,
   and the answer then showed the state from before. It was refused, never wrongly allowed, but the harness reported a `race`.
 - **A fan-out over an object that is not recorded** (ADR-0078): an operation's step used to leave it out and end `ok`. It is now refused before
@@ -241,7 +241,7 @@ it; each release's cleanup PR handles items older than one release. At `v0.6.0` 
 is still true and kept: the proxy's changes since `v0.5.0` touched none of what the older items name, and each waits on M0b, an ADR
 or later work.
 
-- From the reviews of approvals and one invariant at a time in TLC (2026-12-31): under an invariant with `within`, an approval that the gate's
+- From the reviews of approvals and one invariant at a time in TLC (#417, 2026-12-31): under an invariant with `within`, an approval that the gate's
   guard refuses counts as a move, in TLC and in the harness's wider search alike, so a break there can be one move early.
 - **An invariant that leads back to its own object** (found 2026-12-29 by the review of the harness's expectations): for
   `sum(target.store.products, p, p.stock) <= 12` the gate reads the object as it was before the step, so it lets the step break the invariant.
