@@ -244,6 +244,8 @@ or later work.
 - **An invariant that leads back to its own object** (found 2026-12-29 by the review of the harness's expectations): for
   `sum(target.store.products, p, p.stock) <= 12` the gate reads the object as it was before the step, so it lets the step break the invariant.
   The harness now finds it. Writing the others and the object apart (`p.id != target.id`, `+ target.stock`) works.
+- **The change check runs the first search alone** (review 2026-12-31): a break only the harness's wider search or TLC finds is not seen there
+  unless TLC is configured.
 - **A list written out with a link to one** (review 2026-12-30): `for_each: "[target.main]"` where that object is not recorded is refused without
   naming it.
 - **A run that a refusal stopped does not go on** (found 2026-12-30 with ADR-0078): the refused step's outcome is stored under its key, so the
