@@ -6,7 +6,7 @@ this page); plans live in [`roadmap.md`](roadmap.md) and the milestone and exper
 Every PR into `develop` or an `umbrella/*` branch fixes any line here it makes untrue, or says
 why not; each release trims it ([`AGENTS.md`](../AGENTS.md), "Progress").
 
-Updated: 2026-12-31 · Cleaned for release: `v0.6.0`
+Updated: 2027-01-01 · Cleaned for release: `v0.7.0`
 
 Legend: ✅ done · 🟡 in part · ⬜ not started
 
@@ -26,40 +26,19 @@ Legend: ✅ done · 🟡 in part · ⬜ not started
 No link has a verdict yet: every row of the README
 [claim-status table](../README.md#claim-status) is `untested`.
 
-## Since `v0.6.0`
+## Shipped in `v0.7.0`
 
-- **TLC on limits over a total** (ADR-0077 §5): rules over two links and `referrers('LINK', OBJECT)` are modeled, and a test compares what
-  TLC and the interpreter compute on random expressions. Older faults where TLC said "checked" over a break are fixed: a value set on a
-  new object was ignored; a param that only another object's rule, a `check` rule or an operation reads was tried with one value; a `ref`
-  never named an object the model made; a left-out move that a modeled guard depends on did not make the check partial; null
-  reservation keys, and those of objects not recorded, counted as keys; a reservation was asked with the key from before the step; a param
-  that sets the stage was tried with one value.
-- **TLC on optional params**: each is tried left out and given, in actions, creation and operations, so a break that needs one is found. A link
-  that names an object of another type leads nowhere, as in the interpreter. TLC no longer tells states apart by the last move, which cuts
-  the self domains' states (Authoring 3,185 → 176). A run stops after 10 minutes (`not checked`), which an action with four or more optional
-  params that something reads can reach (#412).
-- **The harness on correct declarations**: it no longer stops, or reports a fault, where a rule or an actor's `where` reads a param, a rule or a
-  reservation refuses a creation, approvals meet a reservation, an effect sets the stage or the key, a check leads back to objects of its own
-  type, or a sum counts an object the harness made. Such a declaration, and one whose reservation has a capacity, runs each case in a world of its
-  own; with a capacity, the MCP level takes three to six times as long. Each capacity is tried with one place left and with none.
-- **A claim of an example listed before the object its key goes through** was not made, so a gate started from such examples let one more in.
-  A store written before this is not repaired.
-- **A break TLC finds is one the harness finds too**: where its first search finds none, a second one tries the values TLC tries, also with an
-  optional param left out, and lets each creating action make one object (13 of the seeded breaks were `harness gap` before). It stops after 5
-  moves or 4,000 commands and says so (`exploration.wider`), and adds one to three seconds. A trace of TLC's that ends where the gate's guard
-  stops an operation's step, a reaction or a timer is replayed, and the explorer takes a kept list in its own order (#416).
-- **TLC checks one invariant at a time where the whole is too large**: each on the part of the declaration it depends on, so a counter or an
-  unrelated object no longer makes the declaration `not checked`. What no invariant depends on is named, not followed. A declaration that
-  can be split has 5 minutes for the whole and 5 for its parts, where the whole had 10 (#417).
-- **TLC counts approvals** (ADR-0066 §2): who approved which call, reset by any step on the object, with as many people of a role as an
-  approval needs. `examples/recall` is `checked`, where it was `checked in part`. Only one call waits per object at a time, which reaches
-  the same states. The harness's wider search has those people too, and the explorer drops approvals on an action that changes nothing.
-  An approval already given stands when its person could no longer give it, as at the gate: the explorer dropped it and missed such a break (#417).
-- **A refusal that another command overtook** is decided again. A check that leads back to its own object could read it after the other command,
-  and the answer then showed the state from before. It was refused, never wrongly allowed, but the harness reported a `race`.
-- **A fan-out over an object that is not recorded** (ADR-0078): an operation's step used to leave it out and end `ok`. It is now refused before
-  its first item, names what is missing, and the same run goes on once that is recorded. The explorer and TLC take it so, and say when the
-  examples stop a step this way. A reaction notes that it did not reach one (`ReactionUnreached`).
+- **TLC no longer says "checked" over a break** in the cases found since `v0.6.0` (#411, #412, #417): values it did not try (an optional param, a param that only
+  another rule reads, a `ref` to an object made on the way), and moves it left out without saying so.
+- **TLC checks more** (#411, #412, #417): limits over a total across links (ADR-0077 §5), approvals (ADR-0066 §2), optional params in an operation's step, and one
+  invariant at a time where the whole declaration is too large. A run stops after 10 minutes (`not checked`). Docs: [`harness.md`](harness.md).
+- **The harness finds what TLC finds** (#416): a second, wider search where the first finds no break. It stops after 5 moves or 4,000 commands and says so
+  (`exploration.wider`).
+- **The harness on correct declarations** (#413): it no longer stops, or reports a fault that is not there. With a reservation's capacity, the MCP level takes
+  three to six times as long.
+- **A fan-out stops at an object that is not recorded** (ADR-0078, #414, #415), before its first item, and names it. It used to leave it out and end `ok`.
+- **At the gate** (#413, #415): a refusal that another command overtook is decided again, and an example listed before the object its reservation's key goes through
+  now makes its claim. A store written before this is not repaired.
 
 ## Shipped in `v0.6.0`
 
@@ -197,7 +176,7 @@ Not started. Plans: [`roadmap.md`](roadmap.md).
 ## Next
 
 **The order of the tool's own work** (2026-12-29): first what says "no problem" over a problem, then what reports a problem that is not there,
-then what checks more. (a) `v0.7.0`; (b) the proxy's items under *Left from reviews*. The rest waits on the researcher (1, 2, 4, 5)
+then what checks more. That order is done in `v0.7.0`. Next are the proxy's items under *Left from reviews*, before it meets a real server. The rest waits on the researcher (1, 2, 4, 5)
 or on a domain that needs it (6 to 9).
 
 1. Make `tla` and `cla` required checks (`v0.2.0` is released and tagged).
@@ -237,9 +216,8 @@ or on a domain that needs it (6 to 9).
 ## Left from reviews
 
 Each item names the PR it came from and the review date. The PR that resolves an item deletes
-it; each release's cleanup PR handles items older than one release. At `v0.6.0` every item below
-is still true and kept: the proxy's changes since `v0.5.0` touched none of what the older items name, and each waits on M0b, an ADR
-or later work.
+it; each release's cleanup PR handles items older than one release. At `v0.7.0` every item below
+is still true and kept: the proxy has not changed since `v0.6.0` and its items come next, and each other item waits on M0b, an ADR or later work.
 
 - From the reviews of approvals and one invariant at a time in TLC (#417, 2026-12-31): under an invariant with `within`, an approval that the gate's
   guard refuses counts as a move, in TLC and in the harness's wider search alike, so a break there can be one move early.
