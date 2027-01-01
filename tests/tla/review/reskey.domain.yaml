@@ -1,0 +1,49 @@
+domain: reskey
+version: 1
+purpose: {problem: x}
+roles: [clerk]
+objects:
+  Room: {description: r, properties: {name: {type: string}, shut: {type: boolean}}}
+  Slot: {description: s, properties: {name: {type: string}}}
+  Loan: {description: l, properties: {status: {enum: [idle, out]}}}
+links:
+  room: {from: Slot, to: Room, cardinality: many-to-one}
+  slot: {from: Loan, to: Slot, cardinality: many-to-one}
+  others: {from: Slot, to: Loan, cardinality: one-to-many}
+actions:
+  take:
+    description: s
+    actor: [clerk]
+    target: Loan
+  move_slot:
+    description: s
+    actor: [clerk]
+    target: Slot
+    params: {to: {ref: Room}}
+    preconditions:
+      - id: no-two
+        check: "count(target.others, l, l.status == 'out') == 0"
+        reason: x
+    effects: [{set: {target.room: params.to}}]
+transitions:
+  Loan:
+    field: status
+    matrix:
+      idle: {take: out}
+      out: {take: {deny: out already}}
+reservations:
+  one-per-room: {on: Loan, key: target.slot.room, while_in: [out], capacity: 1}
+invariants:
+  - id: one
+    on: Room
+    scope: cross
+    check: "count(referrers('room'), s, any(referrers('slot', s), l, l.status == 'out')) <= 1"
+    reason: one out per room
+world:
+  fixtures:
+    - Room: {id: R-1}
+    - Room: {id: R-2}
+    - Slot: {id: S-1, room: R-1, others: [L-2]}
+    - Slot: {id: S-2, room: R-2, others: [L-1]}
+    - Loan: {id: L-1, slot: S-1, status: idle}
+    - Loan: {id: L-2, slot: S-2, status: idle}

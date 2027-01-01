@@ -1,0 +1,25 @@
+domain: keyset_unsound
+version: 1
+purpose: {problem: x}
+roles: [clerk]
+objects:
+  Book: {description: r, properties: {name: {type: string}}}
+  Loan: {description: l, properties: {status: {enum: [idle, out]}, vip: {type: boolean}}}
+links:
+  book: {from: Loan, to: Book, cardinality: many-to-one}
+actions:
+  take: {description: s, actor: [clerk], target: Loan, params: {to: {ref: Book}}, effects: [{set: {target.book: params.to}}]}
+
+transitions:
+  Loan: {field: status, matrix: {idle: {take: out}, out: {take: {deny: out}}}}
+reservations:
+  one-per-book: {on: Loan, key: target.book, while_in: [out], capacity: 1}
+invariants:
+  - {id: one, on: Loan, scope: cross, check: "target.vip != true or target.status != 'out'", reason: r}
+world:
+  fixtures:
+    - Book: {id: B-1}
+    - Book: {id: B-2}
+    - Loan: {id: L-1, book: B-1, status: out}
+    - Loan: {id: L-2, book: B-1, status: idle, vip: true}
+    - Loan: {id: L-3, book: B-2, status: idle}

@@ -6,7 +6,7 @@ this page); plans live in [`roadmap.md`](roadmap.md) and the milestone and exper
 Every PR into `develop` or an `umbrella/*` branch fixes any line here it makes untrue, or says
 why not; each release trims it ([`AGENTS.md`](../AGENTS.md), "Progress").
 
-Updated: 2026-12-29 · Cleaned for release: `v0.6.0`
+Updated: 2027-01-01 · Cleaned for release: `v0.7.0`
 
 Legend: ✅ done · 🟡 in part · ⬜ not started
 
@@ -25,6 +25,20 @@ Legend: ✅ done · 🟡 in part · ⬜ not started
 
 No link has a verdict yet: every row of the README
 [claim-status table](../README.md#claim-status) is `untested`.
+
+## Shipped in `v0.7.0`
+
+- **TLC no longer says "checked" over a break** in the cases found since `v0.6.0` (#411, #412, #417): values it did not try (an optional param, a param that only
+  another rule reads, a `ref` to an object made on the way), and moves it left out without saying so.
+- **TLC checks more** (#411, #412, #417): limits over a total across links (ADR-0077 §5), approvals (ADR-0066 §2), optional params in an operation's step, and one
+  invariant at a time where the whole declaration is too large. A run stops after 10 minutes (`not checked`). Docs: [`harness.md`](harness.md).
+- **The harness finds what TLC finds** (#416): a second, wider search where the first finds no break. It stops after 5 moves or 4,000 commands and says so
+  (`exploration.wider`).
+- **The harness on correct declarations** (#413): it no longer stops, or reports a fault that is not there. With a reservation's capacity, the MCP level takes
+  three to six times as long.
+- **A fan-out stops at an object that is not recorded** (ADR-0078, #414, #415), before its first item, and names it. It used to leave it out and end `ok`.
+- **At the gate** (#413, #415): a refusal that another command overtook is decided again, and an example listed before the object its reservation's key goes through
+  now makes its claim. A store written before this is not repaired.
 
 ## Shipped in `v0.6.0`
 
@@ -161,6 +175,10 @@ Not started. Plans: [`roadmap.md`](roadmap.md).
 
 ## Next
 
+**The order of the tool's own work** (2026-12-29): first what says "no problem" over a problem, then what reports a problem that is not there,
+then what checks more. That order is done in `v0.7.0`. Next are the proxy's items under *Left from reviews*, before it meets a real server. The rest waits on the researcher (1, 2, 4, 5)
+or on a domain that needs it (6 to 9).
+
 1. Make `tla` and `cla` required checks (`v0.2.0` is released and tagged).
 2. M2's new domain: the researcher's refined spec and a separate repository; an ADR superseding
    ADR-0054; the preregistration and held-out items set again.
@@ -169,16 +187,9 @@ Not started. Plans: [`roadmap.md`](roadmap.md).
    reservation expectations shipped in `v0.3.0` (ADR-0066). Left:
    - a precondition that compares an instance's id with a stored string disagrees with the
      harness's copies (objects that link to it are now copied; other stored ids are not);
-   - TLC's trace for an operation with a string param does not replay;
-   - TLC does not model approvals yet (`left-out` signals); its verdict there is `checked in part`,
-     which does not pass, naming each invariant those moves can change. Fan-out steps are modeled
-     in `v0.3.1`. TLC also names a move it never took (`checked, but never took`, from its coverage
-     report), and a world broken as declared (`broken at the start`); neither passes. A world it
-     cannot hold (a non-integer number in a fixture) is `not checked` and does not pass, where it
-     stopped with a traceback before;
-   - TLC on a whole declaration does not finish: a field an effect increments has no bound, and
-     the model is not cut to one invariant's cone of influence (done by hand, outside the
-     repository, on 2026-12-02: each slice finished in seconds);
+   - a step of an operation, a reaction or a timer that takes an action with approvals is left out of TLC's model; its verdict there is
+     `checked in part`, which does not pass, naming each invariant those moves can change;
+   - a field an effect increments has no bound: TLC now finishes on every invariant that does not depend on it, and not on one that does;
    - the small world grows with one person per role, so a state behind `count: 2` approvals is
      reported unreachable from the examples (the recall's `closed`), now an `untested` warning
      that names its 6 cells;
@@ -200,22 +211,25 @@ Not started. Plans: [`roadmap.md`](roadmap.md).
 9. ADR-0074, systems without an API: stages 1 and 2 are shipped, tried only against a simulated console.
    Stages 3 and 4 (an example executor, a person as the executor) wait for a domain that has such a
    system.
-10. TLC on limits over a total: a rule that goes over two links (`target.account.campaigns`) and `referrers('LINK', OBJECT)` are left out of
-    its model today, and the report says so (ADR-0077 §5). The harness and tests cover them.
+10. The harness and TLC compared on breaks that take many steps: the harness's wider search stops at 5 moves or 4,000 commands.
 
 ## Left from reviews
 
 Each item names the PR it came from and the review date. The PR that resolves an item deletes
-it; each release's cleanup PR handles items older than one release. At `v0.6.0` every item below
-is still true and kept: the proxy's changes since `v0.5.0` touched none of what the older items name, and each waits on M0b, an ADR
-or later work.
+it; each release's cleanup PR handles items older than one release. At `v0.7.0` every item below
+is still true and kept: the proxy has not changed since `v0.6.0` and its items come next, and each other item waits on M0b, an ADR or later work.
 
-- **The harness stops on a `check` rule over a param** (found 2026-12-29 by ADR-0077's review): with the default levels, `toprope-harness`
-  raises "an agent caller needs a principal and a grant" for a declaration that has one. `model,execution` alone run. Older than `sum`.
-- **False harness findings, older than `sum`** (found by the same review): a policy `check` over a param gives `param:` findings on a correct
-  declaration, and so does a kept list (`target.store.products`) together with a reservation.
-- **An operation's fan-out** (found 2026-12-29 with ADR-0077's first point): `for_each` over a many-link leaves out an object that is
-  not recorded, takes the step for the others, and says nothing. A quantifier now refuses there; the fan-out needs its own decision.
+- From the reviews of approvals and one invariant at a time in TLC (#417, 2026-12-31): under an invariant with `within`, an approval that the gate's
+  guard refuses counts as a move, in TLC and in the harness's wider search alike, so a break there can be one move early.
+- **An invariant that leads back to its own object** (found 2026-12-29 by the review of the harness's expectations): for
+  `sum(target.store.products, p, p.stock) <= 12` the gate reads the object as it was before the step, so it lets the step break the invariant.
+  The harness now finds it. Writing the others and the object apart (`p.id != target.id`, `+ target.stock`) works.
+- **The change check runs the first search alone** (review 2026-12-31): a break only the harness's wider search or TLC finds is not seen there
+  unless TLC is configured.
+- **A list written out with a link to one** (review 2026-12-30): `for_each: "[target.main]"` where that object is not recorded is refused without
+  naming it.
+- **A run that a refusal stopped does not go on** (found 2026-12-30 with ADR-0078): the refused step's outcome is stored under its key, so the
+  same `run_id` is refused again after the reason is gone, and a new run may be refused at a step already done. Nothing warns of it.
 - **ADR-0076's code** (review 2026-12-29): the question tool's description and example name every declared property, also one a
   role may not read. It cannot happen until `read` can be declared (ADR-0073); fix it together with that.
 - Examples (`world.fixtures`) carry no provenance in schema v1, so an example an agent adds from an answer is never confirmed by a person; the answer log keeps it. A schema change (provenance on fixtures, and the review listing them) needs an ADR (#220, 2026-11-10)

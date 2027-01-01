@@ -24,6 +24,7 @@ class NotRecorded(EvalError):
     def __init__(self, name: str, obj: str, ids: tuple[str, ...], owner: str):
         super().__init__(f"{name}() ranges over {obj} objects that are not recorded here")
         self.obj, self.ids, self.owner = obj, ids, owner
+        self.listed: list[str] = []            # in a fan-out, the ids of the ones that are recorded
 
 
 class Linked(list):

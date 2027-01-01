@@ -25,7 +25,7 @@ from typing import Any
 
 from ..decl.models import Domain
 from ..errors import fixed
-from ..semantics import refusals
+from ..semantics.interpreter import guarded_by
 
 KNOWN, GAP, MISMATCH = "known", "harness gap", "model mismatch"
 START = "broken at the start"     # the world as declared already breaks it: no step to replay
@@ -39,7 +39,7 @@ class Step:
     params: dict[str, Any]
     kind: str = "action"            # action | start | step | resume (an operation's) | reaction | timer
     op: str | None = None
-    outcome: str | None = None      # an operation step's: written, stopped, refused, failed
+    outcome: str | None = None      # an operation step's: written, stopped, refused, failed; an approval's: pending
 
 
 # -- reading TLC's trace -----------------------------------------------------------------------
@@ -97,6 +97,11 @@ def _untag(v: Any) -> Any:
                            "replay only traces of Toprope's own TLA export, whose params it can hold"))
 
 
+def _given(params: Any) -> dict[str, Any]:
+    """The params a step gave: one left out is null in the trace."""
+    return {k: _untag(v) for k, v in params if v[0] != "n"}
+
+
 def parse_trace(tlc_output: str) -> tuple[str | None, list[Step]]:
     """The violated invariant (its TLA+ operator name) and the steps of TLC's trace."""
     m = re.search(r"Invariant (\S+) is violated", tlc_output)
@@ -119,15 +124,15 @@ def parse_trace(tlc_output: str) -> tuple[str | None, list[Step]]:
             _, op, kind, *rest = last
             if kind == "start":
                 role, params = rest
-                steps.append(Step(op, role, "-", {k: _untag(v) for k, v in params}, "start", op))
+                steps.append(Step(op, role, "-", _given(params), "start", op))
             elif kind == "step":
                 _k, outcome, action, target = rest
                 steps.append(Step(action, "system", target, {}, "step", op, outcome))
             else:
                 steps.append(Step(op, "system", "-", {}, "resume", op))
             continue
-        action, role, target, params = last
-        steps.append(Step(action, role, target, {k: _untag(v) for k, v in params}))
+        action, role, target, params, *outcome = last
+        steps.append(Step(action, role, target, _given(params), outcome=outcome[0] if outcome else None))
     return inv, steps
 
 
@@ -165,7 +170,7 @@ def _same(move: dict[str, Any], st: Step) -> bool:
         o = move.get("outcome")
         o = o if o in ("written", "stopped", "failed") else "refused"
         return (move.get("operation") == st.op and move.get("step") is not None and move.get("action") == st.action
-                and str(move.get("target")) == st.target and o == st.outcome)
+                and ("?" if move.get("target") is None else str(move["target"])) == st.target and o == st.outcome)
     return False
 
 
@@ -174,12 +179,14 @@ def replay_joint(d: Domain, inv: Any, steps: list[Step]) -> dict[str, Any]:
     import copy as _copy
     from dataclasses import replace
 
+    import json
+
     from ..harness.joint import Joint, Run, State, _freeze
     from ..harness.run import Harness
     from ..tla import model_actors
     h = Harness(d, levels=("model",))
     j = Joint(h)
-    actors = model_actors(d)
+    j.actors = actors = model_actors(d)
     objects = {data["id"]: (obj, _copy.deepcopy(data)) for obj, data in h.world.fixtures}
     state = State(_freeze(objects), tuple((n, Run()) for n in sorted(d.operations)))
     _, state = j.broken(state)
@@ -191,9 +198,30 @@ def replay_joint(d: Domain, inv: Any, steps: list[Step]) -> dict[str, Any]:
             o, after = j._do(state, actors[st.role], st.action, st.target, dict(st.params), f"tla{k}", st.action)
             row.update(status=o.get("status"), code=o.get("code"), reason=o.get("reason"))
             # Queue what the change triggers and re-arm timers, as the explorer's own move does.
-            nxt = j._after_move(state, replace(state, objects=_freeze(after))) if o.get("status") == "ok" else None
+            nxt = j._after_move(state, replace(state, objects=_freeze(after))) if o.get("status") == "ok" and not st.outcome else None
+            if (k + 1 == len(steps) or st.outcome) and o.get("code") == "invariant-guard":
+                stops = j.past_guard(state, actors[st.role], st.action, st.target, dict(st.params))
+                if inv.id in stops:                # the gate's guard stops it
+                    return {"reproduced": True, "invariant": inv.id, "steps": [*out, row]}
+                if st.outcome and stops:           # an approval that another invariant's guard stops first
+                    return {"reproduced": True, "invariant": stops[0], "steps": [*out, row]}
+            # An approval. One the guard refuses now can be given later, when the step that needs it is taken.
+            if st.outcome and o.get("status") == "pending" or st.outcome and o.get("code") == "invariant-guard":
+                nxt = j._approved(state, st.target, st.action, st.role, st.params)
+            elif nxt is not None:
+                nxt = j._reset_approvals(state, nxt, st.target)
         else:
-            nxt = next((n for mv, n in j.moves(state) if _same(mv, st)), None)
+            if st.kind == "start":            # with the trace's own params: the explorer tries fewer values
+                run = Run("running", 0, 0, json.dumps(st.params, sort_keys=True))
+                nxt = j._with_run(state, st.op, run) if state.run(st.op).status == "idle" else None
+            else:
+                moves = j.moves(state)
+                nxt = next((n for mv, n in moves if _same(mv, st)), None)
+                if nxt is None and k + 1 == len(steps) and inv.scope == "aggregate" and any(
+                        _same({**mv, "outcome": st.outcome}, st) for mv, _ in moves
+                        if inv.id in mv.get("guard", ())):                          # the gate's guard stops it
+                    row.update(status="rejected", code="invariant-guard", reason=inv.reason)
+                    return {"reproduced": True, "invariant": inv.id, "steps": [*out, row]}
             row.update(status="ok" if nxt is not None else "not a move", code=None, reason=None)
         out.append(row)
         if nxt is None:
@@ -229,12 +257,17 @@ def judge(d: Domain, invariant_op: str | None, steps: list[Step], harness_broken
     if is_joint(d):
         r = replay_joint(d, inv, steps)
         if r["reproduced"]:
-            r["verdict"] = KNOWN if inv.id in harness_broken else GAP
+            r["verdict"] = KNOWN if r["invariant"] in harness_broken else GAP
         return r
     outcomes = replay(d, steps)
+    # The gate asks the guard before the approvals: a flow of approvals ends at the first one.
+    stop = next((k for k, (o, st) in enumerate(zip(outcomes, steps)) if st.outcome and o["code"] == "invariant-guard"), None)
+    outcomes = outcomes if stop is None else outcomes[:stop + 1]
     *before, last = outcomes
-    reproduced = (all(o["status"] == "ok" for o in before) and last["code"] == "invariant-guard"
-                  and last["reason"] == refusals.invariant(inv.reason, inv.check, d))
+    if stop is not None:                       # by who approves, it can be another invariant's guard
+        inv = next((i for i in d.invariants if i.id == guarded_by(d, outcomes[-1]["reason"])), inv)
+    reproduced = (all(o["status"] == (st.outcome or "ok") for o, st in zip(before, steps)) and last["code"] == "invariant-guard"
+                  and guarded_by(d, last["reason"]) == inv.id)
     if not reproduced:
         bad = next((o for o in outcomes if o["status"] != "ok"), last)
         return {"verdict": MISMATCH, "reproduced": False, "invariant": inv.id, "steps": outcomes,
@@ -264,8 +297,7 @@ def harness_broken(d: Domain) -> set[str]:
         if f.kind == "invariant":
             det = f.detail
             inv = det.get("invariant") or ((det.get("observed") or {}).get("reason"))
-            out.add(next((i.id for i in d.invariants
-                          if inv in (i.id, i.reason, refusals.invariant(i.reason, i.check, d))), inv))
+            out.add(guarded_by(d, inv) or next((i.id for i in d.invariants if inv in (i.id, i.reason)), inv))
         elif f.kind == "exploration":
             out.add(f.detail.get("invariant"))
     return out

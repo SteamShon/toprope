@@ -656,13 +656,15 @@ preconditions:
   the recorded ones, so it fits "at least one"; for "at most", write `count(XS, x, true)`.
 - `referrers('LINK')`: the objects whose `LINK` names the object the check is about. `LINK` must point
   to its type. `referrers('LINK', OBJECT)` asks the same of another object, such as `referrers('account', target.account)`; it
-  refuses when that object is null or not recorded (ADR-0077). An action that creates an object cannot ask it of `target`, which is not made yet (`referrers-on-create`). TLC leaves this second form out. Not allowed in invariants (`referrers-in-invariant`): an invariant over other objects is
+  refuses when that object is null or not recorded (ADR-0077). An action that creates an object cannot ask it of `target`, which is not made yet (`referrers-on-create`). Not allowed in invariants (`referrers-in-invariant`): an invariant over other objects is
   a cross invariant, which needs a reservation.
   It finds only recorded objects, and cannot tell that one is missing.
 - Linked objects and referrers are read as they are at that moment, with no isolation (ADR-0015).
 - `subset(A, B)` and `same(A, B)` compare lists of strings or numbers.
 - `hours_since(T)` and `minutes_since(T)` are fractional, like `days_since(T)`.
-- TLC leaves these out, and the export names them (ADR-0043). In the joint model (ADR-0060 §3) it models `referrers()` and the quantifiers.
+- TLC leaves these out, and the export names them (ADR-0043). In the joint model (ADR-0060 §3) it models `referrers()`, of the target or of
+  another object, and the quantifiers, over paths of several links too. A limit over a total that is only a precondition gives TLC nothing to
+  check: also write the total as a cross invariant, as `tests/joint/budget-account.domain.yaml` does.
 
 ## Operations (ADR-0060)
 
@@ -734,6 +736,15 @@ operations:
   when the step is reached. It gives a list of objects or ids. The step is taken once for each,
   in that order, with `item` bound in `target` and `params`. A `from` that names no object refuses
   the run (`invalid-command`).
+- **An object that is not recorded** (ADR-0078). When the list names an object that is not recorded here, or
+  is of another type, the step is refused before its first item (`not-recorded`), and the refusal names
+  it. Record it (`toprope-proxy --sync`) and run the operation again with the same `run_id`: it goes on.
+  Ids written out (a param, a list in the expression) are checked where they name objects: where `item` is the
+  step's target, or the param is a `ref`. Behind a proxy, an action that calls the server reads its object
+  first, so such an id need not be recorded yet. When the examples leave out an object a list names, the harness warns (`fan-out`) and
+  TLC says `checked in part`.
+- **`referrers()` gives the recorded objects only.** Nothing here names one that is not, so nothing can
+  warn of it. Where another system keeps the list, sync it first.
 - **Keys.** Each item's command has the key `op:<run>:<k>:<item>`. A resumed run skips the items
   already written, and applies none of them twice.
 - **Stops.** The run stops at the first item that is not admitted, as at a step. An empty set
@@ -943,6 +954,9 @@ reactions:
   the reaction does not run, and an attempt `ReactionUndecided` on the changed object says which type was
   missing. Nothing takes it again. A held reaction stays held until it can be told.
   A `when` that could not be told before the change counts as not true then, so the reaction may run a second time.
+- An object the link `to` names that is not recorded here, or is of another type, is not reached (ADR-0078). The
+  action is taken on the others (behind a proxy, also on one it can read from the server), and an attempt `ReactionUnreached` on the changed object says which type was missing.
+  Nothing takes it again.
 - `do` acts on the type `to` reaches, lists `system`, and needs no param.
 
 ## Functions

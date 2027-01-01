@@ -1,0 +1,24 @@
+domain: keyset_false
+version: 1
+purpose: {problem: x}
+roles: [clerk]
+objects:
+  Book: {description: r, properties: {name: {type: string}}}
+  Loan: {description: l, properties: {status: {enum: [idle, out]}, vip: {type: boolean}}}
+links:
+  book: {from: Loan, to: Book, cardinality: many-to-one}
+actions:
+  take: {description: s, actor: [clerk], target: Loan, params: {to: {ref: Book}}, effects: [{set: {target.book: params.to}}]}
+
+transitions:
+  Loan: {field: status, matrix: {idle: {take: out}, out: {take: {deny: out}}}}
+reservations:
+  one-per-book: {on: Loan, key: target.book, while_in: [out], capacity: 1}
+invariants:
+  - {id: one, on: Book, scope: cross, check: "count(referrers('book'), l, l.status == 'out') <= 1", reason: r}
+world:
+  fixtures:
+    - Book: {id: B-1}
+    - Book: {id: B-2}
+    - Loan: {id: L-1, status: idle}
+    - Loan: {id: L-2, status: idle}

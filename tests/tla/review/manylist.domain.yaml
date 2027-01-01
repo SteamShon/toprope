@@ -1,0 +1,13 @@
+domain: manylist
+version: 1
+purpose: {problem: x}
+roles: [clerk]
+objects:
+  Account: {description: a, properties: {name: {type: string}}}
+  Campaign: {description: c, properties: {name: {type: string}}}
+links: {kept: {from: Account, to: Campaign, cardinality: many-to-many}}
+actions:
+  keep: {description: s, actor: [clerk], target: Account, params: {l: {ref: Campaign, many: true, optional: true}}, effects: [{set: {target.kept: params.l}}]}
+invariants:
+  - {id: one, on: Account, scope: cross, check: "count(target.kept) <= 1", reason: r}
+world: {fixtures: [{Account: {id: A-1}}, {Campaign: {id: C-1}}, {Campaign: {id: C-2}}]}

@@ -5,3 +5,8 @@
   - schema:actions.approvals          # approvals, with from_each (ADR-0066, #311)
 "0.3.1":
   - tla:fan-out                       # TLC models fan-out steps (#320)
+"0.7.0":
+  - tla:approvals                     # TLC counts approvals (#417); a step of an operation that takes one is still left out
+  - tla:bound-item-link-path          # a link of a quantifier's item (#411); not of an item of a list written out
+  - tla:optional-param-in-step        # an optional param in an operation's step (#412)
+  - tla:referrers-of-another          # referrers('LINK', OBJECT) (ADR-0077 §5, #411)

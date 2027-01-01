@@ -11,8 +11,9 @@ from hypothesis import HealthCheck, Phase, find, settings
 from hypothesis import strategies as st
 from hypothesis.errors import NoSuchExample
 
-from ..semantics import refusals
+from ..semantics.interpreter import guarded_by
 from .surfaces import ModelSurface
+from .world import in_place, needs_own_world
 
 if TYPE_CHECKING:
     from .run import Harness
@@ -29,14 +30,33 @@ def explore(h: Harness, *, examples: int = 200, depth: int = 5) -> dict[str, Any
     step = st.tuples(st.integers(0, len(starts) - 1), st.sampled_from(moves))
     flows = st.lists(step, min_size=1, max_size=depth)
 
+    own = needs_own_world(d)
+    examples_ = {data["id"]: data for _, data in w.fixtures}
+
+    def together(flow) -> tuple[dict[int, str], list[tuple[str, dict[str, Any]]]]:
+        """Where a copy would count twice: the instances of the flow that can be in one world, each in the place of
+        its example. That is one reached by moves at most, since two may each need the other as it was."""
+        ids: dict[int, str] = {}
+        world, moved = list(w.fixtures), False
+        for i, _ in flow:
+            inst = starts[i]
+            oid, reached = inst.data["id"], examples_.get(inst.data["id"]) != inst.data
+            if i in ids or oid in ids.values() or (reached and moved):
+                continue
+            moved |= reached
+            ids[i], world = oid, in_place(world, inst.obj, inst.data)
+        return ids, world
+
     def replay(flow) -> dict[str, Any] | None:
         s = ModelSurface(d, h.clock)
-        for obj, data in w.fixtures:
+        ids, world = together(flow) if own else ({}, w.fixtures)
+        for obj, data in world:
             s.seed(obj, copy.deepcopy(data))
-        ids = {}
         steps = []
         for k, (i, (action, role)) in enumerate(flow):
             inst = starts[i]
+            if own and i not in ids:
+                continue
             if i not in ids:
                 ids[i] = f"{inst.data['id']}~x{i}"
                 s.seed(inst.obj, {**copy.deepcopy(inst.data), "id": ids[i]})
@@ -50,9 +70,7 @@ def explore(h: Harness, *, examples: int = 200, depth: int = 5) -> dict[str, Any
                           "from": before, "path": [f"{m.role} {m.action}" for m in inst.path],
                           "outcome": o.get("code") or o.get("status")})
             if o.get("code") == "invariant-guard":
-                inv = next((v.id for v in d.invariants if refusals.invariant(v.reason, v.check, d) == o.get("reason")),
-                           o.get("reason"))
-                return {"invariant": inv, "steps": steps}
+                return {"invariant": guarded_by(d, o.get("reason")) or o.get("reason"), "steps": steps}
             st_ = s.state(ids[i])
             broken = h.interp.violated_invariants(inst.obj, st_, s.lookup) if st_ else []
             if broken:

@@ -1,0 +1,19 @@
+domain: optional
+version: 1
+purpose: {problem: "An optional param that lifts a limit. TLC must try it left out and given, and find the break only the second reaches."}
+roles: [buyer]
+objects:
+  Campaign: {description: c, properties: {budget: {type: integer}, override: {type: boolean}}}
+actions:
+  raise_budget:
+    description: Raise the budget.
+    actor: [buyer]
+    target: Campaign
+    params: {to: {type: integer}, force: {type: boolean, optional: true}}
+    preconditions:
+      - {id: small, check: "params.to <= 7 or (exists(params.force) and params.force)", reason: At most 7.}
+    effects: [{set: {target.budget: params.to}}]
+invariants:
+  - {id: small-budget, on: Campaign, scope: cross, check: "target.budget <= 7", reason: At most 7.}
+world:
+  fixtures: [{Campaign: {id: C-1, budget: 0}}]

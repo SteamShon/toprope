@@ -272,11 +272,11 @@ def _tla(new: Domain, jar: Any) -> CheckResult:
     import tempfile
     from pathlib import Path
 
-    from ..tla.tlc import PASSING, model_check
+    from ..tla.tlc import PASSING, followed, model_check
     res = CheckResult("tla")
     with tempfile.TemporaryDirectory() as out:
         r = model_check(new, Path(jar), Path(out), new.domain)
-    res.note = (f"{r['judged']}; {r['distinct_states']} distinct states; "
+    res.note = (f"{r['judged']}; {r['distinct_states']} distinct states{followed(r)}; "
                 f"{len(r['left_out'])} action(s) left out of the model")
     if r["judged"] not in PASSING:
         res.add("error", r["module"], r["judged"] + (f": broken {', '.join(r['broken'])}" if r["broken"] else ""))

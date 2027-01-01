@@ -38,7 +38,7 @@ uv run toprope-harness --composition self.composition.yaml --regen-check
 | **Parity** | Each outcome, each allowed-actions list and each stored event stream must equal the model level's. |
 | **Replay parity** | Folding an object's stored events rebuilds exactly the state the command produced. |
 | **Race tests** | Two actors on one cell at once, through Execution on a durable store. The pair of outcomes must be the outcome of one of the two serial orders, and the invariants must hold (`docs/semantics.md` §3). |
-| **Bounded exploration** | Action sequences on the model level, bounded by depth and a fixed number of derandomized examples (Hypothesis `find`), never by wall-clock time. A violation is shrunk to a **minimal flow** in domain terms (who did what, from which state). A declaration with operations or cross invariants is explored jointly and breadth-first instead (ADR-0060 §3). |
+| **Bounded exploration** | Action sequences on the model level, bounded by depth and a fixed number of derandomized examples (Hypothesis `find`), never by wall-clock time. A violation is shrunk to a **minimal flow** in domain terms (who did what, from which state). A declaration with operations or cross invariants is explored jointly and breadth-first instead (ADR-0060 §3). Where that finds nothing, a **wider search** goes breadth-first on the model with the values TLC tries for each param, every actor and one object from each creating action, to 5 moves (`depth`) or 4,000 commands. The report's `exploration.wider` says how far it went, and `complete` only where nothing was left out. The change check runs the first search alone. |
 | **Flows** | The declaration's `scenarios`, run as written at every level. A step by `{external: kernel}` states a kernel service's result. |
 | **Who can end it** | For each state that is not final, not the initial one, and not left by a timer: whether people's moves can take an object out of it (moves that keep it in place, such as an agreement recorded, are followed but are no way out), and whether it needs several roles of which none can end it alone (`waits-on`: any one of them can hold it there by not acting). "No way out" is a `stuck` warning, judged as `stuck` is (a state a non-person move may leave, a refusal reading another object, or one left through approvals is not judged). |
 | **Coverage** | Decided cells covered per level, undecided cells, cells with no instance (gaps), precondition boundaries, boundary tests, invariants exercised, flows passed, race tests, unreachable states. |
@@ -47,6 +47,10 @@ uv run toprope-harness --composition self.composition.yaml --regen-check
 Each case runs on its own clone of a world instance (`<id>~h<n>`), so cases never
 interfere. Setup loads clones as fixtures and is not under test. Every action and read under
 test goes through the level's own surface, which for MCP means the generated tools.
+A declaration runs each case in a world of its own instead, with the case's object in the place of its example, where a clone would count
+twice or use up another case's claim: a check asks for another object's `referrers()` or leads back to its own type
+(`target.store.products`), or a reservation has a `capacity`. Each capacity up to 20 is tried with one place left and with none, copies of the object holding the others; one no
+case comes to is a warning.
 
 A finding (a failing cell test, an invariant violation, a parity, replay or race failure, a
 failing flow, or an exploration counterexample) fails the run. Coverage gaps are reported
@@ -112,7 +116,7 @@ silent pass cannot mean that TLC checks nothing: one break in a step on an exist
 (paid-media without a precondition), one made by creation alone (Delivery creating a request
 already deployed), and one read through a link (Authoring creating an Element that cites no
 Source). Actions that read through a link a field some action changes are left out
-of the model and listed with every run. A fourth seeded break goes through time (an experiment
+of this model (not of the joint one, below) and listed with every run. A fourth seeded break goes through time (an experiment
 approved 60 days after its draft, against a 30-day rule).
 
 Time is the harness's clock, frozen, as in replay: `now()` is that instant, an effect stores it
@@ -120,8 +124,8 @@ as its ISO string, and every ISO time the model can hold (fixtures, the datetime
 clock) has its offset and its whole days in two tables, for comparisons and `days_since`.
 
 A link path reads the linked objects from their fixtures, a constant (`Fix_<Object>`). It is
-sound only for what no modeled action changes, so that is all a link may read: whether the
-linked object exists, and fields no action sets. Then the instances stay independent.
+sound only for what no modeled action changes, so that is all a path may read, over one link or
+several: whether the linked object exists, and fields and links no action sets. Then the instances stay independent.
 
 Creating actions are modeled: each created type gets one fresh id (`new-<Object>`), the empty
 world is one more start, and a creating step runs only from it, so a run follows one created
@@ -129,19 +133,34 @@ object as it follows one fixture. A creating param that no expression reads gets
 receiving domain's actions for `system` (what a handoff acts as) run as that actor.
 
 TLC's model starts from one fixture at a time, or from the empty world. No modeled step or invariant reads another instance
-(link paths are left out, and a `ref` param is only an id), so the instances are independent, and
-checking each alone reaches the same states in a sum instead of a product. Modeling links ends
-this.
+(a link reads a constant, and a `ref` param is only an id), so the instances are independent, and
+checking each alone reaches the same states in a sum instead of a product.
 
 ### The joint model (ADR-0060 §3)
 
 A declaration with operations or cross invariants is exported **jointly**:
-- One state holds every fixture, and a link reads the live object.
+- One state holds every fixture, and a link reads the live object, over several links too. `referrers()` of the target
+  or of another object is modeled.
+- TLC stops after 10 minutes on one declaration, which is then `not checked`: an action that takes four or more optional params
+  something reads can have millions of moves. Where the whole declaration takes more than 5 of them, or reaches the state bound, each
+  invariant is checked alone in the other 5 (below).
+- A list param is tried with each value alone, all of them, and none.
+- An optional param is tried left out and given. Where nothing the model reads asks for it, only left out.
+- A `ref` param takes the ids of recorded objects of its type, not one that names nothing, which the gate would take. It also takes the object of its type the model can make, once it is made.
+- A reservation whose key goes over two links, or reads a linked object's field that changes, makes the declaration
+  `not checked`: a claim stays on the key it was made with, which this model does not hold.
 - `runs` holds each operation's run. `lag` is there when a cross invariant has `within`.
 - Each action's gate is `Can_<action>_<role>(i, params)`, and its effect is
   `Do_<action>_<role>`. A step takes `Do_`. An operation's step uses both, so the gate an
   operation meets is the one a command meets.
 - `system` takes no step on its own.
+- Approvals (ADR-0066 §2), in an independent model too: `appr` holds who approved which action, on which object and with which params, and
+  the roles it counted for. The call that completes them takes the step; any other is a move that only adds to it (`last` ends with
+  `"pending"`). Any step on the object drops its approvals. Only one call waits per object at a time, since completing one drops the
+  others. Where an action needs several people of one role, the model has as many, and so has the harness's wider search. It has one
+  more for each check on the action that reads the actor's id, and everyone the world names, so that somebody is left where, say, the
+  author may not approve. An action whose approvals no reachable state completes is `checked, but never took`, which does not pass.
+  `within` is not modeled: it only takes approvals away.
 - A cross invariant is `Settled => ...`, and `within` uses the `lag` counter.
 - `referrers()` and the quantifiers are modeled here. In an independent model they are still left
   out.
@@ -155,6 +174,17 @@ The replay takes them with the explorer's own moves, so TLC's trace and the expl
 compared move by move. `examples/two-stores`, `tests/tla/two-stores.within-1` and the `tests/joint/late-view*` variants are
 seeded breaks in the `tla` job. TLC and the explorer both find each as a shortest flow, and the replay judges it
 reproduced.
+
+### One invariant at a time
+A number an effect adds to has no end, and fields that have nothing to do with each other multiply the states. An invariant depends on
+a part of the declaration: what writes the fields it reads, what guards those writes, what the guards read, and so on (`tla/cut.py`).
+Where the whole is too large, or grows a number past the 32 bits TLC holds, TLC checks each invariant on its part, with the same answer:
+- a break is replayed on the whole declaration;
+- an element no invariant depends on is not followed, and the report names it (`by_invariant`). Whether any state allows it is
+  then not known, where a check of the whole would say `never took`;
+- each part has an equal share of the time that is left; an invariant whose own part is too large is named, with why, and the
+  declaration is `not checked`;
+- an invariant with `within` counts moves, so nothing is cut for it.
 
 ### What each one catches
 The harness builds a small world: from the fixtures, one grown instance per (object, state). Its

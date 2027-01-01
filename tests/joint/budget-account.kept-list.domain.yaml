@@ -1,0 +1,44 @@
+domain: budget-account-kept-list
+version: 1
+purpose:
+  problem: "budget-account with the list alone: A-1 lists C-1, and C-2, made in the console, names A-1 but is in no list. The rule adds up C-1 only, so TLC must find the total passed (ADR-0077 §3)."
+roles: [buyer]
+objects:
+  Account:
+    description: An account that pays for its campaigns.
+    properties:
+      name: {type: string}
+  Campaign:
+    description: A campaign with a budget.
+    properties:
+      budget: {type: integer}
+      base: {type: integer}
+links:
+  account: {from: Campaign, to: Account, cardinality: many-to-one}
+  campaigns: {from: Account, to: Campaign, cardinality: one-to-many}
+actions:
+  raise_budget:
+    description: Raise a campaign's budget.
+    actor: [buyer]
+    target: Campaign
+    params:
+      change: {type: integer}
+    preconditions:
+      - id: day-total-by-list
+        check: "sum(target.account.campaigns, c, c.budget - c.base, c.budget > c.base) + params.change <= 7"
+        reason: The raises of the campaigns an account lists add up to at most 7.
+    effects:
+      - set: {target.budget: target.budget + params.change}
+invariants:
+  - id: total
+    on: Account
+    scope: cross
+    check: "sum(referrers('account'), c, c.budget - c.base, c.budget > c.base) <= 7"
+    reason: The raises of one account add up to at most 7.
+world:
+  fixtures:
+    - Account: {id: A-1, name: Main, campaigns: [C-1]}
+    - Account: {id: A-2, name: Other, campaigns: [C-3]}
+    - Campaign: {id: C-1, account: A-1, budget: 10, base: 10}
+    - Campaign: {id: C-2, account: A-1, budget: 12, base: 10}
+    - Campaign: {id: C-3, account: A-2, budget: 9, base: 10}

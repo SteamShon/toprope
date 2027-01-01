@@ -41,6 +41,7 @@ if TYPE_CHECKING:
 
 MAX_STATES = 20_000
 WRITTEN, FAILED, STOPPED = "written", "failed", "stopped"
+TAKEN = ("ok", WRITTEN, STOPPED, "delivered", "fired")          # the outcomes of a move whose action was taken
 
 
 def is_joint(d: Domain) -> bool:
@@ -64,7 +65,7 @@ class State:
     lag: tuple[tuple[str, int], ...] = ()          # (invariant:object, consecutive broken states)
     pending: tuple[tuple[str, str], ...] = ()      # queued reactions: (reaction, object)
     fired: tuple[tuple[str, str], ...] = ()        # timers fired for the object's current entry
-    approved: tuple[tuple[str, str, str], ...] = ()   # (object, action, role): approvals since it last changed
+    approved: tuple[tuple[str, str, str, str], ...] = ()   # (object, action, role, params): approvals since it last changed
 
     def data(self) -> dict[str, tuple[str, dict[str, Any]]]:
         return {oid: (obj, json.loads(s)) for oid, obj, s in self.objects}
@@ -82,9 +83,10 @@ def _freeze(objects: dict[str, tuple[str, dict[str, Any]]]) -> tuple[tuple[str, 
 
 class Joint:
     def __init__(self, h: Harness, attached: Callable[..., Surface] | None = None):
-        self.h, self.d = h, h.d
+        self.h, self.d, self.actors = h, h.d, h.world.actors
         self.attached = attached
         self.interp = Interpreter(self.d, h.clock)
+        self.open: Domain | None = None
         self.parity: list[dict[str, Any]] = []
         self.outbox: list[dict[str, Any]] = []
 
@@ -93,8 +95,12 @@ class Joint:
         s = factory(self.d, self.h.clock) if factory else ModelSurface(self.d, self.h.clock)
         for oid, (obj, data) in st.data().items():
             s.seed(obj, copy.deepcopy(data))
-        for oid, action, role in st.approved:            # approvals recorded on the way here (ADR-0066 §2)
-            s.do(self.h.world.actors[role], action, oid, self.h.planner.params(self.d.actions[action]), "ja")
+        self.set_up = True
+        for n, (oid, action, role, params) in enumerate(st.approved):   # approvals recorded on the way here (ADR-0066 §2)
+            if factory is None:
+                s.approved(oid, st.data()[oid][0], self.actors[role], action, json.loads(params))
+            elif s.do(self.actors[role], action, oid, json.loads(params), f"ja{n}").get("status") != "pending":
+                self.set_up = False        # it takes commands alone, and would refuse this one now: nothing to compare
         return s
 
     def _do(self, st: State, actor: Any, action: str, target: str, params: dict[str, Any], key: str,
@@ -118,22 +124,24 @@ class Joint:
                 got = t.do(actor, action, target, params, key)
             finally:
                 t.close()
-            if compared(got, t.compares) != compared(o, t.compares) and len(self.parity) < 20:
+            if self.set_up and compared(got, t.compares) != compared(o, t.compares) and len(self.parity) < 20:
                 self.parity.append({"move": label, "model": o, "impl": got})
         return o, {k: v for k, v in objects.items() if v is not None}
 
     # -- moves -----------------------------------------------------------------------------------
     def moves(self, st: State) -> list[tuple[dict[str, Any], State]]:
         """Every move from `st`, each with the reactions it queues and the timers it re-arms."""
-        return [(mv, self._reset_approvals(st, self._after_move(st, nxt))) for mv, nxt in self._moves(st)]
+        return [(mv, self._reset_approvals(st, self._after_move(st, nxt), mv["target"] if mv.get("outcome") in TAKEN else None))
+                for mv, nxt in self._moves(st)]
 
     @staticmethod
-    def _reset_approvals(st: State, nxt: State) -> State:
-        """Any change to an object resets its approvals (ADR-0066 §2)."""
-        if not nxt.approved or nxt.objects == st.objects:
+    def _reset_approvals(st: State, nxt: State, acted: str | None = None) -> State:
+        """Any change to an object resets its approvals (ADR-0066 §2), and so does an action taken on it that leaves
+        it as it was."""
+        if not nxt.approved:
             return nxt
         before, after = st.data(), nxt.data()
-        return replace(nxt, approved=tuple(x for x in nxt.approved if before.get(x[0]) == after.get(x[0])))
+        return replace(nxt, approved=tuple(x for x in nxt.approved if x[0] != acted and before.get(x[0]) == after.get(x[0])))
 
     def _after_move(self, st: State, nxt: State) -> State:
         if not self.d.reactions and not self.d.timers:
@@ -184,27 +192,8 @@ class Joint:
         return [x for x in (v if isinstance(v, list) else [v]) if isinstance(x, str)]
 
     def _moves(self, st: State) -> list[tuple[dict[str, Any], State]]:
-        d, out = self.d, []
-        objects = st.data()
-        for oid, (obj, data) in sorted(objects.items()):
-            tr = d.transitions.get(obj)       # an object with no matrix is acted on too (ADR-0066 §1)
-            for name, a in d.actions.items():
-                if a.target != obj or a.creates is not None:
-                    continue
-                for role, actor in sorted(self.h.world.actors.items()):
-                    if actor.kind == "system" and role == "system":
-                        continue        # the system acts only as an operation's worker
-                    o, after = self._do(st, actor, name, oid, self.h.planner.params(a), "j",
-                                        f"{role} {name} {oid}")
-                    if o.get("status") == "ok":
-                        out.append(({"actor": f"{role} {actor.id}", "action": name, "target": oid,
-                                     "from": data.get(tr.field) if tr else None, "outcome": "ok",
-                                     "handoffs": self.outbox},
-                                    replace(st, objects=_freeze(after))))
-                    elif o.get("status") == "pending":          # an approval: a move that changes no object
-                        out.append(({"actor": f"{role} {actor.id}", "action": name, "target": oid,
-                                     "from": data.get(tr.field) if tr else None, "outcome": "pending"},
-                                    replace(st, approved=tuple(sorted({*st.approved, (oid, name, role)})))))
+        d, objects = self.d, st.data()
+        out = self._action_moves(st, objects)
         for op_name, op in sorted(d.operations.items()):
             run = st.run(op_name)
             if run.status == "idle":
@@ -223,19 +212,80 @@ class Joint:
             r = d.reactions[rid]
             rest = tuple(x for x in st.pending if x != (rid, oid))
             o, after = self._do(st, SYSTEM, r.do, oid, {}, f"reaction:{rid}:{oid}", f"reaction {rid} {oid}")
+            guard = self._guard(st, o, SYSTEM, r.do, oid, {})
             nxt = replace(st, pending=rest, objects=_freeze(after) if o.get("status") == "ok" else st.objects)
             out.append(({"actor": "system", "action": r.do, "target": oid, "reaction": rid, "handoffs": self.outbox,
-                         "outcome": "delivered" if o.get("status") == "ok" else o.get("code") or o.get("status")}, nxt))
+                         "outcome": "delivered" if o.get("status") == "ok" else o.get("code") or o.get("status"),
+                         **guard}, nxt))
         for tid, t in sorted(d.timers.items()):                 # a due timer, once per entry
             for oid, (obj, data) in sorted(objects.items()):
                 if obj != t.on or not self._in_state(t, data) or (tid, oid) in st.fired:
                     continue
                 o, after = self._do(st, SYSTEM, t.do, oid, {}, f"timer:{tid}:{oid}", f"timer {tid} {oid}")
+                guard = self._guard(st, o, SYSTEM, t.do, oid, {})
                 fired = tuple(sorted({*st.fired, (tid, oid)}))
                 nxt = replace(st, fired=fired, objects=_freeze(after) if o.get("status") == "ok" else st.objects)
                 out.append(({"actor": "system", "action": t.do, "target": oid, "timer": tid, "handoffs": self.outbox,
-                             "outcome": "fired" if o.get("status") == "ok" else o.get("code") or o.get("status")}, nxt))
+                             "outcome": "fired" if o.get("status") == "ok" else o.get("code") or o.get("status"),
+                             **guard}, nxt))
         return out
+
+    def _action_moves(self, st: State, objects: dict[str, tuple[str, dict[str, Any]]]) -> list[tuple[dict[str, Any], State]]:
+        d, out = self.d, []
+        for oid, (obj, data) in sorted(objects.items()):
+            tr = d.transitions.get(obj)       # an object with no matrix is acted on too (ADR-0066 §1)
+            for name, a in d.actions.items():
+                if a.target != obj or a.creates is not None:
+                    continue
+                for role, actor in sorted(self.h.world.actors.items()):
+                    if actor.kind == "system" and role == "system":
+                        continue        # the system acts only as an operation's worker
+                    o, after = self._do(st, actor, name, oid, self.h.planner.params(a), "j",
+                                        f"{role} {name} {oid}")
+                    if o.get("status") == "ok":
+                        out.append(({"actor": f"{role} {actor.id}", "action": name, "target": oid,
+                                     "from": data.get(tr.field) if tr else None, "outcome": "ok",
+                                     "handoffs": self.outbox},
+                                    replace(st, objects=_freeze(after))))
+                    elif o.get("status") == "pending":          # an approval: a move that changes no object
+                        out.append(({"actor": f"{role} {actor.id}", "action": name, "target": oid,
+                                     "from": data.get(tr.field) if tr else None, "outcome": "pending"},
+                                    self._approved(st, oid, name, role, self.h.planner.params(a))))
+        return out
+
+    @staticmethod
+    def _approved(st: State, oid: str, action: str, role: str, params: dict[str, Any]) -> State:
+        """An approval counts for the params it was given with."""
+        return replace(st, approved=tuple(sorted({*st.approved, (oid, action, role, json.dumps(params, sort_keys=True))})))
+
+    def _guard(self, st: State, o: dict[str, Any], *command: Any) -> dict[str, Any]:
+        """The invariants the move would break, where their guard is what stopped it."""
+        broken = self.past_guard(st, *command) if o.get("code") == "invariant-guard" else []
+        return {"guard": broken} if broken else {}
+
+    def past_guard(self, st: State, actor: Any, action: str, target: str, params: dict[str, Any]) -> list[str]:
+        """The aggregate invariants the result of a command breaks, had the guard not stopped it. None where a
+        reservation, which the gate asks after the guard, refuses it too; and none where the result keeps them: the
+        guard reads the object as it was, where an invariant leads back to it."""
+        if self.open is None:              # the declaration with no guard; what waits for an approval is taken at once
+            self.open = self.d.model_copy(update={
+                "invariants": [i for i in self.d.invariants if i.scope != "aggregate"],
+                "actions": {n: a.model_copy(update={"approvals": None}) for n, a in self.d.actions.items()}})
+        s, objects = ModelSurface(self.open, self.h.clock), st.data()
+        try:
+            for oid, (obj, data) in objects.items():
+                s.seed(obj, copy.deepcopy(data))
+            if s.do(actor, action, target, copy.deepcopy(params), "past").get("status") != "ok":
+                return []
+            objects[target] = s.lookup(target)
+        finally:
+            s.close()
+        return self._aggregate(objects)
+
+    def _aggregate(self, objects: dict[str, tuple[str, dict[str, Any]]]) -> list[str]:
+        self.interp.scan = lambda t: [(oid, s) for oid, (obj, s) in objects.items() if obj == t]
+        return list(dict.fromkeys(i.id for _, (obj, data) in sorted(objects.items())
+                                  for i in self.interp.violated_invariants(obj, data, objects.get)))
 
     def _with_run(self, st: State, op: str, run: Run) -> State:
         return replace(st, runs=tuple((n, run if n == op else r) for n, r in st.runs))
@@ -266,8 +316,9 @@ class Joint:
         step = op.steps[k]
         try:          # a fan-out step: the next item not yet written, read from the objects now (ADR-0066 §3)
             self._views(objects)
-            items = step_items(self.d, self.interp, step, params, SYSTEM, lambda oid: objects.get(oid))
-            if items is not None:      # in the store's order: the world's objects as declared, as the execution lists them
+            items = step_items(self.d, self.interp, op, step, params, SYSTEM, lambda oid: objects.get(oid))
+            if items is not None and "referrers(" in (step.for_each or ""):      # in the store's order: the world's objects
+                # as declared, as the execution lists them. A kept list has its own.
                 rank = {data["id"]: n for n, (_, data) in enumerate(self.h.world.fixtures)}
                 items = sorted(items, key=lambda i: (rank.get(i, len(rank)), i))
             todo = None if items is None else [i for i in items if i not in run.items]
@@ -303,7 +354,8 @@ class Joint:
                 out.append(({**base, "outcome": STOPPED},
                             replace(self._with_run(st, op_name, stopped), objects=_freeze(after))))
         else:
-            out.append(({**base, "outcome": o.get("code") or o.get("status")},
+            out.append(({**base, "outcome": o.get("code") or o.get("status"),
+                          **self._guard(st, o, SYSTEM, step.do, target, sparams)},
                         self._with_run(st, op_name, replace(run, status="refused"))))
         tries = run.tries + 1
         failed = replace(run, tries=tries) if tries <= op.retries else replace(run, status="failed", tries=tries)
@@ -316,10 +368,9 @@ class Joint:
         objects = st.data()
         lookup = lambda oid: objects.get(oid)                                   # noqa: E731
         self.interp.scan = lambda t: [(oid, s) for oid, (obj, s) in objects.items() if obj == t]
-        for oid, (obj, data) in sorted(objects.items()):
-            bad = self.interp.violated_invariants(obj, data, lookup)
-            if bad:
-                return bad[0].id, st
+        bad = self._aggregate(objects)
+        if bad:
+            return bad[0], st
         if not st.settled():
             return None, st
         lag = dict(st.lag)

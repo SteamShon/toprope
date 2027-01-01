@@ -1,0 +1,11 @@
+domain: patch4
+version: 1
+purpose: {problem: x}
+roles: [clerk]
+objects:
+  Seat: {description: s, properties: {f0: {type: integer}, f1: {type: integer}, f2: {type: integer}, f3: {type: integer}}}
+actions:
+  edit: {description: s, actor: [clerk], target: Seat, params: {f0: {type: integer, optional: true}, f1: {type: integer, optional: true}, f2: {type: integer, optional: true}, f3: {type: integer, optional: true}}, effects: [{set: {target.f0: params.f0, target.f1: params.f1, target.f2: params.f2, target.f3: params.f3}}]}
+invariants:
+  - {id: ok, on: Seat, scope: cross, check: "target.f0 != 5 and target.f1 != 5 and target.f2 != 5 and target.f3 != 5", reason: r}
+world: {fixtures: [{Seat: {id: S-1}}]}

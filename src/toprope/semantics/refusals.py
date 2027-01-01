@@ -127,12 +127,23 @@ def _layer(reason: str, fix: str, layer: tuple[str, str] | None) -> tuple[str, s
     return f"{reason} [policy:{policy}/{rid}]", f"{fix}; the rule is policy {policy}'s, so its owner can change it"
 
 
+def _named(ids: Sequence[str]) -> str:
+    return f" ({', '.join(ids[:5])}{f' and {len(ids) - 5} more' if len(ids) > 5 else ''})" if ids else ""
+
+
 def not_recorded(reason: str, obj: str, ids: Sequence[str], layer: tuple[str, str] | None = None) -> str:
     """A rule ranges over objects of which some are not recorded here (ADR-0077)."""
-    named = f" ({', '.join(ids[:5])}{f' and {len(ids) - 5} more' if len(ids) > 5 else ''})" if ids else ""
+    named = _named(ids)
     return fixed(*_layer(f"{reason} It cannot be told: some objects it ranges over are not recorded here as a {obj}{named}.",
                          f"have them recorded first (behind a proxy, a person runs `toprope-proxy --sync`, if the "
                          f"binding's `sync` has {obj}), or take them off the list that names them", layer), verbatim=True)
+
+
+def fan_out_not_recorded(k: int, name: str, obj: str, ids: Sequence[str]) -> str:
+    """A fan-out's list names objects that are not recorded here, so no further item is taken (ADR-0078)."""
+    return fixed(f"step {k} of {name} stops, and takes no more objects: some that its list names are not recorded here as a {obj}{_named(ids)}",
+                 f"have them recorded (behind a proxy, a person runs `toprope-proxy --sync`, if the binding's `sync` has {obj}), "
+                 "or take them off the list, then go on with the same run")
 
 
 def rule_unmet(reason: str, requires: Any, kind: str = "person", route: str | None = None,
