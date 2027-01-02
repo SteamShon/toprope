@@ -61,8 +61,15 @@ def loads(text: str) -> Any:
     return _dec(json.loads(text))
 
 
+def _event(e: Event) -> dict[str, Any]:
+    d = asdict(e)
+    if d["key"] is None:                   # most have none: their line stays as it was
+        del d["key"]
+    return d
+
+
 def event_to_json(e: Event) -> str:
-    return dumps(asdict(e))
+    return dumps(_event(e))
 
 
 def event_from_json(text: str) -> Event:
@@ -72,7 +79,7 @@ def event_from_json(text: str) -> Event:
 
 def outcome_to_json(o: Outcome) -> str:
     return dumps({"status": o.status, "code": o.code, "reason": o.reason, "state": o.state,
-                  "events": [asdict(e) for e in o.events]})
+                  "events": [_event(e) for e in o.events]})
 
 
 def outcome_from_json(text: str) -> Outcome:

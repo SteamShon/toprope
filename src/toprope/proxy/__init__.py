@@ -690,7 +690,7 @@ def _screen_problems(d: Any, binding: Binding) -> list[str]:
         if a.creates and an not in bound:
             problems.append(fixed(f"action {an} creates an object and calls a screen, where there is nothing to read before it",
                                   "create it in the system itself, or through its API or file import"))
-        if a.creates or (an in replies and an not in bound and set(a.actor) == {"external:kernel"}):
+        if a.creates or (an in replies and an not in bound and {getattr(r, "role", r) for r in a.actor} == {"external:kernel"}):
             continue                                              # a reply records its own call, confirmed, and may call next
         if any(e.call is None for e in a.effects):
             problems.append(fixed(f"action {an} sets a fact itself beside its call to a screen, before anything is read back",
@@ -946,7 +946,7 @@ def offered_to_agents(d: Any, tb: ToolBinding) -> bool:
     """Whether the agent is offered a bound tool. A tool bound to an action only `system` takes is
     not: no agent could take it, and the proxy's own tick calls it (ADR-0062 §4)."""
     a = None if tb.read else d.actions.get(tb.action)
-    return a is None or set(a.actor) != {"system"}
+    return a is None or {getattr(r, "role", r) for r in a.actor} != {"system"}
 
 
 def audit_line(audit: str | Path | None, entry: dict[str, Any]) -> None:
@@ -1368,6 +1368,8 @@ def build_proxy(ex: Any, binding: Binding, upstream: Upstream, credentials: Any,
                      "status": out.status, "code": out.code})
                 if out.code == "in-progress":
                     raise Told("unknown", fixed(f"{name}: the same call is still running", "ask again in a moment"))
+                if out.code == "stopped":
+                    raise Told("unknown", str(out.reason))
                 if out.held:                              # before any rule was asked
                     unread = getattr(ex, "unread", None) if out.code == "unreadable" else None
                     raise Told("refused" if out.code == "drift" or unread == "unreadable" else "not_tried", str(out.reason),
@@ -1505,8 +1507,8 @@ def build_proxy(ex: Any, binding: Binding, upstream: Upstream, credentials: Any,
                         if idempotency_key:                       # a new one makes every call new, with or without its own
                             c = {**c, "idempotency_key": "batch:" + default_key(str(idempotency_key), name, c)}
                         ikey = c.get("idempotency_key") or default_key(caller.actor.id, name, c)
-                        asked_before = shared_ex.store.claimed(
-                            (caller.actor.id, tb.action, str(tb.target_value or of[i]), f"proxy:{ikey}"))
+                        asked = (caller.actor.id, tb.action, str(tb.target_value or of[i]), f"proxy:{ikey}")
+                        sent_before = shared_ex.store.claimed(asked) and was_sent(shared_ex.store, asked)
                 except Exception as e:                            # noqa: BLE001 - what was done before it must still be said
                     stopped = fixed(f"{type(e).__name__}: {e}; nothing was sent", "ask for these again")
                     rest["not_tried"].setdefault(stopped, []).append(i)
@@ -1528,7 +1530,7 @@ def build_proxy(ex: Any, binding: Binding, upstream: Upstream, credentials: Any,
                 except Exception as e:                            # noqa: BLE001 - what was done before it must still be said
                     kind, why, stop = "unknown", fixed(f"{type(e).__name__}: {e}", f"read {of[i]} before you ask again"), True
                 rest[kind].setdefault(why, []).append(i)
-                if stop or (kind == "unknown" and not asked_before):   # one asked again is only told again
+                if stop or (kind == "unknown" and not sent_before):    # one sent before is only told again
                     stopped = "not sent, since the server did not answer an earlier call here; ask for these again, without that one if it stays so"
             return {"done": done, **{k: [{"why": why, **_which(of, at, named)} for why, at in rest[k].items()] for k in kinds}}
 
@@ -1590,6 +1592,16 @@ def build_proxy(ex: Any, binding: Binding, upstream: Upstream, credentials: Any,
 def default_key(who: str, tool: str, args: dict[str, Any]) -> str:
     """The key of a call sent without one: the same caller, tool and arguments count as one call."""
     return hashlib.sha256(json.dumps([who, tool, args], sort_keys=True, default=str).encode()).hexdigest()[:32]
+
+
+def was_sent(store: Any, key: tuple[Any, ...]) -> bool:
+    """Whether the upstream call of the command with this key was sent. One that was allowed may not have been:
+    the proxy stopped first, or the call waits."""
+    from ..handoff import EFFECT_PREFIX, WAITING, effect_id
+    got = store.kept(key)
+    return isinstance(got, Outcome) and any(
+        (evs := store.read(EFFECT_PREFIX + effect_id(e))) and evs[-1].type != WAITING
+        for e in got.events if e.type == "EffectRequested")
 
 
 def _which(of: list[Any], at: int | list[int], named: str | None) -> dict[str, Any]:

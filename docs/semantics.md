@@ -27,6 +27,9 @@ Evaluation stops at the first failure, and each failure has its own outcome:
 2. **Idempotency**: atomically claim `(actor, action, target, key)`. If it already has an
    outcome, return it and append nothing. If another call holds the claim,
    `rejected: in-progress`. A transient `rejected: conflict` releases the claim (ADR-0021).
+   Behind `toprope-proxy`, which holds the object while a command on it runs, a claim without an
+   outcome is one whose process stopped. Sent again, the command gets the outcome it would have
+   had, from the events that carry its key, or is decided now if there are none.
 3. **Load**: project the target aggregate's current state at stream version `v`. If it does
    not exist (or, for a create action, already exists), actors whose role could not act get
    `denied: actor` and everyone else gets `rejected: not-found` / `rejected: exists`

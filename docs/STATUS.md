@@ -6,7 +6,7 @@ this page); plans live in [`roadmap.md`](roadmap.md) and the milestone and exper
 Every PR into `develop` or an `umbrella/*` branch fixes any line here it makes untrue, or says
 why not; each release trims it ([`AGENTS.md`](../AGENTS.md), "Progress").
 
-Updated: 2027-01-01 · Cleaned for release: `v0.7.0`
+Updated: 2027-01-02 · Cleaned for release: `v0.7.0`
 
 Legend: ✅ done · 🟡 in part · ⬜ not started
 
@@ -25,6 +25,13 @@ Legend: ✅ done · 🟡 in part · ⬜ not started
 
 No link has a verdict yet: every row of the README
 [claim-status table](../README.md#claim-status) is `untested`.
+
+## After `v0.7.0`
+
+- **A proxy that stopped in a command takes it up again** (#420, link ③): asked again with the same key, a command whose process
+  stopped before it stored its outcome is answered from what it recorded, or decided if it recorded nothing. Before, it said
+  "still running" for ever. Events written through the proxy carry their command's key (`Event.key`) for this. The proxy also starts
+  when a bound action's actor rule has a `where`, and `<tool>_batch` stops at a call that it sends for the first time and that gets no answer.
 
 ## Shipped in `v0.7.0`
 
@@ -241,21 +248,19 @@ is still true and kept: the proxy has not changed since `v0.6.0` and its items c
   imperatives without one ("Keep PRs small") are missed, and some descriptive sentences ("these
   cannot be enforced") become questions. A sentence parser, or a model behind the same port, could
   do better; the interview covers the gap until then.
-- `<tool>_batch` (ADR-0075, review 2026-12-29): a call recorded but not sent, because the proxy died between, is taken for one asked
-  before, so a request that sends it and gets no answer goes on to the next. Nothing is sent twice.
 - `toprope-proxy` (#395, review 2026-12-28): a call set off beside a reaction that called upstream first, or an
   action's second call, has no record of its object before it, so a person decides when `--resolve` cannot. A tick on
   a server that hangs waits 10 seconds for each open call.
 - `toprope-proxy` (#391, review 2026-12-27), so before it too: without `settle_after` in the binding, a server still working
   on a call whose proxy died or stopped waiting may be read too early by `--resolve`, which then records "did
   not happen" (ADR-0074, Consequences).
-- `toprope-proxy` (#390, review 2026-12-26): it does not start when a bound action has an actor rule with
-  `where` (`offered_to_agents` puts it in a set). A decision that lists `referrers()` which a reply can
+- `toprope-proxy` (#390, review 2026-12-26): a decision that lists `referrers()` which a reply can
   add to reads every object of that type and its calls, about 0.4 s at 3,000 objects; an index would fix it.
-- `toprope-proxy` (#385, review 2026-12-23), all so before it:
-  - a process killed between claiming a command's key and storing its outcome (no server is called in
-    between) leaves the key "still running" for ever. If `EffectRequested` was written, `--resolve`
-    settles its call (#390). A reaction stopped there is lost;
+- `toprope-proxy` (#385, review 2026-12-23):
+  - a reaction the proxy stopped in, or before, is taken when the call that set it off is asked again (#420), or at a tick if a
+    timer did. If nobody asks, it is lost. A command an older version stopped in, on an object that has an event of the same
+    actor and action from that version, stays unanswered: the caller is told to read the object and use a new key;
+  - a reservation claimed by a command that stopped before it was recorded stays claimed until that command is asked again;
   - after an upgrade, a call that an older proxy died in looks like one never sent, so the same key
     sends it. `--resolve` takes it as unknown (#390). The release note should say to run it first.
 - `toprope-proxy` (#230, review 2026-11-10): an upstream reached by URL (streamable HTTP) is not

@@ -116,15 +116,14 @@ class PostgresEventStore(EventStore):
                                              "ON CONFLICT (key) DO NOTHING RETURNING key"), (k,)).fetchone()
             if row is not None:
                 return None
-            got = self._conn.execute(self._q("SELECT outcome::text FROM {s}.idempotency WHERE key=%s"), (k,)).fetchone()
-            if got is None:
-                return self.claim(key)
-            return "pending" if got[0] is None else outcome_from_json(got[0])
+            # None: released between our insert attempt and the read, so try once more
+            return got if (got := self.kept(key)) is not None else self.claim(key)
 
-    def claimed(self, key: tuple[Any, ...]) -> bool:
+    def kept(self, key: tuple[Any, ...]):
         with self._lock:
-            return self._conn.execute(self._q("SELECT 1 FROM {s}.idempotency WHERE key=%s"),
-                                      (key_to_text(key),)).fetchone() is not None
+            row = self._conn.execute(self._q("SELECT outcome::text FROM {s}.idempotency WHERE key=%s"),
+                                     (key_to_text(key),)).fetchone()
+            return None if row is None else "pending" if row[0] is None else outcome_from_json(row[0])
 
     def remember(self, key: tuple[Any, ...], outcome: Outcome) -> None:
         with self._lock:

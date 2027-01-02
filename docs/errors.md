@@ -789,6 +789,7 @@ coordinate `error:<id>` (ADR-0063 §1); `toprope gaps` lists them.
 
 | Error | Fix |
 |---|---|
+| The process that took this command stopped, and nothing says whether {…} was changed by it. | read {…}; if it was not, send the command again with a new idempotency key |
 | The same command is already being processed. | wait for its outcome, then send it again with the same idempotency key to read it |
 | object ids may not start with {…}: {…} | give the fixture an id without that prefix |
 | {…} kept changing; gave up after {…} retries. | send the command again; it is safe with the same key |

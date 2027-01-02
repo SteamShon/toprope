@@ -159,7 +159,8 @@ class Execution:
         """Run a command, unless its action calls an upstream tool that may not be called now."""
         if not (self._dispatching or self._settling or self._reaction_depth):
             self._mine = set()                 # what an earlier look or settling set off is not this command's
-        out = self._model.execute(cmd, self._held if self._calls_upstream(cmd.action) else None)
+        alone = self.gate is not None and bool(cmd.target) and self.gate.holds(cmd.target)
+        out = self._model.execute(cmd, self._held if self._calls_upstream(cmd.action) else None, alone=alone)
         if not out.ok:
             self.readings = {}                 # read for a call that is not made
         return out
@@ -492,19 +493,22 @@ class Execution:
                     if a.type != "ReactionHeld" or a.payload.get("reaction") != rid:
                         continue
                     key, oid = a.payload["key"], a.payload["object"]
-                    if key in dropped or self.store.claimed((SYSTEM.id, r.do, oid, key)) or (
+                    kept = self.store.kept((SYSTEM.id, r.do, oid, key))
+                    # Claimed, without an outcome: over a gate, its process may have stopped, and the gate tells.
+                    if key in dropped or (kept is not None and (kept != "pending" or self.gate is None)) or (
                             only is not None and (rid, source, key) not in only):
                         continue
+                    taken = kept is not None and self._model.written(SYSTEM.id, r.do, oid, key) is not None
                     line = {"timer": None, "reaction": rid, "object": oid, "action": r.do}
                     if (now := self._model.state(source)) is None:       # as in `tick`: read when it is judged
                         continue
                     try:
                         old = project([e for e in self.store.read(source) if e.kind == "domain" and e.version < a.payload["at"]])
-                        holds = self._when(r, old, now, now) if only is None else True
+                        holds = self._when(r, old, now, now) if only is None and not taken else True
                         if holds is None:          # not "no longer true": kept until it can be told
                             report.append({**line, "status": "held", "code": "not-recorded"})
                             continue
-                        if only is None and not (
+                        if only is None and not taken and not (
                                 holds
                                 and oid in self._reached(r, ObjectView(self.d, r.on, now, self._model.lookup))):
                             self._note_held("ReactionDropped", rid, source, oid, key)

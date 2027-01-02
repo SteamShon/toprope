@@ -97,15 +97,18 @@ class JSONLEventStore(EventStore):
 
     def claim(self, key):
         with self._lock():
-            state = self._state(key)
-            if state is not None:
-                return "pending" if state == "pending" else outcome_from_json(state)
+            if (got := self._kept(key)) is not None:
+                return got
             self._append("idempotency.jsonl", [{"key": json.dumps(list(key), default=str), "state": "pending"}])
             return None
 
-    def claimed(self, key) -> bool:
+    def _kept(self, key):
+        state = self._state(key)
+        return state if state is None or state == "pending" else outcome_from_json(state)
+
+    def kept(self, key):
         with self._lock():
-            return self._state(key) is not None
+            return self._kept(key)
 
     def remember(self, key, outcome: Outcome) -> None:
         with self._lock():

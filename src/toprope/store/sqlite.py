@@ -102,14 +102,13 @@ class SQLiteEventStore(EventStore):
             cur = self._db.execute("INSERT OR IGNORE INTO idempotency (key, outcome) VALUES (?, NULL)", (k,))
             if cur.rowcount == 1:
                 return None
-            row = self._db.execute("SELECT outcome FROM idempotency WHERE key=?", (k,)).fetchone()
-            if row is None:          # released between our insert attempt and the read: try once more
-                return self.claim(key)
-            return "pending" if row[0] is None else outcome_from_json(row[0])
+            # None: released between our insert attempt and the read, so try once more
+            return got if (got := self.kept(key)) is not None else self.claim(key)
 
-    def claimed(self, key: tuple[Any, ...]) -> bool:
+    def kept(self, key: tuple[Any, ...]):
         with self._lock:
-            return self._db.execute("SELECT 1 FROM idempotency WHERE key=?", (key_to_text(key),)).fetchone() is not None
+            row = self._db.execute("SELECT outcome FROM idempotency WHERE key=?", (key_to_text(key),)).fetchone()
+            return None if row is None else "pending" if row[0] is None else outcome_from_json(row[0])
 
     def remember(self, key: tuple[Any, ...], outcome: Outcome) -> None:
         with self._lock:

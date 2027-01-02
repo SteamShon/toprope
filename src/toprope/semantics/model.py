@@ -6,6 +6,7 @@ Execution (M0a sub-PR 4) adds the Identity port and durable stores on top of the
 from __future__ import annotations
 
 import copy
+import dataclasses
 from collections.abc import Callable
 from datetime import datetime, timezone
 from typing import Any
@@ -236,15 +237,25 @@ class ReferenceModel:
         return (events[0].aggregate, project(events)) if events else None
 
     # -- commands (docs/semantics.md §2) -------------------------------------------------
-    def execute(self, cmd: Command, hold: Callable[[Command], Outcome | None] | None = None) -> Outcome:
+    def execute(self, cmd: Command, hold: Callable[[Command], Outcome | None] | None = None, *,
+                alone: bool = False) -> Outcome:
         """Decide and record a command. `hold` is asked first, for a command not decided yet: an
         outcome it returns is the answer, and nothing is recorded. It may read a server for minutes,
-        so it is asked before the key is claimed: a process stopped in it leaves no key stuck."""
+        so it is asked before the key is claimed: a process stopped in it leaves no key stuck.
+        `alone`: the caller holds the target, so no other command on it runs. A key that is claimed
+        and has no outcome is then one whose process stopped, and is taken up again."""
         if cmd.actor is None:                                                  # step 1
             return Outcome("rejected", "unauthenticated", UNKNOWN_ACTOR)
         key = None
         if cmd.idempotency_key:                                                # step 2
             key = (cmd.actor.id, cmd.action, cmd.target, cmd.idempotency_key)
+        if alone and key is not None and self.store.kept(key) == "pending":
+            if (was := self.written(*key)) is None:
+                self.store.release(key)            # it changed nothing: decided now, as a new command
+            else:
+                if was.ok or was.status == "pending":
+                    self.store.remember(key, was)
+                return was
         if hold is not None and (key is None or not self.store.claimed(key)) and (held := hold(cmd)) is not None:
             return held
         if key is not None:
@@ -256,7 +267,7 @@ class ReferenceModel:
             if prev is not None:
                 return prev
         try:
-            out = self._run(cmd)
+            out = self._run(cmd, key[-1]) if alone and key is not None else self._run(cmd)
         except BaseException:
             if key is not None:
                 self.store.release(key)        # never leave a key stuck in "pending"
@@ -285,7 +296,31 @@ class ReferenceModel:
         finally:
             self.interp.reads = None
 
-    def _run(self, cmd: Command) -> Outcome:
+    def written(self, actor: str, action: str, target: str, key: str) -> Outcome | None:
+        """What a command whose process stopped before it stored its outcome left on its target, as the
+        outcome it would have had. None: nothing. An event of the same actor and action without a key
+        may be this command's, written by a version that recorded none: then nobody can tell."""
+        evs = self.store.read(target)
+        same = [e for e in evs if e.kind in ("domain", "approval") and (e.actor or {}).get("id") == actor
+                and e.payload.get("action") == action]
+        first = next((e for e in same if e.key == key), None)
+        if first is None:
+            return None if all(e.key is not None for e in same) else Outcome("rejected", "stopped", fixed(
+                f"The process that took this command stopped, and nothing says whether {target} was changed by it.",
+                f"read {target}; if it was not, send the command again with a new idempotency key"))
+        if first.kind == "approval":
+            return Outcome("pending", "approvals", fixed(
+                f"Approval of {action} recorded for {first.payload['person']}.", "ask the others it needs to take the same "
+                f"action with the same params; any change to {target} first resets the approvals"), None, (first,))
+        own = [first]                              # one append: its decision record and its calls come right after it
+        for e in evs[first.version:]:
+            if e.key != key or e.kind not in ("decision", "outbox"):
+                break
+            own.append(e)
+        return Outcome("ok", state=project(evs[:first.version]), events=tuple(own))
+
+    def _run(self, cmd: Command, key: str | None = None) -> Outcome:
+        """`key` is kept with what the command writes, for `written`."""
         action = self.d.actions.get(cmd.action)
         for again in reversed(range(MAX_RETRIES + 1)):
             stream = cmd.target or ""
@@ -323,7 +358,7 @@ class ReferenceModel:
                     self.store.append_attempt(att)
                 return denied.outcome
             try:                                                               # step 11
-                written = self.store.append(stream, v, list(dec.events))
+                written = self.store.append(stream, v, [dataclasses.replace(e, key=key) for e in dec.events])
             except ConcurrencyError:
                 self._undo(applied, cmd.actor.ref())
                 continue

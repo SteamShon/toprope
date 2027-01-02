@@ -64,6 +64,7 @@ class Event:
     run_id: str | None = None
     causation: str | None = None   # the handoff id that caused it (linked in both domains)
     permissions: dict[str, Any] | None = None   # what the action ran under (ADR-0041, Resolved 5)
+    key: str | None = None         # its command's idempotency key, where a stopped command is taken up again
 
 
 Status = Literal["ok", "denied", "rejected", "pending"]
