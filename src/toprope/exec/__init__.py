@@ -51,6 +51,7 @@ class Execution:
         self._reaction_depth = 0
         self._noted: list[tuple[str, str, str]] = []   # reactions held behind a call since the last command ended: (reaction, source, key)
         self.leave_unsent = False         # upstream calls are left for the next `--resolve`, which has the server open
+        self._stale: set[str] = set()     # calls asked for again whose object moved on: not sent
         self._mine: set[str] = set()      # the upstream calls this command set off: sent in their turn
         # Asked before a command whose action calls an upstream tool (ADR-0074 §2), whoever takes it:
         # (action, target, actor) -> why it may not be sent, or None. `toprope.proxy.guard` sets it
@@ -116,7 +117,7 @@ class Execution:
         one = copy.copy(self)
         one.gate, one._frames, one.leave_unsent = gate, 0, False
         one._dispatching, one._later, one._reaction_depth, one._noted = False, [], 0, []
-        one._mine, one._settling, one.readings = set(), set(), {}
+        one._mine, one._stale, one._settling, one.readings = set(), set(), set(), {}
         return one
 
     @contextmanager
@@ -160,10 +161,21 @@ class Execution:
         if not (self._dispatching or self._settling or self._reaction_depth):
             self._mine = set()                 # what an earlier look or settling set off is not this command's
         alone = self.gate is not None and bool(cmd.target) and self.gate.holds(cmd.target)
-        out = self._model.execute(cmd, self._held if self._calls_upstream(cmd.action) else None, alone=alone)
+        calls = self._calls_upstream(cmd.action)
+        before = calls and self.store.claimed((cmd.actor.id, cmd.action, cmd.target, cmd.idempotency_key))
+        out = self._model.execute(cmd, self._held if calls else None, alone=alone)
+        if before and out.ok:
+            self._unsent_before(out)
         if not out.ok:
             self.readings = {}                 # read for a call that is not made
         return out
+
+    def _unsent_before(self, out: Outcome) -> None:
+        """A command decided before, whose upstream call was not sent: its process stopped. It is sent now, unless the
+        object moved on since. The object is not read again: that would take back what the command recorded of it."""
+        from ..handoff import EFFECT_PREFIX, effect_id
+        self._stale |= {effect_id(e) for e in out.events if e.type == "EffectRequested"
+                        and not self.store.version(EFFECT_PREFIX + effect_id(e)) and self._moved_since(e.stream, e.version)}
 
     def _calls_upstream(self, action: str) -> bool:
         from ..kernel import UPSTREAM
@@ -367,6 +379,9 @@ class Execution:
             for oid in self.store.streams_of(t.on):
                 state = self._model.state(oid) or {}       # read when it is judged: others go on during a call before it
                 if state.get(tr.field) != t.in_state:
+                    if (key := self._stopped_timer(tid, t, oid)) is not None:
+                        out = self._as_system(t.do, oid, key)
+                        report.append({"timer": tid, "object": oid, "action": t.do, "status": out.status, "code": out.code})
                     continue
                 entered_v, entered_at, before = None, None, None
                 domain = [e for e in self.store.read(oid) if e.kind == "domain"]
@@ -384,6 +399,21 @@ class Execution:
                 out = self._as_system(t.do, oid, f"timer:{tid}:{oid}:{entered_v}")
                 report.append({"timer": tid, "object": oid, "action": t.do, "status": out.status, "code": out.code})
         return report
+
+    def _stopped_timer(self, tid: str, t: Any, oid: str) -> str | None:
+        """The key of the timer's last firing on an object it moved on, if its process stopped before it stored the
+        outcome or sent the call."""
+        from ..handoff import EFFECT_PREFIX, effect_id
+        from ..semantics.model import SYSTEM
+        if self.gate is None:
+            return None
+        evs = self.store.read(oid)
+        key = next((e.key for e in reversed(evs) if (e.key or "").startswith(f"timer:{tid}:{oid}:")), None)
+        if key is None:
+            return None
+        unsent = self._sends_upstream() and any(e.key == key and e.type == "EffectRequested" and e.payload["service"].startswith("mcp:")
+                                                and not self.store.version(EFFECT_PREFIX + effect_id(e)) for e in evs)
+        return key if unsent or self.store.kept((SYSTEM.id, t.do, oid, key)) == "pending" else None
 
     def _react(self, out: Outcome) -> None:
         """Issue the reactions a successful command triggers (ADR-0059): for each changed object,
@@ -498,7 +528,8 @@ class Execution:
                     if key in dropped or (kept is not None and (kept != "pending" or self.gate is None)) or (
                             only is not None and (rid, source, key) not in only):
                         continue
-                    taken = kept is not None and self._model.written(SYSTEM.id, r.do, oid, key) is not None
+                    taken = kept is not None and ((was := self._model.written(SYSTEM.id, r.do, oid, key)) is not None
+                                                      and was.code != "stopped")
                     line = {"timer": None, "reaction": rid, "object": oid, "action": r.do}
                     if (now := self._model.state(source)) is None:       # as in `tick`: read when it is judged
                         continue

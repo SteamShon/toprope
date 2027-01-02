@@ -1308,10 +1308,11 @@ def build_proxy(ex: Any, binding: Binding, upstream: Upstream, credentials: Any,
 
     class Told(ToolError):
         """What an agent is told of a gated call that is not done. `kind` is the list a request for many
-        calls puts it in (ADR-0075 §3), with `why` in place of the whole text where that is enough. `stop`: the
-        next call would wait for the same server in vain, so such a request starts none (§4)."""
+        calls puts it in (ADR-0075 §3), with `why` in place of the whole text where that is enough. `stop`: whether the
+        next call would wait for the same server in vain, so that such a request starts none (§4); None: if this
+        one's answer was lost just now."""
 
-        def __init__(self, kind: str, text: str, why: str | None = None, stop: bool = False):
+        def __init__(self, kind: str, text: str, why: str | None = None, stop: bool | None = None):
             super().__init__(text)
             self.kind, self.why, self.stop = kind, why or text, stop
 
@@ -1369,7 +1370,7 @@ def build_proxy(ex: Any, binding: Binding, upstream: Upstream, credentials: Any,
                 if out.code == "in-progress":
                     raise Told("unknown", fixed(f"{name}: the same call is still running", "ask again in a moment"))
                 if out.code == "stopped":
-                    raise Told("unknown", str(out.reason))
+                    raise Told("unknown", str(out.reason), stop=False)
                 if out.held:                              # before any rule was asked
                     unread = getattr(ex, "unread", None) if out.code == "unreadable" else None
                     raise Told("refused" if out.code == "drift" or unread == "unreadable" else "not_tried", str(out.reason),
@@ -1508,7 +1509,7 @@ def build_proxy(ex: Any, binding: Binding, upstream: Upstream, credentials: Any,
                             c = {**c, "idempotency_key": "batch:" + default_key(str(idempotency_key), name, c)}
                         ikey = c.get("idempotency_key") or default_key(caller.actor.id, name, c)
                         asked = (caller.actor.id, tb.action, str(tb.target_value or of[i]), f"proxy:{ikey}")
-                        sent_before = shared_ex.store.claimed(asked) and was_sent(shared_ex.store, asked)
+                        sent_before = sent(shared_ex.store, asked) if shared_ex.store.claimed(asked) else None
                 except Exception as e:                            # noqa: BLE001 - what was done before it must still be said
                     stopped = fixed(f"{type(e).__name__}: {e}; nothing was sent", "ask for these again")
                     rest["not_tried"].setdefault(stopped, []).append(i)
@@ -1530,7 +1531,12 @@ def build_proxy(ex: Any, binding: Binding, upstream: Upstream, credentials: Any,
                 except Exception as e:                            # noqa: BLE001 - what was done before it must still be said
                     kind, why, stop = "unknown", fixed(f"{type(e).__name__}: {e}", f"read {of[i]} before you ask again"), True
                 rest[kind].setdefault(why, []).append(i)
-                if stop or (kind == "unknown" and not sent_before):    # one sent before is only told again
+                if stop is None and kind == "unknown":            # one that was asked and sent before is only told again
+                    try:
+                        stop = sent_before is None or sent(shared_ex.store, asked) != sent_before
+                    except Exception:                             # noqa: BLE001 - what was done before it must still be said
+                        stop = True
+                if stop:
                     stopped = "not sent, since the server did not answer an earlier call here; ask for these again, without that one if it stays so"
             return {"done": done, **{k: [{"why": why, **_which(of, at, named)} for why, at in rest[k].items()] for k in kinds}}
 
@@ -1594,14 +1600,13 @@ def default_key(who: str, tool: str, args: dict[str, Any]) -> str:
     return hashlib.sha256(json.dumps([who, tool, args], sort_keys=True, default=str).encode()).hexdigest()[:32]
 
 
-def was_sent(store: Any, key: tuple[Any, ...]) -> bool:
-    """Whether the upstream call of the command with this key was sent. One that was allowed may not have been:
-    the proxy stopped first, or the call waits."""
+def sent(store: Any, key: tuple[Any, ...]) -> set[str]:
+    """The upstream calls of the command with this key that were sent. One that was allowed may not have been: the
+    proxy stopped first, or the call waits."""
     from ..handoff import EFFECT_PREFIX, WAITING, effect_id
     got = store.kept(key)
-    return isinstance(got, Outcome) and any(
-        (evs := store.read(EFFECT_PREFIX + effect_id(e))) and evs[-1].type != WAITING
-        for e in got.events if e.type == "EffectRequested")
+    ids = [effect_id(e) for e in got.events if e.type == "EffectRequested"] if isinstance(got, Outcome) else []
+    return {i for i in ids if (evs := store.read(EFFECT_PREFIX + i)) and evs[-1].type != WAITING}
 
 
 def _which(of: list[Any], at: int | list[int], named: str | None) -> dict[str, Any]:

@@ -299,7 +299,9 @@ class Outbox:
                         "reason": fixed(f"{held[0]} on {p.event.stream} is not settled",
                                         "settle it with `toprope-proxy --resolve`, which then sends this one")}
             last = self.resolution(p.id, "effect")
-            if last is not None and self.ex._moved_since(p.event.stream, p.event.version):     # it waited, too long
+            if p.id in self.ex._stale or (               # it waited, too long
+                    last is not None and self.ex._moved_since(p.event.stream, p.event.version)):
+                self.ex._stale.discard(p.id)
                 return self.settle(p, svc.failure(fixed(f"{p.event.stream} moved on while the call waited; nothing was sent",
                                                         "take the action again, if it still applies")))
             try:

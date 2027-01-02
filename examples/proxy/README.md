@@ -43,7 +43,7 @@ What the agent sees:
 | two refunds of O-3 at once, even from two proxies on one store | one at a time (locks beside the store): the second sees O-3 `refunded` and is refused |
 | `refund_order(O-21, 10)`, an order only the server knows | read first with `get_order` (the binding's `load:`), recorded, then gated like any other |
 | any gated call on an order | read again first: facts that changed on the server (days since purchase) are recorded before the gate decides; the stage stays the gate's own, and a different stage on the server is logged as drift |
-| the proxy is killed, and the same call is asked again | told what was recorded, and sent if it was allowed and never sent; if the kill came during the call, it is held like one the server did not answer |
+| the proxy is killed, and the same call is asked again | told what was recorded; if it was allowed and never sent, it is sent now, unless the order's stage moved since; if the kill came during the call, it is held like one the server did not answer |
 | the server does not answer | reported as such: it may or may not have acted, so read the order before calling again with a new `idempotency_key` |
 
 How it works:

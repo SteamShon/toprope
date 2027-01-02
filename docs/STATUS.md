@@ -258,9 +258,13 @@ is still true and kept: the proxy has not changed since `v0.6.0` and its items c
   add to reads every object of that type and its calls, about 0.4 s at 3,000 objects; an index would fix it.
 - `toprope-proxy` (#385, review 2026-12-23):
   - a reaction the proxy stopped in, or before, is taken when the call that set it off is asked again (#420), or at a tick if a
-    timer did. If nobody asks, it is lost. A command an older version stopped in, on an object that has an event of the same
-    actor and action from that version, stays unanswered: the caller is told to read the object and use a new key;
-  - a reservation claimed by a command that stopped before it was recorded stays claimed until that command is asked again;
+    timer did. If nobody asks, it is lost;
+  - a command an older version stopped in, on an object that has an event of the same actor and action from that version, stays
+    unanswered: a caller is told to read the object and use a new key; a timer or a held reaction is reported as `stopped` at each look;
+  - a call that was allowed and not sent goes out when it is asked again, on the decision made then, unless the object's stage moved
+    since. The object is not read again first, so a person decides if that call's answer is lost too;
+  - a reservation claimed by a command that stopped before it was recorded stays claimed, unless that command is asked again and
+    allowed. So a full key may refuse others for good;
   - after an upgrade, a call that an older proxy died in looks like one never sent, so the same key
     sends it. `--resolve` takes it as unknown (#390). The release note should say to run it first.
 - `toprope-proxy` (#230, review 2026-11-10): an upstream reached by URL (streamable HTTP) is not

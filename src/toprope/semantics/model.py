@@ -253,7 +253,7 @@ class ReferenceModel:
             if (was := self.written(*key)) is None:
                 self.store.release(key)            # it changed nothing: decided now, as a new command
             else:
-                if was.ok or was.status == "pending":
+                if was.code != "stopped":
                     self.store.remember(key, was)
                 return was
         if hold is not None and (key is None or not self.store.claimed(key)) and (held := hold(cmd)) is not None:
@@ -269,8 +269,9 @@ class ReferenceModel:
         try:
             out = self._run(cmd, key[-1]) if alone and key is not None else self._run(cmd)
         except BaseException:
-            if key is not None:
-                self.store.release(key)        # never leave a key stuck in "pending"
+            # Never leave a key stuck in "pending", unless it stopped after it was recorded: then `written` has it.
+            if key is not None and not (alone and (was := self.written(*key)) is not None and was.code != "stopped"):
+                self.store.release(key)
             raise
         if key is not None:
             if out.code == "conflict":

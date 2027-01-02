@@ -116,6 +116,44 @@ def test_an_approval_it_stopped_after_is_still_one(tmp_path, monkeypatch):
     assert [e.kind for e in r.g.ex.store.read("P-1")].count("approval") == 1
 
 
+def moves(raw):
+    """`freeze` moves a product on and calls nothing; `expire` is a timer's, and ends the stage it waits in."""
+    fixtures(raw)
+    raw["actions"]["freeze"] = {"description": "Stop it.", "actor": ["support"], "target": "Product", "effects": []}
+    raw["actions"]["expire"] = {"description": "Retire it.", "actor": ["system"], "target": "Product",
+                                "effects": [{"call": "mcp:retire", "with": {"product": "target.id"}, "reply": "retired"}]}
+    for stage, cells in raw["transitions"]["Product"]["matrix"].items():
+        cells.update({"freeze": "retired", "expire": "retiring"} if stage == "live" else {"freeze": "n/a", "expire": "n/a"})
+
+
+@pytest.mark.parametrize("method", ["remember", "append"])
+def test_an_unsent_call_is_not_sent_once_the_object_moved_on(tmp_path, monkeypatch, method):
+    r = Rig(tmp_path, moves)
+    stopped(monkeypatch, r, method, sets(12), lambda s, *a: method == "remember" or s.startswith("effect:"))
+    s = r.proxy()
+    with one_call(s.ex, s.lock) as ex:
+        assert ex.submit("t-dana", "freeze", "P-1", {}, "proxy:f").ok
+    status, text = r.set("P-1", 12, "k")
+    assert status == "error" and "P-1 moved on" in text and r.shop.acts == []
+
+
+def test_an_error_after_it_was_recorded_does_not_record_it_twice(tmp_path, monkeypatch):
+    r = Rig(tmp_path)
+    s = r.proxy()
+    real = s.ex.store.append
+
+    def append(stream, *a):
+        out = real(stream, *a)
+        if stream == "P-1":
+            raise KeyboardInterrupt
+        return out
+    s.ex.store.append = append
+    with pytest.raises(KeyboardInterrupt), one_call(s.ex, s.lock) as ex:
+        sets(12)(ex)
+    assert r.set("P-1", 12, "k")[0] == "ok" and r.shop.acts == [("set", "P-1", 12)]
+    assert [e.type for e in r.g.ex.store.read("P-1")].count("ProductSetStock") == 1
+
+
 # -- a timer, and a reaction ------------------------------------------------------------------------------
 @pytest.mark.parametrize("method", ["append", "remember"])
 def test_a_timer_it_stopped_in_fires_once(tmp_path, monkeypatch, method):
@@ -126,6 +164,20 @@ def test_a_timer_it_stopped_in_fires_once(tmp_path, monkeypatch, method):
         with one_call(s.ex, s.lock) as ex:
             assert {x["status"] for x in ex.tick()} == {"ok"}
     assert r.shop.acts.count(("set", "P-1", 15)) == 1
+
+
+@pytest.mark.parametrize("method", ["remember", "append"])
+def test_a_timer_it_stopped_in_goes_on_though_the_object_moved(tmp_path, monkeypatch, method):
+    def edit(raw):
+        moves(raw)
+        raw["timers"] = {"old": {"on": "Product", "in_state": "live", "after": {"minutes": 0}, "do": "expire"}}
+    r = Rig(tmp_path, edit)
+    stopped(monkeypatch, r, method, lambda ex: ex.tick(), lambda s, *a: method == "remember" or s.startswith("effect:"))
+    s = r.proxy()
+    for _ in range(2):
+        with one_call(s.ex, s.lock) as ex:
+            ex.tick()
+    assert sorted(r.shop.acts) == [("retire", p) for p in ("P-1", "P-2", "P-3")]
 
 
 def follows(raw):
@@ -178,3 +230,13 @@ def test_a_call_that_was_never_sent_stops_the_list_when_it_gets_no_answer(tmp_pa
     assert g.events(effect_id(e)) == ["EffectSent", "EffectUnknown"]
     g.back()
     assert names(many(g, ("P-2", 2)), "done") == ["P-2"]
+
+
+def test_a_call_nothing_can_be_said_of_does_not_stop_the_list(tmp_path, monkeypatch):
+    r = Rig(tmp_path)
+    r.g.b.tools["set_stock"].batch = True
+    r.g.ex.submit("t-dana", "set_stock", "P-1", {"stock": 11}, "proxy:j")       # no gate: written without its key
+    stopped(monkeypatch, r, "append", sets(12))
+    r.g.server = r.proxy()
+    got = r.g.call("set_stock_batch", calls=[{"product": "P-1", "stock": 12, "idempotency_key": "k"}, {"product": "P-2", "stock": 2}])[1]
+    assert (names(got, "unknown"), names(got, "done")) == (["P-1"], ["P-2"])
